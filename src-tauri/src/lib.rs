@@ -13,10 +13,10 @@ use blaze_core::archive::{
 };
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{
-    pull_smashrun_activities as core_pull_smashrun, refresh_smashrun_tokens,
-    run_browser_oauth_flow, smashrun_redirect_uri, IntervalsProvider, PlannedWorkout,
-    ProviderAccount, SmashrunProvider, SmashrunPullReport, SmashrunTokens, TrainingProvider,
-    DEFAULT_REDIRECT_PORT,
+    open_smashrun_explorer, pull_smashrun_activities as core_pull_smashrun,
+    refresh_smashrun_tokens, run_browser_oauth_flow, smashrun_redirect_uri, IntervalsProvider,
+    PlannedWorkout, ProviderAccount, SmashrunProvider, SmashrunPullReport, SmashrunTokens,
+    TrainingProvider, DEFAULT_REDIRECT_PORT,
 };
 use blaze_core::sync_engine::{
     list_watch_workouts, preview_intervals_workouts as core_preview_intervals,
@@ -403,6 +403,21 @@ fn smashrun_save_client_secret(client_secret: String) -> Result<(), String> {
     secret_store()?
         .set_smashrun_client_secret(&client_secret)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn smashrun_save_token(access_token: String) -> Result<(), String> {
+    let trimmed = access_token.trim();
+    if trimmed.is_empty() {
+        return Err("Access token cannot be empty.".into());
+    }
+    let tokens = SmashrunTokens::from_personal_token(trimmed.to_string());
+    save_smashrun_tokens(&tokens)
+}
+
+#[tauri::command]
+fn smashrun_open_explorer() -> Result<(), String> {
+    open_smashrun_explorer().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -885,6 +900,8 @@ pub fn run() {
             delete_summary_activities,
             smashrun_get_status,
             smashrun_save_client_secret,
+            smashrun_save_token,
+            smashrun_open_explorer,
             smashrun_oauth_connect,
             smashrun_test_connection,
             smashrun_disconnect,

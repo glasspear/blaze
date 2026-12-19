@@ -22,7 +22,15 @@ use crate::providers::{ProviderAccount, UploadResult};
 pub const SMASHRUN_AUTH_URL: &str = "https://secure.smashrun.com/oauth2/authenticate";
 pub const SMASHRUN_TOKEN_URL: &str = "https://secure.smashrun.com/oauth2/token";
 pub const SMASHRUN_API_BASE: &str = "https://api.smashrun.com/v1";
+pub const SMASHRUN_EXPLORER_URL: &str = "https://api.smashrun.com/v1/explorer";
 pub const DEFAULT_REDIRECT_PORT: u16 = 18423;
+
+pub fn open_smashrun_explorer() -> Result<()> {
+    open::that(SMASHRUN_EXPLORER_URL).map_err(|e| BlazeError::Provider {
+        provider: "smashrun".into(),
+        message: format!("Could not open Smashrun API Explorer: {e}"),
+    })
+}
 
 pub fn smashrun_redirect_uri(port: u16) -> String {
     format!("http://127.0.0.1:{port}/callback")
@@ -36,6 +44,16 @@ pub struct SmashrunTokens {
 }
 
 impl SmashrunTokens {
+    /// Creates a token bundle from a user-level access token generated via the
+    /// Smashrun API Explorer (valid up to 12 weeks, no refresh token).
+    pub fn from_personal_token(access_token: String) -> Self {
+        Self {
+            access_token: access_token.trim().to_string(),
+            refresh_token: None,
+            expires_at_utc: None,
+        }
+    }
+
     pub fn is_expired(&self) -> bool {
         match self.expires_at_utc {
             Some(exp) => Utc::now().timestamp() + 60 >= exp,
@@ -775,7 +793,14 @@ pub async fn pull_smashrun_activities(
         let detail = match provider.fetch_activity_detail(&id).await {
             Ok(d) => d,
             Err(e) => {
-                report.warnings.push(format!("Smashrun {id}: {e}"));
+                let msg = e.to_string();
+                if msg.contains("429") {
+                    report.warnings.push(
+                        "Reached Smashrun hourly rate limit (250 req/hr) — all runs fetched so far were saved. Run Pull History again in an hour to continue.".into(),
+                    );
+                    break;
+                }
+                report.warnings.push(format!("Smashrun {id}: {msg}"));
                 continue;
             }
         };

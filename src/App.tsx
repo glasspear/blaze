@@ -150,6 +150,7 @@ export default function App() {
     connected: false,
     redirect_uri: "http://127.0.0.1:18423/callback",
   });
+  const [smashrunTokenInput, setSmashrunTokenInput] = useState("");
   const [smashrunSecretInput, setSmashrunSecretInput] = useState("");
   const [smashrunBusy, setSmashrunBusy] = useState(false);
   const [smashrunConnStatus, setSmashrunConnStatus] = useState<{
@@ -2003,53 +2004,71 @@ export default function App() {
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <h3 style={{ margin: 0 }}>Smashrun</h3>
                 <span className={`pill ${smashrunStatus.connected ? "ok" : ""}`}>
-                  {smashrunStatus.connected ? "OAuth Connected" : "Not Connected"}
+                  {smashrunStatus.connected ? "Connected" : "Not Connected"}
                 </span>
               </div>
               <p className="muted" style={{ margin: 0 }}>
                 Pull full historical runs (GPS, HR, elevation, splits) to upgrade Strava-redacted
                 Intervals.icu summaries, and optionally auto-upload new watch runs.
               </p>
-              <div className="field">
-                <label>OAuth Redirect URI (register in your Smashrun developer app)</label>
-                <div className="row">
-                  <input readOnly value={smashrunStatus.redirect_uri} style={{ flex: 1 }} />
+
+              <div
+                style={{
+                  background: "var(--surface-2, rgba(128,128,128,0.08))",
+                  border: "1px solid var(--border)",
+                  borderRadius: 8,
+                  padding: "12px 14px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                  fontSize: 13,
+                }}
+              >
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <strong>Quick Setup (User-Level Access Token)</strong>
                   <button
                     className="btn sm"
                     onClick={() => {
-                      navigator.clipboard
-                        .writeText(smashrunStatus.redirect_uri)
-                        .then(() => showToast("ok", "Copied redirect URI."))
-                        .catch(() => showToast("err", "Could not copy URI."));
+                      invoke("smashrun_open_explorer").catch((e) =>
+                        showToast("err", String(e))
+                      );
                     }}
                   >
-                    Copy
+                    Open Smashrun API Explorer
                   </button>
                 </div>
+                <ol style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 4 }}>
+                  <li>
+                    Sign in to your account at <strong>smashrun.com</strong>.
+                  </li>
+                  <li>
+                    Click <strong>Open Smashrun API Explorer</strong> above (<code>api.smashrun.com/v1/explorer</code>).
+                  </li>
+                  <li>
+                    Enter <code>client</code> as the Client ID, click Connect/Authorize, and approve{" "}
+                    <code>read_activity</code> and <code>write_activity</code>.
+                  </li>
+                  <li>
+                    Copy the generated Access Token, paste it below, and click <strong>Save &amp; Test</strong>.
+                    Tokens stay valid for up to <strong>12 weeks</strong> (250 requests/hour).
+                  </li>
+                </ol>
               </div>
+
               <div className="field">
-                <label>Client ID</label>
-                <input
-                  placeholder="Your Smashrun OAuth Client ID"
-                  value={settings.smashrun_client_id}
-                  onChange={(e) =>
-                    setSettings({ ...settings, smashrun_client_id: e.target.value })
-                  }
-                />
-              </div>
-              <div className="field">
-                <label>Client Secret (stored locally, owner-only 0600)</label>
+                <label>Access Token (stored locally, owner-only 0600)</label>
                 <input
                   type="password"
                   placeholder={
-                    smashrunStatus.has_client_secret
-                      ? "••••••••••••••••"
-                      : "Paste Smashrun OAuth Client Secret"
+                    smashrunStatus.connected
+                      ? "•••••••••••••••• (paste to replace)"
+                      : "Paste Smashrun user-level access token"
                   }
-                  value={smashrunSecretInput}
-                  onChange={(e) => setSmashrunSecretInput(e.target.value)}
+                  value={smashrunTokenInput}
+                  onChange={(e) => setSmashrunTokenInput(e.target.value)}
                 />
               </div>
+
               <label className="row" style={{ fontSize: 13 }}>
                 <input
                   type="checkbox"
@@ -2060,24 +2079,21 @@ export default function App() {
                 />
                 Automatically upload new watch activities to Smashrun during sync
               </label>
+
               <div className="row">
                 <button
                   className="btn primary"
-                  disabled={
-                    smashrunBusy ||
-                    !settings.smashrun_client_id.trim() ||
-                    (!smashrunStatus.has_client_secret && !smashrunSecretInput.trim())
-                  }
+                  disabled={smashrunBusy || !smashrunTokenInput.trim()}
                   onClick={async () => {
                     setSmashrunBusy(true);
                     setSmashrunConnStatus(null);
                     try {
-                      const acc = await invoke<ProviderAccount>("smashrun_oauth_connect", {
-                        clientId: settings.smashrun_client_id.trim(),
-                        clientSecret: smashrunSecretInput.trim() || null,
+                      await invoke("smashrun_save_token", {
+                        accessToken: smashrunTokenInput.trim(),
                       });
-                      setSmashrunSecretInput("");
+                      setSmashrunTokenInput("");
                       await refreshSmashrunStatus();
+                      const acc = await invoke<ProviderAccount>("smashrun_test_connection");
                       const msg = `Connected as ${acc.name} (${acc.id})`;
                       setSmashrunConnStatus({ kind: "ok", text: msg });
                       showToast("ok", msg);
@@ -2090,7 +2106,28 @@ export default function App() {
                     }
                   }}
                 >
-                  {smashrunBusy ? "Waiting for browser sign-in..." : "Connect in Browser"}
+                  {smashrunBusy ? "Testing..." : "Save & Test"}
+                </button>
+                <button
+                  className="btn"
+                  disabled={smashrunBusy || !smashrunTokenInput.trim()}
+                  onClick={async () => {
+                    setSmashrunBusy(true);
+                    try {
+                      await invoke("smashrun_save_token", {
+                        accessToken: smashrunTokenInput.trim(),
+                      });
+                      setSmashrunTokenInput("");
+                      await refreshSmashrunStatus();
+                      showToast("ok", "Saved Smashrun access token.");
+                    } catch (e) {
+                      showToast("err", String(e));
+                    } finally {
+                      setSmashrunBusy(false);
+                    }
+                  }}
+                >
+                  Save Token
                 </button>
                 <button
                   className="btn"
@@ -2127,6 +2164,7 @@ export default function App() {
                   </button>
                 )}
               </div>
+
               {smashrunConnStatus && (
                 <span
                   className={`pill ${smashrunConnStatus.kind === "ok" ? "ok" : "err"}`}
@@ -2136,6 +2174,99 @@ export default function App() {
                   {smashrunConnStatus.text}
                 </span>
               )}
+
+              <details style={{ marginTop: 4 }}>
+                <summary
+                  className="muted"
+                  style={{ cursor: "pointer", fontSize: 13, userSelect: "none" }}
+                >
+                  Advanced: Custom OAuth 2.0 App
+                </summary>
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 12,
+                    marginTop: 12,
+                    paddingTop: 12,
+                    borderTop: "1px solid var(--border)",
+                  }}
+                >
+                  <div className="field">
+                    <label>OAuth Redirect URI (register in your Smashrun developer app)</label>
+                    <div className="row">
+                      <input readOnly value={smashrunStatus.redirect_uri} style={{ flex: 1 }} />
+                      <button
+                        className="btn sm"
+                        onClick={() => {
+                          navigator.clipboard
+                            .writeText(smashrunStatus.redirect_uri)
+                            .then(() => showToast("ok", "Copied redirect URI."))
+                            .catch(() => showToast("err", "Could not copy URI."));
+                        }}
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label>Client ID</label>
+                    <input
+                      placeholder="Your Smashrun OAuth Client ID"
+                      value={settings.smashrun_client_id}
+                      onChange={(e) =>
+                        setSettings({ ...settings, smashrun_client_id: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Client Secret (stored locally, owner-only 0600)</label>
+                    <input
+                      type="password"
+                      placeholder={
+                        smashrunStatus.has_client_secret
+                          ? "••••••••••••••••"
+                          : "Paste Smashrun OAuth Client Secret"
+                      }
+                      value={smashrunSecretInput}
+                      onChange={(e) => setSmashrunSecretInput(e.target.value)}
+                    />
+                  </div>
+                  <div className="row">
+                    <button
+                      className="btn"
+                      disabled={
+                        smashrunBusy ||
+                        !settings.smashrun_client_id.trim() ||
+                        (!smashrunStatus.has_client_secret && !smashrunSecretInput.trim())
+                      }
+                      onClick={async () => {
+                        setSmashrunBusy(true);
+                        setSmashrunConnStatus(null);
+                        try {
+                          const acc = await invoke<ProviderAccount>("smashrun_oauth_connect", {
+                            clientId: settings.smashrun_client_id.trim(),
+                            clientSecret: smashrunSecretInput.trim() || null,
+                          });
+                          setSmashrunSecretInput("");
+                          await refreshSmashrunStatus();
+                          const msg = `Connected as ${acc.name} (${acc.id})`;
+                          setSmashrunConnStatus({ kind: "ok", text: msg });
+                          showToast("ok", msg);
+                        } catch (e) {
+                          const msg = String(e);
+                          setSmashrunConnStatus({ kind: "err", text: msg });
+                          showToast("err", msg);
+                        } finally {
+                          setSmashrunBusy(false);
+                        }
+                      }}
+                    >
+                      {smashrunBusy ? "Waiting for browser sign-in..." : "Connect in Browser"}
+                    </button>
+                  </div>
+                </div>
+              </details>
             </div>
 
             <div className="card">

@@ -271,3 +271,21 @@ fn secret_store_roundtrip_and_owner_only_permissions() {
     assert!(secrets.get_intervals_api_key().is_none());
     assert!(secrets.get_smashrun_tokens().is_none());
 }
+
+#[test]
+fn smashrun_personal_token_never_expires_locally_and_roundtrips() {
+    let dir = TempDir::new().unwrap();
+    let secrets = SecretStore::open_at(dir.path().to_path_buf()).unwrap();
+    let token =
+        blaze_core::providers::SmashrunTokens::from_personal_token("  pat-xyz-123 \n".into());
+    assert_eq!(token.access_token, "pat-xyz-123");
+    assert!(token.refresh_token.is_none());
+    assert!(token.expires_at_utc.is_none());
+    assert!(!token.is_expired());
+
+    secrets.set_smashrun_tokens(&token).unwrap();
+    let loaded = secrets.get_smashrun_tokens().unwrap();
+    assert_eq!(loaded.access_token, "pat-xyz-123");
+    assert!(loaded.refresh_token.is_none());
+    assert!(!loaded.is_expired());
+}

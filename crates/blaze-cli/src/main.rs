@@ -5,7 +5,7 @@ use blaze_core::apps::{export_stream_csv, export_stream_json, get_app_dashboard,
 use blaze_core::archive::{import_from_path, ArchiveStore, SecretStore};
 use blaze_core::providers::{
     pull_smashrun_activities, refresh_smashrun_tokens, run_browser_oauth_flow, IntervalsProvider,
-    SmashrunProvider, DEFAULT_REDIRECT_PORT,
+    SmashrunProvider, SmashrunTokens, DEFAULT_REDIRECT_PORT,
 };
 use blaze_core::sync_engine::{list_watch_workouts, sync_all};
 use blaze_core::transport::usb_serial::{install_uapp_to_drive, WatchSerial};
@@ -113,6 +113,8 @@ enum ArchiveCmd {
 
 #[derive(Subcommand)]
 enum SmashrunCmd {
+    /// Save a user-level access token from the Smashrun API Explorer and verify it
+    SetToken { token: String },
     /// Authenticate with Smashrun via browser OAuth 2.0
     Auth {
         #[arg(long)]
@@ -489,6 +491,19 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
             let store = ArchiveStore::open_default()?;
             let secrets = SecretStore::open_default()?;
             match sub {
+                SmashrunCmd::SetToken { token } => {
+                    let tokens = SmashrunTokens::from_personal_token(token);
+                    if tokens.access_token.is_empty() {
+                        return Err(blaze_core::BlazeError::Command(
+                            "Access token cannot be empty.".into(),
+                        ));
+                    }
+                    secrets.set_smashrun_tokens(&tokens)?;
+                    let acc = SmashrunProvider::new(tokens.access_token)
+                        .test_connection()
+                        .await?;
+                    println!("Connected to Smashrun as {} ({}).", acc.name, acc.id);
+                }
                 SmashrunCmd::Auth {
                     client_id,
                     client_secret,
