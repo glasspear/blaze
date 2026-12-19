@@ -4,8 +4,9 @@ use std::time::Duration;
 use blaze_core::apps::{export_stream_csv, export_stream_json, get_app_dashboard, list_watch_apps};
 use blaze_core::archive::{import_from_path, ArchiveStore, SecretStore};
 use blaze_core::providers::{
-    pull_smashrun_activities, refresh_smashrun_tokens, run_browser_oauth_flow, IntervalsProvider,
-    SmashrunProvider, SmashrunTokens, DEFAULT_REDIRECT_PORT,
+    is_smashrun_supported_sport, pull_smashrun_activities, refresh_smashrun_tokens,
+    run_browser_oauth_flow, IntervalsProvider, SmashrunProvider, SmashrunTokens,
+    DEFAULT_REDIRECT_PORT,
 };
 use blaze_core::sync_engine::{list_watch_workouts, sync_all};
 use blaze_core::transport::usb_serial::{install_uapp_to_drive, WatchSerial};
@@ -563,6 +564,12 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                         blaze_core::BlazeError::Command("Smashrun not connected.".into())
                     })?;
                     let (summary, bytes) = store.load_activity_raw(&activity_id)?;
+                    if !is_smashrun_supported_sport(&summary.sport) {
+                        return Err(blaze_core::BlazeError::Command(format!(
+                            "Smashrun only accepts running activities (this activity is '{}').",
+                            summary.sport
+                        )));
+                    }
                     let provider = SmashrunProvider::new(tokens.access_token);
                     let res = provider
                         .upload_activity_fit(&bytes, &format!("{}.fit", summary.sha256))

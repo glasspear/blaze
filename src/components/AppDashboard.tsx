@@ -2,6 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Download } from "lucide-react";
+import { ActionMenu } from "./ActionMenu";
 import type { AppDashboardData } from "../types";
 import { HeatmapWidget } from "./widgets/HeatmapWidget";
 import { KpiRowWidget } from "./widgets/KpiRowWidget";
@@ -94,28 +95,54 @@ export function AppDashboard({
             ))}
           </div>
           {jsonlStreams.length > 0 && (
-            <div className="row" style={{ gap: 6 }}>
-              {jsonlStreams.length > 1 && (
-                <select
-                  className="inline-input"
-                  aria-label="Stream to export"
-                  value={exportStream}
-                  onChange={(e) => setExportStream(e.target.value)}
-                >
-                  {jsonlStreams.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.id}
-                    </option>
-                  ))}
-                </select>
+            <ActionMenu label="Export" icon={<Download size={14} />} width={230}>
+              {(close) => (
+                <>
+                  {jsonlStreams.length > 1 && (
+                    <div className="action-menu-form" style={{ paddingBottom: 6 }}>
+                      <div className="field">
+                        <label>Data Stream</label>
+                        <select
+                          className="inline-input"
+                          aria-label="Stream to export"
+                          value={exportStream}
+                          onChange={(e) => setExportStream(e.target.value)}
+                        >
+                          {jsonlStreams.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.id}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                  <div className="action-menu-section">Format</div>
+                  <button
+                    type="button"
+                    className="action-menu-item"
+                    onClick={() => {
+                      close();
+                      handleExport("csv");
+                    }}
+                  >
+                    <span className="action-menu-item-main">Export CSV</span>
+                    <span className="action-menu-sub">Spreadsheet</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="action-menu-item"
+                    onClick={() => {
+                      close();
+                      handleExport("json");
+                    }}
+                  >
+                    <span className="action-menu-item-main">Export JSON</span>
+                    <span className="action-menu-sub">Raw records</span>
+                  </button>
+                </>
               )}
-              <button className="btn sm" onClick={() => handleExport("csv")}>
-                <Download size={13} /> CSV
-              </button>
-              <button className="btn sm" onClick={() => handleExport("json")}>
-                JSON
-              </button>
-            </div>
+            </ActionMenu>
           )}
         </div>
       </div>

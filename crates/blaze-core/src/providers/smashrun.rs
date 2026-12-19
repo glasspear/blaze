@@ -32,6 +32,13 @@ pub fn open_smashrun_explorer() -> Result<()> {
     })
 }
 
+/// Smashrun only accepts running activities; non-running FIT files (e.g., Training,
+/// Cycling, Walking) are rejected by the API with HTTP 400.
+pub fn is_smashrun_supported_sport(sport: &str) -> bool {
+    let s = sport.trim().to_ascii_lowercase();
+    s.contains("run") || matches!(s.as_str(), "treadmill" | "track" | "street")
+}
+
 pub fn smashrun_redirect_uri(port: u16) -> String {
     format!("http://127.0.0.1:{port}/callback")
 }
@@ -390,7 +397,7 @@ impl SmashrunProvider {
 
     pub async fn list_activity_ids_since(&self, from_utc: i64) -> Result<Vec<String>> {
         let mut ids = Vec::new();
-        let count = 50usize;
+        let count = 100usize;
         for page in 0..200usize {
             let url = format!(
                 "{}/my/activities/search/ids?fromDateUTC={from_utc}&count={count}&page={page}",
@@ -437,7 +444,7 @@ impl SmashrunProvider {
 
     async fn list_activity_ids_via_search(&self, from_utc: i64) -> Result<Vec<String>> {
         let mut ids = Vec::new();
-        let count = 50usize;
+        let count = 100usize;
         for page in 0..200usize {
             let url = format!(
                 "{}/my/activities/search?fromDateUTC={from_utc}&count={count}&page={page}",

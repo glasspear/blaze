@@ -13,10 +13,11 @@ use blaze_core::archive::{
 };
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{
-    open_smashrun_explorer, pull_smashrun_activities as core_pull_smashrun,
-    refresh_smashrun_tokens, run_browser_oauth_flow, smashrun_redirect_uri, IntervalsProvider,
-    PlannedWorkout, ProviderAccount, SmashrunProvider, SmashrunPullReport, SmashrunTokens,
-    TrainingProvider, DEFAULT_REDIRECT_PORT,
+    is_smashrun_supported_sport, open_smashrun_explorer,
+    pull_smashrun_activities as core_pull_smashrun, refresh_smashrun_tokens,
+    run_browser_oauth_flow, smashrun_redirect_uri, IntervalsProvider, PlannedWorkout,
+    ProviderAccount, SmashrunProvider, SmashrunPullReport, SmashrunTokens, TrainingProvider,
+    DEFAULT_REDIRECT_PORT,
 };
 use blaze_core::sync_engine::{
     list_watch_workouts, preview_intervals_workouts as core_preview_intervals,
@@ -510,6 +511,12 @@ async fn upload_activity_to_smashrun(
     };
     if summary.raw_format != "fit" {
         return Err("Only FIT activities can be uploaded to Smashrun.".into());
+    }
+    if !is_smashrun_supported_sport(&summary.sport) {
+        return Err(format!(
+            "Smashrun only accepts running activities (this activity is '{}').",
+            summary.sport
+        ));
     }
     let provider = resolve_smashrun_provider(&client_id).await?;
     let res = provider

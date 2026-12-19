@@ -529,12 +529,15 @@ pub async fn sync_all_with_smashrun(
         }
     }
 
-    // 2c. Optional Smashrun auto-upload for new watch .fit activities
+    // 2c. Optional Smashrun auto-upload for new watch .fit running activities
     if settings.auto_upload_smashrun {
         if let Some(sr) = smashrun {
             let pending = store.pending_uploads("smashrun")?;
             let mut upload_queue = Vec::new();
             for act in pending {
+                if !crate::providers::is_smashrun_supported_sport(&act.sport) {
+                    continue;
+                }
                 match store.load_activity_raw(&act.id) {
                     Ok((_, bytes)) => upload_queue.push((act, bytes)),
                     Err(e) => report

@@ -28,6 +28,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { ActionMenu } from "./components/ActionMenu";
 import { AppDashboard } from "./components/AppDashboard";
 import { BlazeLogo } from "./components/BlazeLogo";
 import { RouteMap } from "./components/RouteMap";
@@ -91,6 +92,11 @@ const ACCENTS: { id: AccentColor; label: string; dark: string; light: string }[]
   { id: "orange", label: "Blaze Orange", dark: "#F97316", light: "#EA580C" },
   { id: "red", label: "Crimson Red", dark: "#EF4444", light: "#DC2626" },
 ];
+
+function isRunningSport(sport: string): boolean {
+  const s = sport.trim().toLowerCase();
+  return s.includes("run") || s === "treadmill" || s === "track" || s === "street";
+}
 
 function useSystemTheme(): "dark" | "light" {
   const [sys, setSys] = useState<"dark" | "light">(() =>
@@ -217,6 +223,32 @@ export default function App() {
       toastTimerRef.current = null;
     }, 6000);
   };
+
+  // Auto-dismiss clean sync/pull/import banners after 9s (keep warning banners until dismissed)
+  useEffect(() => {
+    if (!syncReport || syncReport.warnings.length > 0 || syncReport.errors.length > 0) return;
+    const t = window.setTimeout(() => setSyncReport(null), 9000);
+    return () => window.clearTimeout(t);
+  }, [syncReport]);
+
+  useEffect(() => {
+    if (!bulkReport || bulkReport.errors.length > 0) return;
+    const t = window.setTimeout(() => setBulkReport(null), 9000);
+    return () => window.clearTimeout(t);
+  }, [bulkReport]);
+
+  useEffect(() => {
+    if (!smashrunPullReport || smashrunPullReport.warnings.length > 0) return;
+    const t = window.setTimeout(() => setSmashrunPullReport(null), 9000);
+    return () => window.clearTimeout(t);
+  }, [smashrunPullReport]);
+
+  useEffect(() => {
+    if (!backfillReport || backfillReport.warnings.length > 0 || backfillReport.skipped_strava > 0)
+      return;
+    const t = window.setTimeout(() => setBackfillReport(null), 9000);
+    return () => window.clearTimeout(t);
+  }, [backfillReport]);
 
   const persistSettings = async (next: AppSettings, toastMsg?: string) => {
     setSettings(next);
@@ -463,6 +495,8 @@ export default function App() {
   const handlePullPastFromIntervals = async (daysBack: number) => {
     setPullingRemote(true);
     setBackfillReport(null);
+    setSmashrunPullReport(null);
+    setBulkReport(null);
     try {
       const rep = await invoke<PullRemoteReport>("pull_intervals_activities", { daysBack });
       setBackfillReport(rep);
@@ -537,6 +571,8 @@ export default function App() {
     if (typeof file !== "string") return;
     try {
       setBulkReport(null);
+      setBackfillReport(null);
+      setSmashrunPullReport(null);
       const rep = await invoke<BulkImportReport>("import_activity_bulk", { path: file });
       setBulkReport(rep);
       await refreshArchive();
@@ -554,6 +590,8 @@ export default function App() {
     if (typeof dir !== "string") return;
     try {
       setBulkReport(null);
+      setBackfillReport(null);
+      setSmashrunPullReport(null);
       const rep = await invoke<BulkImportReport>("import_activity_bulk", { path: dir });
       setBulkReport(rep);
       await refreshArchive();
@@ -569,6 +607,8 @@ export default function App() {
   const handlePullSmashrun = async (daysBack: number) => {
     setPullingRemote(true);
     setSmashrunPullReport(null);
+    setBackfillReport(null);
+    setBulkReport(null);
     try {
       const rep = await invoke<SmashrunPullReport>("pull_smashrun_activities", { daysBack });
       setSmashrunPullReport(rep);
@@ -939,26 +979,41 @@ export default function App() {
             </div>
 
             {syncReport && (
-              <div className="banner ok tabular">
-                Last sync: <strong>{syncReport.workouts_pushed}</strong> pushed,{" "}
-                <strong>{syncReport.workouts_unchanged}</strong> unchanged,{" "}
-                <strong>{syncReport.workouts_removed}</strong> removed · watch activities:{" "}
-                <strong>{syncReport.activities_found_on_watch}</strong> found,{" "}
-                <strong>{syncReport.activities_pulled}</strong> new,{" "}
-                <strong>{syncReport.activities_already_archived}</strong> already archived
-                {syncReport.apps_synced > 0 && (
-                  <>
-                    {" "}
-                    · apps: <strong>{syncReport.apps_synced}</strong> synced (
-                    <strong>{syncReport.app_records_ingested}</strong> records)
-                  </>
-                )}
-                .
-                {syncReport.warnings.length > 0 && (
-                  <div className="muted" style={{ marginTop: 4 }}>
-                    Notes: {syncReport.warnings.join(" · ")}
-                  </div>
-                )}
+              <div className="banner banner-dismissible ok tabular">
+                <div>
+                  Last sync: <strong>{syncReport.workouts_pushed}</strong> pushed,{" "}
+                  <strong>{syncReport.workouts_unchanged}</strong> unchanged,{" "}
+                  <strong>{syncReport.workouts_removed}</strong> removed · watch activities:{" "}
+                  <strong>{syncReport.activities_found_on_watch}</strong> found,{" "}
+                  <strong>{syncReport.activities_pulled}</strong> new,{" "}
+                  <strong>{syncReport.activities_already_archived}</strong> already archived
+                  {syncReport.apps_synced > 0 && (
+                    <>
+                      {" "}
+                      · apps: <strong>{syncReport.apps_synced}</strong> synced (
+                      <strong>{syncReport.app_records_ingested}</strong> records)
+                    </>
+                  )}
+                  .
+                  {syncReport.warnings.length > 0 && (
+                    <div className="muted" style={{ marginTop: 4 }}>
+                      Notes: {syncReport.warnings.join(" · ")}
+                    </div>
+                  )}
+                  {syncReport.errors.length > 0 && (
+                    <div style={{ marginTop: 4, color: "var(--err-text)" }}>
+                      Errors: {syncReport.errors.join(" · ")}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="toast-close"
+                  onClick={() => setSyncReport(null)}
+                  aria-label="Dismiss sync summary"
+                >
+                  ×
+                </button>
               </div>
             )}
 
@@ -1102,119 +1157,222 @@ export default function App() {
                 <p>Permanent local archive of completed watch runs, splits, maps, and exports.</p>
               </div>
               <div className="row">
-                <select
-                  className="inline-input"
-                  aria-label="History source"
-                  value={pullSource}
-                  onChange={(e) => setPullSource(e.target.value as "intervals" | "smashrun")}
+                <ActionMenu
+                  label={pullingRemote ? "Pulling..." : "Pull from Cloud"}
+                  icon={<Download size={14} />}
+                  disabled={pullingRemote}
+                  width={260}
                 >
-                  <option value="intervals">Intervals.icu</option>
-                  <option value="smashrun">Smashrun</option>
-                </select>
-                <select
-                  className="inline-input"
-                  aria-label="History date range"
-                  value={backfillDays}
-                  onChange={(e) => setBackfillDays(Number(e.target.value))}
-                >
-                  <option value={30}>Past 30d</option>
-                  <option value={90}>Past 90d</option>
-                  <option value={365}>Past 1y</option>
-                  <option value={3650}>All history</option>
-                </select>
-                <button
-                  className="btn"
-                  disabled={
-                    pullingRemote ||
-                    (pullSource === "intervals" ? !hasKey : !smashrunStatus.connected)
-                  }
-                  onClick={() =>
-                    pullSource === "intervals"
-                      ? handlePullPastFromIntervals(backfillDays)
-                      : handlePullSmashrun(backfillDays)
-                  }
-                >
-                  <Download size={14} />
-                  {pullingRemote ? "Pulling..." : "Pull History"}
-                </button>
-                <button className="btn" onClick={handleImportActivity}>
-                  <Upload size={14} /> Import File / ZIP
-                </button>
-                <button className="btn" onClick={handleImportFolder}>
-                  <Upload size={14} /> Import Folder
-                </button>
-                {summaryStubCount > 0 &&
-                  (confirmCleanSummaries ? (
+                  {(close) => {
+                    const sourceReady =
+                      pullSource === "intervals" ? hasKey : smashrunStatus.connected;
+                    return (
+                      <div className="action-menu-form">
+                        <div className="field">
+                          <label>Provider</label>
+                          <select
+                            className="inline-input"
+                            aria-label="History source"
+                            value={pullSource}
+                            onChange={(e) =>
+                              setPullSource(e.target.value as "intervals" | "smashrun")
+                            }
+                          >
+                            <option value="intervals">Intervals.icu</option>
+                            <option value="smashrun">Smashrun</option>
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label>Timeframe</label>
+                          <select
+                            className="inline-input"
+                            aria-label="History date range"
+                            value={backfillDays}
+                            onChange={(e) => setBackfillDays(Number(e.target.value))}
+                          >
+                            <option value={30}>Past 30 days</option>
+                            <option value={90}>Past 90 days</option>
+                            <option value={365}>Past 1 year</option>
+                            <option value={3650}>All history</option>
+                          </select>
+                        </div>
+                        {!sourceReady && (
+                          <div className="muted" style={{ fontSize: 12 }}>
+                            Connect {pullSource === "intervals" ? "Intervals.icu" : "Smashrun"} in
+                            Settings first.
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          className="btn primary"
+                          style={{ width: "100%", justifyContent: "center" }}
+                          disabled={pullingRemote || !sourceReady}
+                          onClick={() => {
+                            close();
+                            if (pullSource === "intervals") {
+                              handlePullPastFromIntervals(backfillDays);
+                            } else {
+                              handlePullSmashrun(backfillDays);
+                            }
+                          }}
+                        >
+                          <Download size={14} /> Pull History
+                        </button>
+                      </div>
+                    );
+                  }}
+                </ActionMenu>
+
+                <ActionMenu label="Import" icon={<Upload size={14} />} width={250}>
+                  {(close) => (
                     <>
+                      <div className="action-menu-section">From Computer</div>
                       <button
-                        className="btn sm"
-                        style={{ borderColor: "var(--err)", color: "var(--err-text)" }}
-                        onClick={handleCleanSummaries}
+                        type="button"
+                        className="action-menu-item"
+                        onClick={() => {
+                          close();
+                          handleImportActivity();
+                        }}
                       >
-                        Confirm Delete {summaryStubCount}
+                        <span className="action-menu-item-main">Import File or .zip</span>
+                        <span className="action-menu-sub">FIT / GPX / TCX</span>
                       </button>
-                      <button className="btn sm" onClick={() => setConfirmCleanSummaries(false)}>
-                        Cancel
+                      <button
+                        type="button"
+                        className="action-menu-item"
+                        onClick={() => {
+                          close();
+                          handleImportFolder();
+                        }}
+                      >
+                        <span className="action-menu-item-main">Import Folder</span>
+                        <span className="action-menu-sub">Recursive scan</span>
                       </button>
+                      {summaryStubCount > 0 && (
+                        <>
+                          <div className="action-menu-divider" />
+                          <div className="action-menu-section">Archive Cleanup</div>
+                          <button
+                            type="button"
+                            className="action-menu-item"
+                            style={{ color: "var(--err-text)" }}
+                            onClick={() => {
+                              close();
+                              setConfirmCleanSummaries(true);
+                            }}
+                          >
+                            <span className="action-menu-item-main">
+                              <Trash2 size={13} /> Clean Summary Stubs
+                            </span>
+                            <span className="action-menu-sub">{summaryStubCount}</span>
+                          </button>
+                        </>
+                      )}
                     </>
-                  ) : (
+                  )}
+                </ActionMenu>
+
+                {confirmCleanSummaries && summaryStubCount > 0 && (
+                  <>
                     <button
-                      className="btn sm"
-                      onClick={() => setConfirmCleanSummaries(true)}
+                      className="btn"
+                      style={{ borderColor: "var(--err)", color: "var(--err-text)" }}
+                      onClick={handleCleanSummaries}
                     >
-                      <Trash2 size={13} /> Clean Summaries ({summaryStubCount})
+                      Delete {summaryStubCount} Stubs
                     </button>
-                  ))}
+                    <button className="btn" onClick={() => setConfirmCleanSummaries(false)}>
+                      Cancel
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
             {bulkReport && (
-              <div className={`banner ${bulkReport.errors.length > 0 ? "" : "ok"} tabular`}>
-                Bulk import complete: <strong>{bulkReport.imported}</strong> imported,{" "}
-                <strong>{bulkReport.upgraded}</strong> upgraded,{" "}
-                <strong>{bulkReport.skipped_duplicates}</strong> duplicates,{" "}
-                <strong>{bulkReport.skipped_unsupported}</strong> skipped.
-                {bulkReport.errors.length > 0 && (
-                  <div className="muted" style={{ marginTop: 4 }}>
-                    {bulkReport.errors.slice(0, 3).join(" · ")}
-                    {bulkReport.errors.length > 3 ? ` (+${bulkReport.errors.length - 3} more)` : ""}
-                  </div>
-                )}
+              <div
+                className={`banner banner-dismissible ${bulkReport.errors.length > 0 ? "" : "ok"} tabular`}
+              >
+                <div>
+                  Bulk import complete: <strong>{bulkReport.imported}</strong> imported,{" "}
+                  <strong>{bulkReport.upgraded}</strong> upgraded,{" "}
+                  <strong>{bulkReport.skipped_duplicates}</strong> duplicates,{" "}
+                  <strong>{bulkReport.skipped_unsupported}</strong> skipped.
+                  {bulkReport.errors.length > 0 && (
+                    <div className="muted" style={{ marginTop: 4 }}>
+                      {bulkReport.errors.slice(0, 3).join(" · ")}
+                      {bulkReport.errors.length > 3
+                        ? ` (+${bulkReport.errors.length - 3} more)`
+                        : ""}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="toast-close"
+                  onClick={() => setBulkReport(null)}
+                  aria-label="Dismiss import summary"
+                >
+                  ×
+                </button>
               </div>
             )}
 
             {smashrunPullReport && (
-              <div className="banner ok tabular">
-                Smashrun pull complete: <strong>{smashrunPullReport.imported}</strong> imported,{" "}
-                <strong>{smashrunPullReport.upgraded}</strong> upgraded,{" "}
-                <strong>{smashrunPullReport.skipped_existing}</strong> already archived (from{" "}
-                <strong>{smashrunPullReport.fetched}</strong>).
-                {smashrunPullReport.warnings.length > 0 && (
-                  <div className="muted" style={{ marginTop: 4 }}>
-                    {smashrunPullReport.warnings.slice(0, 3).join(" · ")}
-                  </div>
-                )}
+              <div className="banner banner-dismissible ok tabular">
+                <div>
+                  Smashrun pull complete: <strong>{smashrunPullReport.imported}</strong> imported,{" "}
+                  <strong>{smashrunPullReport.upgraded}</strong> upgraded,{" "}
+                  <strong>{smashrunPullReport.skipped_existing}</strong> already archived (from{" "}
+                  <strong>{smashrunPullReport.fetched}</strong>).
+                  {smashrunPullReport.warnings.length > 0 && (
+                    <div className="muted" style={{ marginTop: 4 }}>
+                      {smashrunPullReport.warnings.slice(0, 3).join(" · ")}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="toast-close"
+                  onClick={() => setSmashrunPullReport(null)}
+                  aria-label="Dismiss Smashrun pull summary"
+                >
+                  ×
+                </button>
               </div>
             )}
 
             {backfillReport && (
-              <div className={`banner ${backfillReport.skipped_strava > 0 ? "" : "ok"} tabular`}>
-                Backfill complete: <strong>{backfillReport.imported_fit}</strong> FIT,{" "}
-                <strong>{backfillReport.imported_streams}</strong> streams,{" "}
-                <strong>{backfillReport.imported_summary}</strong> summary,{" "}
-                <strong>{backfillReport.upgraded}</strong> upgraded,{" "}
-                <strong>{backfillReport.skipped_existing}</strong> already archived
-                {backfillReport.skipped_strava > 0 && (
-                  <>
-                    , <strong>{backfillReport.skipped_strava}</strong> Strava-restricted
-                  </>
-                )}
-                .
-                {backfillReport.warnings.length > 0 && (
-                  <div className="muted" style={{ marginTop: 4 }}>
-                    {backfillReport.warnings.join(" · ")}
-                  </div>
-                )}
+              <div
+                className={`banner banner-dismissible ${backfillReport.skipped_strava > 0 ? "" : "ok"} tabular`}
+              >
+                <div>
+                  Backfill complete: <strong>{backfillReport.imported_fit}</strong> FIT,{" "}
+                  <strong>{backfillReport.imported_streams}</strong> streams,{" "}
+                  <strong>{backfillReport.imported_summary}</strong> summary,{" "}
+                  <strong>{backfillReport.upgraded}</strong> upgraded,{" "}
+                  <strong>{backfillReport.skipped_existing}</strong> already archived
+                  {backfillReport.skipped_strava > 0 && (
+                    <>
+                      , <strong>{backfillReport.skipped_strava}</strong> Strava-restricted
+                    </>
+                  )}
+                  .
+                  {backfillReport.warnings.length > 0 && (
+                    <div className="muted" style={{ marginTop: 4 }}>
+                      {backfillReport.warnings.join(" · ")}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="toast-close"
+                  onClick={() => setBackfillReport(null)}
+                  aria-label="Dismiss backfill summary"
+                >
+                  ×
+                </button>
               </div>
             )}
 
@@ -1326,33 +1484,114 @@ export default function App() {
                       <div className="row">
                         {selectedActivity.raw_format !== "remote" && (
                           <>
-                            <button
-                              className="btn sm"
-                              disabled={!hasKey || selectedActivity.raw_format !== "fit"}
-                              onClick={handleUploadIntervals}
+                            <ActionMenu
+                              label="Upload"
+                              icon={<Upload size={13} />}
+                              size="sm"
+                              width={235}
                             >
-                              <Upload size={13} /> Intervals.icu
-                            </button>
-                            <button
-                              className="btn sm"
-                              disabled={
-                                !smashrunStatus.connected || selectedActivity.raw_format !== "fit"
-                              }
-                              onClick={handleUploadSmashrun}
+                              {(close) => {
+                                const isFit = selectedActivity.raw_format === "fit";
+                                const canSmashrun =
+                                  smashrunStatus.connected &&
+                                  isFit &&
+                                  isRunningSport(selectedActivity.sport);
+                                const smashrunSub = !isRunningSport(selectedActivity.sport)
+                                  ? "Runs only"
+                                  : !smashrunStatus.connected
+                                  ? "Not connected"
+                                  : !isFit
+                                  ? "FIT only"
+                                  : selectedActivity.uploaded_smashrun
+                                  ? "Uploaded"
+                                  : "Send FIT";
+                                return (
+                                  <>
+                                    <div className="action-menu-section">Send to Service</div>
+                                    <button
+                                      type="button"
+                                      className="action-menu-item"
+                                      disabled={!hasKey || !isFit}
+                                      onClick={() => {
+                                        close();
+                                        handleUploadIntervals();
+                                      }}
+                                    >
+                                      <span className="action-menu-item-main">Intervals.icu</span>
+                                      <span className="action-menu-sub">
+                                        {!hasKey
+                                          ? "Not connected"
+                                          : !isFit
+                                          ? "FIT only"
+                                          : selectedActivity.uploaded_intervals
+                                          ? "Uploaded"
+                                          : "Send FIT"}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="action-menu-item"
+                                      disabled={!canSmashrun}
+                                      onClick={() => {
+                                        close();
+                                        handleUploadSmashrun();
+                                      }}
+                                    >
+                                      <span className="action-menu-item-main">Smashrun</span>
+                                      <span className="action-menu-sub">{smashrunSub}</span>
+                                    </button>
+                                  </>
+                                );
+                              }}
+                            </ActionMenu>
+
+                            <ActionMenu
+                              label="Export"
+                              icon={<Download size={13} />}
+                              size="sm"
+                              width={200}
                             >
-                              <Upload size={13} /> Smashrun
-                            </button>
-                            {selectedActivity.raw_format === "fit" && (
-                              <button className="btn sm" onClick={() => handleExportActivity("fit")}>
-                                <Download size={13} /> FIT
-                              </button>
-                            )}
-                            <button className="btn sm" onClick={() => handleExportActivity("gpx")}>
-                              GPX
-                            </button>
-                            <button className="btn sm" onClick={() => handleExportActivity("tcx")}>
-                              TCX
-                            </button>
+                              {(close) => (
+                                <>
+                                  <div className="action-menu-section">Save Copy</div>
+                                  {selectedActivity.raw_format === "fit" && (
+                                    <button
+                                      type="button"
+                                      className="action-menu-item"
+                                      onClick={() => {
+                                        close();
+                                        handleExportActivity("fit");
+                                      }}
+                                    >
+                                      <span className="action-menu-item-main">Original FIT</span>
+                                      <span className="action-menu-sub">.fit</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="action-menu-item"
+                                    onClick={() => {
+                                      close();
+                                      handleExportActivity("gpx");
+                                    }}
+                                  >
+                                    <span className="action-menu-item-main">GPX Track</span>
+                                    <span className="action-menu-sub">.gpx</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="action-menu-item"
+                                    onClick={() => {
+                                      close();
+                                      handleExportActivity("tcx");
+                                    }}
+                                  >
+                                    <span className="action-menu-item-main">TCX Activity</span>
+                                    <span className="action-menu-sub">.tcx</span>
+                                  </button>
+                                </>
+                              )}
+                            </ActionMenu>
                           </>
                         )}
                         {confirmDeleteId === selectedActivity.id ? (

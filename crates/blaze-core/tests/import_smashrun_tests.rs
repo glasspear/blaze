@@ -289,3 +289,15 @@ fn smashrun_personal_token_never_expires_locally_and_roundtrips() {
     assert!(loaded.refresh_token.is_none());
     assert!(!loaded.is_expired());
 }
+
+#[test]
+fn smashrun_sport_guard_allows_running_and_rejects_other_sports() {
+    use blaze_core::providers::is_smashrun_supported_sport;
+    assert!(is_smashrun_supported_sport("running"));
+    assert!(is_smashrun_supported_sport("Trail_Running"));
+    assert!(is_smashrun_supported_sport("treadmill"));
+    assert!(!is_smashrun_supported_sport("training"));
+    assert!(!is_smashrun_supported_sport("cycling"));
+    assert!(!is_smashrun_supported_sport("walking"));
+    assert!(!is_smashrun_supported_sport("generic"));
+}
