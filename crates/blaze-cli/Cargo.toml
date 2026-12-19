@@ -1,0 +1,17 @@
+[package]
+name = "blaze-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "blaze"
+path = "src/main.rs"
+
+[dependencies]
+blaze-core = { path = "../blaze-core" }
+chrono = "0.4"
+clap = { version = "4.5", features = ["derive"] }
+keyring = { version = "3.6", features = ["apple-native"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["full"] }

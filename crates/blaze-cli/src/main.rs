@@ -1,0 +1,243 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use blaze_core::archive::ArchiveStore;
+use blaze_core::providers::IntervalsProvider;
+use blaze_core::sync_engine::{list_watch_workouts, sync_all};
+use blaze_core::transport::usb_serial::{install_uapp_to_drive, WatchSerial};
+use blaze_core::transport::{detect_watch_volume, UsbMassStorageTransport};
+use chrono::Local;
+use clap::{Parser, Subcommand};
+
+const KEYRING_SERVICE: &str = "com.rory.blaze";
+const KEYRING_USER: &str = "intervals_api_key";
+
+#[derive(Parser)]
+#[command(name = "blaze", about = "Companion CLI for UNA Watch (stock firmware)")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Show watch USB drive and serial status
+    Status,
+    /// Run full sync (pull activities, upload to Intervals.icu, push planned workouts)
+    Sync {
+        /// Optional path to watch mount point
+        #[arg(long)]
+        drive: Option<PathBuf>,
+    },
+    /// List workouts currently on the watch
+    Workouts {
+        #[arg(long)]
+        drive: Option<PathBuf>,
+    },
+    /// Archive operations
+    Archive {
+        #[command(subcommand)]
+        sub: ArchiveCmd,
+    },
+    /// USB serial developer tools (requires Developer = On)
+    Dev {
+        #[command(subcommand)]
+        sub: DevCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ArchiveCmd {
+    List,
+    Import { path: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum DevCmd {
+    Info,
+    Apps,
+    Mem,
+    Launch { pid: String },
+    Stop { pid: String },
+    Log {
+        #[arg(long, default_value_t = 30)]
+        seconds: u64,
+    },
+    Install {
+        uapp: PathBuf,
+        #[arg(long)]
+        drive: Option<PathBuf>,
+    },
+}
+
+fn load_intervals_key() -> Option<String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .ok()
+        .and_then(|e| e.get_password().ok())
+        .filter(|s| !s.trim().is_empty())
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    if let Err(e) = run(cli).await {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
+}
+
+async fn run(cli: Cli) -> blaze_core::Result<()> {
+    match cli.cmd {
+        Commands::Status => {
+            let vol = detect_watch_volume();
+            let ports = blaze_core::transport::usb_serial::find_watch_serial_ports();
+            println!(
+                "USB Drive: {}",
+                vol.as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "not mounted".into())
+            );
+            println!(
+                "USB Serial: {}",
+                if ports.is_empty() {
+                    "not found".into()
+                } else {
+                    ports.join(", ")
+                }
+            );
+            if !ports.is_empty() {
+                if let Ok(mut s) = WatchSerial::open_default(Duration::from_secs(2)) {
+                    if let Ok(info) = s.dev_info() {
+                        println!(
+                            "Dev Mode: {} (protocol {}, firmware {})",
+                            if info.developer_on { "ON" } else { "OFF" },
+                            info.protocol,
+                            info.firmware.unwrap_or_else(|| "unknown".into())
+                        );
+                    }
+                }
+            }
+        }
+        Commands::Sync { drive } => {
+            let root = drive.or_else(detect_watch_volume).ok_or_else(|| {
+                blaze_core::BlazeError::WatchNotConnected("UNA Watch USB drive not mounted".into())
+            })?;
+            let transport = UsbMassStorageTransport::new(root);
+            let store = ArchiveStore::open_default()?;
+            let settings = store.get_settings()?;
+            let provider = load_intervals_key()
+                .map(|key| IntervalsProvider::new(settings.intervals_athlete_id.clone(), key));
+            let today = Local::now().date_naive();
+            let report = sync_all(
+                &transport,
+                &store,
+                provider.as_ref().map(|p| p as &dyn blaze_core::providers::TrainingProvider),
+                today,
+            )
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Commands::Workouts { drive } => {
+            let root = drive.or_else(detect_watch_volume).ok_or_else(|| {
+                blaze_core::BlazeError::WatchNotConnected("UNA Watch USB drive not mounted".into())
+            })?;
+            let transport = UsbMassStorageTransport::new(root);
+            let items = list_watch_workouts(&transport)?;
+            if items.is_empty() {
+                println!("No workouts on watch.");
+            } else {
+                for w in items {
+                    println!(
+                        "{:<12} {:<28} {} steps ({})",
+                        w.scheduled_date.as_deref().unwrap_or("library"),
+                        w.name,
+                        w.step_count,
+                        w.watch_path
+                    );
+                }
+            }
+        }
+        Commands::Archive { sub } => {
+            let store = ArchiveStore::open_default()?;
+            match sub {
+                ArchiveCmd::List => {
+                    for a in store.list_activities()? {
+                        println!(
+                            "{:<22} {:<24} {:>6.2} km  {:>3} bpm  {}",
+                            a.started_at.as_deref().unwrap_or("--"),
+                            a.name,
+                            a.distance_m / 1000.0,
+                            a.avg_hr.unwrap_or(0),
+                            if a.uploaded_intervals { "[synced]" } else { "" }
+                        );
+                    }
+                }
+                ArchiveCmd::Import { path } => {
+                    let bytes = std::fs::read(&path)?;
+                    let name = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Imported");
+                    let ext = path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    let res = if ext == "tcx" {
+                        store.ingest_tcx_bytes(&bytes, &path.display().to_string(), name)?
+                    } else {
+                        store.ingest_fit_bytes(&bytes, &path.display().to_string(), name)?
+                    };
+                    match res {
+                        Some(a) => println!("Imported: {} ({:.2} km)", a.name, a.distance_m / 1000.0),
+                        None => println!("Already in archive (duplicate SHA-256)."),
+                    }
+                }
+            }
+        }
+        Commands::Dev { sub } => match sub {
+            DevCmd::Info => {
+                let mut s = WatchSerial::open_default(Duration::from_secs(3))?;
+                println!("{}", serde_json::to_string_pretty(&s.dev_info()?)?);
+            }
+            DevCmd::Apps => {
+                let mut s = WatchSerial::open_default(Duration::from_secs(3))?;
+                s.require_developer_mode()?;
+                for a in s.dev_apps()? {
+                    println!("{:<6} {:<10} {:<18} {:<20} {}", a.pid, a.app_type, a.name, a.app_id, a.path);
+                }
+            }
+            DevCmd::Mem => {
+                let mut s = WatchSerial::open_default(Duration::from_secs(3))?;
+                s.require_developer_mode()?;
+                println!("{}", serde_json::to_string_pretty(&s.dev_mem()?)?);
+            }
+            DevCmd::Launch { pid } => {
+                let mut s = WatchSerial::open_default(Duration::from_secs(3))?;
+                s.require_developer_mode()?;
+                s.dev_launch(&pid)?;
+                println!("Launched {pid}");
+            }
+            DevCmd::Stop { pid } => {
+                let mut s = WatchSerial::open_default(Duration::from_secs(3))?;
+                s.require_developer_mode()?;
+                s.dev_stop(&pid)?;
+                println!("Stopped {pid}");
+            }
+            DevCmd::Log { seconds } => {
+                let mut s = WatchSerial::open_default(Duration::from_secs(3))?;
+                s.require_developer_mode()?;
+                s.dev_log(true)?;
+                s.pump(Duration::from_secs(seconds), |chunk| {
+                    print!("{}", String::from_utf8_lossy(chunk));
+                })?;
+                let _ = s.dev_log(false);
+            }
+            DevCmd::Install { uapp, drive } => {
+                let res = install_uapp_to_drive(&uapp, drive.as_deref(), None)?;
+                println!("{}", res.message);
+            }
+        },
+    }
+    Ok(())
+}

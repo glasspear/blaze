@@ -1,0 +1,67 @@
+import { useEffect, useRef } from "react";
+import L from "leaflet";
+import type { TrackPoint } from "../types";
+
+interface Props {
+  points: TrackPoint[];
+}
+
+export function RouteMap({ points }: Props) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const coords: [number, number][] = points
+      .filter((p) => p.lat !== null && p.lon !== null)
+      .map((p) => [p.lat as number, p.lon as number]);
+
+    if (mapRef.current) {
+      mapRef.current.remove();
+      mapRef.current = null;
+    }
+
+    if (coords.length === 0) return;
+
+    const map = L.map(containerRef.current, {
+      zoomControl: true,
+      attributionControl: false,
+    });
+
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+      maxZoom: 19,
+    }).addTo(map);
+
+    const line = L.polyline(coords, {
+      color: "#f97316",
+      weight: 3.5,
+      opacity: 0.95,
+    }).addTo(map);
+
+    L.circleMarker(coords[0], {
+      radius: 5,
+      fillColor: "#22c55e",
+      fillOpacity: 1,
+      color: "#111317",
+      weight: 1.5,
+    }).addTo(map);
+
+    L.circleMarker(coords[coords.length - 1], {
+      radius: 5,
+      fillColor: "#ef4444",
+      fillOpacity: 1,
+      color: "#111317",
+      weight: 1.5,
+    }).addTo(map);
+
+    map.fitBounds(line.getBounds(), { padding: [20, 20] });
+    mapRef.current = map;
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+    };
+  }, [points]);
+
+  return <div ref={containerRef} className="map-container" />;
+}

@@ -1,0 +1,328 @@
+//! High-level sync orchestration between watch transport, local archive, and training providers.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{Duration, Local, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::archive::{ArchiveStore, SyncedWorkoutRecord};
+use crate::error::Result;
+use crate::fit::model::WorkoutProgram;
+use crate::fit::workout_reader::decode_workout;
+use crate::fit::workout_writer::encode_workout;
+use crate::providers::TrainingProvider;
+use crate::transport::WatchTransport;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchWorkoutItem {
+    pub watch_path: String,
+    pub file_name: String,
+    pub scheduled_date: Option<String>,
+    pub name: String,
+    pub sport: String,
+    pub total_time_ms: u64,
+    pub total_dist_cm: u64,
+    pub step_count: usize,
+    pub step_instances: u32,
+    pub degraded: bool,
+    pub program: WorkoutProgram,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncReport {
+    pub activities_pulled: usize,
+    pub activities_uploaded: usize,
+    pub workouts_pushed: usize,
+    pub workouts_unchanged: usize,
+    pub workouts_removed: usize,
+    pub warnings: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if (ch == ' ' || ch == '-' || ch == '_') && !out.ends_with('_') && !out.is_empty() {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "workout".into()
+    } else {
+        trimmed.chars().take(32).collect()
+    }
+}
+
+fn parse_schedule_date_from_filename(name: &str) -> Option<NaiveDate> {
+    let stem = name
+        .strip_suffix(".fit")
+        .or_else(|| name.strip_suffix(".FIT"))?;
+    NaiveDate::parse_from_str(stem, "%Y-%m-%d").ok()
+}
+
+fn collect_fit_files_recursive(
+    transport: &dyn WatchTransport,
+    dir: &str,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    for entry in transport.list_dir(dir)? {
+        if entry.is_dir {
+            collect_fit_files_recursive(transport, &entry.path, out)?;
+        } else if entry.name.to_lowercase().ends_with(".fit") {
+            out.push(entry.path);
+        }
+    }
+    Ok(())
+}
+
+/// Pull completed `.fit` activities from `/Apps/*/Activity` into the local archive.
+pub fn pull_activities(transport: &dyn WatchTransport, store: &ArchiveStore) -> Result<usize> {
+    let mut pulled = 0usize;
+    let apps = transport.list_dir("/Apps")?;
+    for app in apps {
+        if !app.is_dir {
+            continue;
+        }
+        let act_dir = format!("{}/Activity", app.path);
+        let mut files = Vec::new();
+        if collect_fit_files_recursive(transport, &act_dir, &mut files).is_err() {
+            continue;
+        }
+        for path in files {
+            let bytes = match transport.read_file(&path) {
+                Ok(b) => b,
+                Err(_) => continue,
+            };
+            let fallback = path
+                .rsplit('/')
+                .next()
+                .unwrap_or("Activity")
+                .trim_end_matches(".fit")
+                .trim_end_matches(".FIT")
+                .to_string();
+            if let Ok(Some(_)) = store.ingest_fit_bytes(&bytes, &path, &fallback) {
+                pulled += 1;
+            }
+        }
+    }
+    Ok(pulled)
+}
+
+/// Scan `/Workouts` and `/Workouts/Schedule` on the watch and decode each FIT workout.
+pub fn list_watch_workouts(transport: &dyn WatchTransport) -> Result<Vec<WatchWorkoutItem>> {
+    let mut items = Vec::new();
+    for (dir, is_sched) in [("/Workouts/Schedule", true), ("/Workouts", false)] {
+        let entries = transport.list_dir(dir).unwrap_or_default();
+        for e in entries {
+            if e.is_dir || !e.name.to_lowercase().ends_with(".fit") {
+                continue;
+            }
+            let Ok(bytes) = transport.read_file(&e.path) else {
+                continue;
+            };
+            let Ok(program) = decode_workout(&bytes) else {
+                continue;
+            };
+            let (total_time_ms, total_dist_cm, step_instances) = program.totals();
+            let scheduled_date = if is_sched {
+                parse_schedule_date_from_filename(&e.name).map(|d| d.format("%Y-%m-%d").to_string())
+            } else {
+                None
+            };
+            let name = if program.name.trim().is_empty() {
+                e.name.trim_end_matches(".fit").to_string()
+            } else {
+                program.name.clone()
+            };
+            items.push(WatchWorkoutItem {
+                watch_path: e.path,
+                file_name: e.name,
+                scheduled_date,
+                name,
+                sport: program.sport.as_str().to_string(),
+                total_time_ms,
+                total_dist_cm,
+                step_count: program.steps.len(),
+                step_instances,
+                degraded: program.degraded,
+                program,
+            });
+        }
+    }
+
+    items.sort_by(|a, b| match (&a.scheduled_date, &b.scheduled_date) {
+        (Some(da), Some(db)) => da.cmp(db),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    });
+    Ok(items)
+}
+
+/// Write a validated local `.fit` workout to the watch.
+pub fn push_local_workout_fit(
+    transport: &dyn WatchTransport,
+    bytes: &[u8],
+    file_name: &str,
+    scheduled_date: Option<NaiveDate>,
+) -> Result<String> {
+    // Validate before writing
+    decode_workout(bytes)?;
+    transport.mkdir_all("/Workouts/Schedule")?;
+    let dest = if let Some(d) = scheduled_date {
+        format!("/Workouts/Schedule/{}.fit", d.format("%Y-%m-%d"))
+    } else {
+        let safe = if file_name.to_lowercase().ends_with(".fit") {
+            file_name.to_string()
+        } else {
+            format!("{}.fit", slugify(file_name))
+        };
+        format!("/Workouts/{safe}")
+    };
+    transport.write_file(&dest, bytes)?;
+    Ok(dest)
+}
+
+/// Full sync: pull activities, upload new activities, push planned workouts, prune old ones.
+pub async fn sync_all(
+    transport: &dyn WatchTransport,
+    store: &ArchiveStore,
+    provider: Option<&dyn TrainingProvider>,
+    today: NaiveDate,
+) -> Result<SyncReport> {
+    let settings = store.get_settings()?;
+    let mut report = SyncReport::default();
+
+    // 1. Pull completed activities from watch
+    report.activities_pulled = pull_activities(transport, store)?;
+
+    // 2. Provider sync (upload new activities + push upcoming workouts)
+    if let Some(prov) = provider {
+        // 2a. Upload pending activities (load payloads before awaiting so `store` is not held across .await)
+        if settings.auto_upload_intervals {
+            let pending = store.pending_uploads(prov.id())?;
+            let mut upload_queue = Vec::new();
+            for act in pending {
+                match store.load_activity_raw(&act.id) {
+                    Ok((_, bytes)) => upload_queue.push((act, bytes)),
+                    Err(e) => report.errors.push(format!("Load '{}': {e}", act.name)),
+                }
+            }
+            for (act, bytes) in upload_queue {
+                let fname = format!("{}.fit", act.sha256);
+                match prov
+                    .upload_activity(&bytes, &fname, &act.sha256, &act.name)
+                    .await
+                {
+                    Ok(res) => {
+                        let _ = store.mark_uploaded(&act.id, prov.id(), &res.remote_id);
+                        if !res.already_existed {
+                            report.activities_uploaded += 1;
+                        }
+                    }
+                    Err(e) => report.errors.push(format!("Upload '{}': {e}", act.name)),
+                }
+            }
+        }
+
+        // 2b. Fetch upcoming workouts
+        let oldest = today - Duration::days(1);
+        let newest = today + Duration::days(settings.sync_days_ahead as i64);
+        match prov.fetch_planned_workouts(oldest, newest).await {
+            Ok(planned) => {
+                transport.mkdir_all("/Workouts/Schedule")?;
+                let existing_records = store.list_synced_workouts(prov.id())?;
+                let existing_by_path: HashMap<String, SyncedWorkoutRecord> = existing_records
+                    .into_iter()
+                    .map(|r| (r.watch_path.clone(), r))
+                    .collect();
+
+                let mut active_paths: HashSet<String> = HashSet::new();
+                let mut used_schedule_dates: HashSet<NaiveDate> = HashSet::new();
+
+                for w in planned {
+                    for note in &w.degraded_notes {
+                        report.warnings.push(format!("{}: {note}", w.name));
+                    }
+
+                    let fit_bytes = match w.raw_fit {
+                        Some(b) => b,
+                        None => match encode_workout(&w.program) {
+                            Ok(b) => b,
+                            Err(e) => {
+                                report.errors.push(format!("Encode '{}': {e}", w.name));
+                                continue;
+                            }
+                        },
+                    };
+
+                    let watch_path = match w.date {
+                        Some(d) if used_schedule_dates.insert(d) => {
+                            format!("/Workouts/Schedule/{}.fit", d.format("%Y-%m-%d"))
+                        }
+                        Some(d) => {
+                            format!("/Workouts/{}_{}.fit", d.format("%Y-%m-%d"), slugify(&w.name))
+                        }
+                        None => format!("/Workouts/{}.fit", slugify(&w.name)),
+                    };
+
+                    let sha = ArchiveStore::sha256_hex(&fit_bytes);
+                    active_paths.insert(watch_path.clone());
+
+                    let needs_write = existing_by_path
+                        .get(&watch_path)
+                        .map(|r| r.sha256 != sha)
+                        .unwrap_or(true);
+
+                    if needs_write {
+                        transport.write_file(&watch_path, &fit_bytes)?;
+                        store.upsert_synced_workout(&SyncedWorkoutRecord {
+                            watch_path: watch_path.clone(),
+                            provider_id: prov.id().into(),
+                            external_event_id: w.external_event_id,
+                            scheduled_date: w.date.map(|d| d.format("%Y-%m-%d").to_string()),
+                            name: w.name,
+                            sha256: sha,
+                            synced_at: Utc::now().to_rfc3339(),
+                        })?;
+                        report.workouts_pushed += 1;
+                    } else {
+                        report.workouts_unchanged += 1;
+                    }
+                }
+
+                // Remove workouts previously synced by Blaze that moved/vanished from calendar
+                for (old_path, _rec) in existing_by_path {
+                    if !active_paths.contains(&old_path) {
+                        let _ = transport.delete_file(&old_path);
+                        let _ = store.delete_synced_workout(&old_path);
+                        report.workouts_removed += 1;
+                    }
+                }
+            }
+            Err(e) => report.errors.push(format!("Fetch workouts: {e}")),
+        }
+    }
+
+    // 3. Prune past scheduled workouts older than `prune_after_days`
+    let cutoff = today - Duration::days(settings.prune_after_days as i64);
+    for entry in transport.list_dir("/Workouts/Schedule").unwrap_or_default() {
+        if entry.is_dir {
+            continue;
+        }
+        if let Some(d) = parse_schedule_date_from_filename(&entry.name) {
+            if d < cutoff {
+                if transport.delete_file(&entry.path).is_ok() {
+                    let _ = store.delete_synced_workout(&entry.path);
+                    report.workouts_removed += 1;
+                }
+            }
+        }
+    }
+
+    let _ = Local::now(); // explicit local date reference
+    Ok(report)
+}

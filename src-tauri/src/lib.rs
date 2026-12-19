@@ -1,0 +1,421 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use blaze_core::archive::{ActivitySummary, AppSettings, ArchiveStore, WeeklyTotal};
+use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
+use blaze_core::providers::{IntervalsProvider, ProviderAccount, TrainingProvider};
+use blaze_core::sync_engine::{
+    list_watch_workouts, push_local_workout_fit, sync_all, SyncReport, WatchWorkoutItem,
+};
+use blaze_core::transport::usb_serial::{
+    find_watch_serial_ports, install_uapp_to_drive, InstallResult, InstalledApp, WatchDevInfo,
+    WatchMemoryReport, WatchSerial,
+};
+use blaze_core::transport::{detect_watch_volume, eject_volume, UsbMassStorageTransport, WatchTransport};
+use chrono::{Local, NaiveDate};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+
+const KEYRING_SERVICE: &str = "com.rory.blaze";
+const KEYRING_USER: &str = "intervals_api_key";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchStatus {
+    pub usb_drive_mounted: bool,
+    pub usb_drive_path: Option<String>,
+    pub usb_serial_available: bool,
+    pub serial_port: Option<String>,
+    pub firmware_version: Option<String>,
+    pub developer_mode: Option<bool>,
+}
+
+struct AppState {
+    store: Mutex<ArchiveStore>,
+    log_running: Arc<AtomicBool>,
+}
+
+fn keyring_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())
+}
+
+fn load_intervals_key() -> Option<String> {
+    keyring_entry()
+        .ok()
+        .and_then(|e| e.get_password().ok())
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn build_watch_status() -> WatchStatus {
+    let vol = detect_watch_volume();
+    let ports = find_watch_serial_ports();
+    let serial_port = ports.first().cloned();
+    WatchStatus {
+        usb_drive_mounted: vol.is_some(),
+        usb_drive_path: vol.map(|p| p.display().to_string()),
+        usb_serial_available: serial_port.is_some(),
+        serial_port,
+        firmware_version: None,
+        developer_mode: None,
+    }
+}
+
+fn require_watch_root() -> Result<PathBuf, String> {
+    detect_watch_volume().ok_or_else(|| "UNA Watch USB drive is not mounted.".to_string())
+}
+
+#[tauri::command]
+fn get_watch_status() -> WatchStatus {
+    build_watch_status()
+}
+
+#[tauri::command]
+fn eject_watch() -> Result<String, String> {
+    let root = require_watch_root()?;
+    eject_volume(&root).map_err(|e| e.to_string())?;
+    Ok("Watch ejected safely. You can unplug USB now.".into())
+}
+
+#[tauri::command]
+async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
+    let root = require_watch_root()?;
+    let (data_dir, athlete_id) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let settings = store.get_settings().map_err(|e| e.to_string())?;
+        (store.data_dir().to_path_buf(), settings.intervals_athlete_id)
+    };
+    let key = load_intervals_key();
+    let today = Local::now().date_naive();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let transport = UsbMassStorageTransport::new(root);
+        let store = ArchiveStore::open_at(data_dir).map_err(|e| e.to_string())?;
+        let provider = key.map(|k| IntervalsProvider::new(athlete_id, k));
+        rt.block_on(sync_all(
+            &transport,
+            &store,
+            provider.as_ref().map(|p| p as &dyn TrainingProvider),
+            today,
+        ))
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn list_watch_workouts_cmd() -> Result<Vec<WatchWorkoutItem>, String> {
+    let root = require_watch_root()?;
+    let transport = UsbMassStorageTransport::new(root);
+    list_watch_workouts(&transport).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn push_local_workout(file_path: String, scheduled_date: Option<String>) -> Result<String, String> {
+    let root = require_watch_root()?;
+    let bytes = std::fs::read(&file_path).map_err(|e| e.to_string())?;
+    let fname = PathBuf::from(&file_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("workout.fit")
+        .to_string();
+    let date = scheduled_date
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+    let transport = UsbMassStorageTransport::new(root);
+    push_local_workout_fit(&transport, &bytes, &fname, date).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_watch_workout(watch_path: String) -> Result<(), String> {
+    let root = require_watch_root()?;
+    let transport = UsbMassStorageTransport::new(root);
+    transport.delete_file(&watch_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_activities(state: State<'_, AppState>) -> Result<Vec<ActivitySummary>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.list_activities().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_weekly_totals(state: State<'_, AppState>) -> Result<Vec<WeeklyTotal>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.weekly_totals(12).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_activity_detail(state: State<'_, AppState>, id: String) -> Result<ParsedActivity, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.load_activity_detail(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn import_activity_file(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<Option<ActivitySummary>, String> {
+    let bytes = std::fs::read(&file_path).map_err(|e| e.to_string())?;
+    let p = PathBuf::from(&file_path);
+    let name = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported");
+    let ext = p
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    if ext == "tcx" {
+        store
+            .ingest_tcx_bytes(&bytes, &file_path, name)
+            .map_err(|e| e.to_string())
+    } else {
+        store
+            .ingest_fit_bytes(&bytes, &file_path, name)
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn export_activity_file(
+    state: State<'_, AppState>,
+    id: String,
+    format: String,
+    dest_path: String,
+) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    match format.to_lowercase().as_str() {
+        "fit" => {
+            let (_, bytes) = store.load_activity_raw(&id).map_err(|e| e.to_string())?;
+            std::fs::write(dest_path, bytes).map_err(|e| e.to_string())
+        }
+        "gpx" => {
+            let parsed = store.load_activity_detail(&id).map_err(|e| e.to_string())?;
+            std::fs::write(dest_path, export_gpx(&parsed)).map_err(|e| e.to_string())
+        }
+        "tcx" => {
+            let parsed = store.load_activity_detail(&id).map_err(|e| e.to_string())?;
+            std::fs::write(dest_path, export_tcx(&parsed)).map_err(|e| e.to_string())
+        }
+        other => Err(format!("Unsupported export format: {other}")),
+    }
+}
+
+#[tauri::command]
+async fn upload_activity_to_intervals(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
+    let key = load_intervals_key().ok_or_else(|| "Intervals.icu API key not configured.".to_string())?;
+    let (athlete_id, summary, bytes) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let settings = store.get_settings().map_err(|e| e.to_string())?;
+        let (summary, bytes) = store.load_activity_raw(&id).map_err(|e| e.to_string())?;
+        (settings.intervals_athlete_id, summary, bytes)
+    };
+    if summary.raw_format != "fit" {
+        return Err("Only FIT activities can be uploaded in P0.".into());
+    }
+    let provider = IntervalsProvider::new(athlete_id, key);
+    let res = provider
+        .upload_activity(
+            &bytes,
+            &format!("{}.fit", summary.sha256),
+            &summary.sha256,
+            &summary.name,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .mark_uploaded(&summary.id, provider.id(), &res.remote_id)
+        .map_err(|e| e.to_string())?;
+    if res.already_existed {
+        Ok("Already present on Intervals.icu.".into())
+    } else {
+        Ok(format!("Uploaded to Intervals.icu (ID {}).", res.remote_id))
+    }
+}
+
+#[tauri::command]
+fn dev_info() -> Result<WatchDevInfo, String> {
+    let mut s = WatchSerial::open_default(Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    s.dev_info().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dev_apps() -> Result<Vec<InstalledApp>, String> {
+    let mut s = WatchSerial::open_default(Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    s.require_developer_mode().map_err(|e| e.to_string())?;
+    s.dev_apps().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dev_launch(pid: String) -> Result<(), String> {
+    let mut s = WatchSerial::open_default(Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    s.require_developer_mode().map_err(|e| e.to_string())?;
+    s.dev_launch(&pid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dev_stop(pid: String) -> Result<(), String> {
+    let mut s = WatchSerial::open_default(Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    s.require_developer_mode().map_err(|e| e.to_string())?;
+    s.dev_stop(&pid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dev_mem() -> Result<WatchMemoryReport, String> {
+    let mut s = WatchSerial::open_default(Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    s.require_developer_mode().map_err(|e| e.to_string())?;
+    s.dev_mem().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dev_install_uapp(file_path: String) -> Result<InstallResult, String> {
+    install_uapp_to_drive(std::path::Path::new(&file_path), None, None).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dev_log_start(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state.log_running.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let running = state.log_running.clone();
+    std::thread::spawn(move || {
+        let mut serial = match WatchSerial::open_default(Duration::from_secs(3)) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = app.emit("watch-log", format!("[error] {e}\n"));
+                running.store(false, Ordering::SeqCst);
+                return;
+            }
+        };
+        if let Err(e) = serial.require_developer_mode() {
+            let _ = app.emit("watch-log", format!("[error] {e}\n"));
+            running.store(false, Ordering::SeqCst);
+            return;
+        }
+        if let Err(e) = serial.dev_log(true) {
+            let _ = app.emit("watch-log", format!("[error] {e}\n"));
+            running.store(false, Ordering::SeqCst);
+            return;
+        }
+        while running.load(Ordering::SeqCst) {
+            let _ = serial.pump(Duration::from_millis(200), |chunk| {
+                let text = String::from_utf8_lossy(chunk).to_string();
+                let _ = app.emit("watch-log", text);
+            });
+        }
+        let _ = serial.dev_log(false);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn dev_log_stop(state: State<'_, AppState>) {
+    state.log_running.store(false, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.get_settings().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.save_settings(&settings).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_intervals_key(api_key: String) -> Result<(), String> {
+    keyring_entry()?
+        .set_password(api_key.trim())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn has_intervals_key() -> bool {
+    load_intervals_key().is_some()
+}
+
+#[tauri::command]
+fn clear_intervals_key() -> Result<(), String> {
+    let entry = keyring_entry()?;
+    let _ = entry.delete_credential();
+    Ok(())
+}
+
+#[tauri::command]
+async fn test_intervals_connection(state: State<'_, AppState>) -> Result<ProviderAccount, String> {
+    let key = load_intervals_key().ok_or_else(|| "No Intervals.icu API key saved.".to_string())?;
+    let athlete_id = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.get_settings().map_err(|e| e.to_string())?.intervals_athlete_id
+    };
+    let provider = IntervalsProvider::new(athlete_id, key);
+    provider.test_connection().await.map_err(|e| e.to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
+    let state = AppState {
+        store: Mutex::new(store),
+        log_running: Arc::new(AtomicBool::new(false)),
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(state)
+        .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                let status = build_watch_status();
+                let _ = handle.emit("watch-status", status);
+                std::thread::sleep(Duration::from_secs(2));
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_watch_status,
+            eject_watch,
+            run_sync,
+            list_watch_workouts_cmd,
+            push_local_workout,
+            delete_watch_workout,
+            list_activities,
+            get_weekly_totals,
+            get_activity_detail,
+            import_activity_file,
+            export_activity_file,
+            upload_activity_to_intervals,
+            dev_info,
+            dev_apps,
+            dev_launch,
+            dev_stop,
+            dev_mem,
+            dev_install_uapp,
+            dev_log_start,
+            dev_log_stop,
+            get_settings,
+            save_settings,
+            save_intervals_key,
+            has_intervals_key,
+            clear_intervals_key,
+            test_intervals_connection,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Blaze");
+}

@@ -1,0 +1,542 @@
+//! Intervals.icu REST API provider (Basic Auth: `API_KEY:<key>`).
+
+use async_trait::async_trait;
+use chrono::NaiveDate;
+use reqwest::multipart::{Form, Part};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::error::{BlazeError, Result};
+use crate::fit::model::{
+    FitSport, FitSubSport, StepEnd, StepIntensity, StepTarget, WorkoutProgram, WorkoutStep,
+    MAX_REPEAT_COUNT,
+};
+use crate::fit::workout_reader::decode_workout;
+use crate::providers::{PlannedWorkout, ProviderAccount, TrainingProvider, UploadResult};
+
+pub const DEFAULT_INTERVALS_BASE_URL: &str = "https://intervals.icu/api/v1";
+
+pub struct IntervalsProvider {
+    client: reqwest::Client,
+    base_url: String,
+    athlete_id: String,
+    api_key: String,
+}
+
+impl IntervalsProvider {
+    pub fn new(athlete_id: String, api_key: String) -> Self {
+        Self::with_base_url(DEFAULT_INTERVALS_BASE_URL.to_string(), athlete_id, api_key)
+    }
+
+    pub fn with_base_url(base_url: String, athlete_id: String, api_key: String) -> Self {
+        let athlete_id = if athlete_id.trim().is_empty() {
+            "0".to_string()
+        } else {
+            athlete_id.trim().to_string()
+        };
+        Self {
+            client: reqwest::Client::new(),
+            base_url: base_url.trim_end_matches('/').to_string(),
+            athlete_id,
+            api_key,
+        }
+    }
+
+    fn is_supported_sport(sport_str: &str) -> bool {
+        let s = sport_str.to_lowercase();
+        s.is_empty()
+            || s.contains("run")
+            || s.contains("trail")
+            || s.contains("track")
+            || s.contains("treadmill")
+            || s.contains("walk")
+            || s.contains("hike")
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AthleteResp {
+    id: Value,
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawEvent {
+    id: Value,
+    category: Option<String>,
+    #[serde(rename = "type")]
+    event_type: Option<String>,
+    start_date_local: Option<String>,
+    name: Option<String>,
+    description: Option<String>,
+    workout_doc: Option<Value>,
+}
+
+fn value_id_to_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_event_date(s: Option<&str>) -> Option<NaiveDate> {
+    let raw = s?;
+    let date_part = raw.split('T').next()?;
+    NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok()
+}
+
+fn classify_sport(event_type: &str) -> (FitSport, FitSubSport) {
+    let lower = event_type.to_lowercase();
+    if lower.contains("treadmill") {
+        (FitSport::Running, FitSubSport::Treadmill)
+    } else if lower.contains("trail") {
+        (FitSport::Running, FitSubSport::Trail)
+    } else if lower.contains("track") {
+        (FitSport::Running, FitSubSport::Track)
+    } else if lower.contains("hike") {
+        (FitSport::Hiking, FitSubSport::Generic)
+    } else if lower.contains("walk") {
+        (FitSport::Walking, FitSubSport::Generic)
+    } else if lower.contains("ride") || lower.contains("cycling") {
+        (FitSport::Cycling, FitSubSport::Generic)
+    } else {
+        (FitSport::Running, FitSubSport::Generic)
+    }
+}
+
+/// Convert an Intervals.icu `workout_doc` JSON object (from `resolve=true`) into a `WorkoutProgram`.
+pub fn convert_workout_doc(
+    name: &str,
+    description: &str,
+    event_type: &str,
+    doc: &Value,
+) -> (WorkoutProgram, Vec<String>) {
+    let (sport, sub_sport) = classify_sport(event_type);
+    let mut steps: Vec<WorkoutStep> = Vec::new();
+    let mut degraded_notes: Vec<String> = Vec::new();
+    let mut degraded = false;
+
+    if let Some(raw_steps) = doc.get("steps").and_then(|v| v.as_array()) {
+        flatten_steps(
+            raw_steps,
+            StepIntensity::Active,
+            &mut steps,
+            &mut degraded,
+            &mut degraded_notes,
+        );
+    }
+
+    if steps.is_empty() {
+        steps.push(WorkoutStep {
+            index: 0,
+            name: name.chars().take(31).collect(),
+            notes: description.chars().take(63).collect(),
+            end: StepEnd::Open,
+            target: StepTarget::Open,
+            intensity: StepIntensity::Active,
+            degraded: false,
+        });
+    }
+
+    (
+        WorkoutProgram {
+            name: name.to_string(),
+            description: description.to_string(),
+            sport,
+            sub_sport,
+            steps,
+            degraded,
+        },
+        degraded_notes,
+    )
+}
+
+fn flatten_steps(
+    raw_steps: &[Value],
+    inherited_intensity: StepIntensity,
+    out: &mut Vec<WorkoutStep>,
+    degraded_any: &mut bool,
+    notes: &mut Vec<String>,
+) {
+    for raw in raw_steps {
+        let step_intensity = if raw.get("warmup").and_then(|v| v.as_bool()).unwrap_or(false) {
+            StepIntensity::Warmup
+        } else if raw.get("cooldown").and_then(|v| v.as_bool()).unwrap_or(false) {
+            StepIntensity::Cooldown
+        } else if let Some(s) = raw.get("intensity").and_then(|v| v.as_str()) {
+            match s.to_lowercase().as_str() {
+                "warmup" => StepIntensity::Warmup,
+                "cooldown" => StepIntensity::Cooldown,
+                "rest" => StepIntensity::Rest,
+                "recovery" => StepIntensity::Recovery,
+                _ => inherited_intensity,
+            }
+        } else {
+            inherited_intensity
+        };
+
+        // Repeat block: { reps: N, steps: [...] }
+        if let Some(nested) = raw.get("steps").and_then(|v| v.as_array()) {
+            let from_index = out.len() as u16;
+            flatten_steps(nested, step_intensity, out, degraded_any, notes);
+            if out.len() as u16 > from_index {
+                let mut reps = raw
+                    .get("reps")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1) as u32;
+                let mut rep_degraded = false;
+                if reps == 0 {
+                    reps = 1;
+                    rep_degraded = true;
+                } else if reps > MAX_REPEAT_COUNT {
+                    reps = MAX_REPEAT_COUNT;
+                    rep_degraded = true;
+                    *degraded_any = true;
+                    notes.push("Repeat count clamped to 99".into());
+                }
+                let idx = out.len() as u16;
+                out.push(WorkoutStep {
+                    index: idx,
+                    name: format!("Repeat {reps}x"),
+                    notes: String::new(),
+                    end: StepEnd::Repeat {
+                        from_index,
+                        count: reps,
+                    },
+                    target: StepTarget::Open,
+                    intensity: StepIntensity::Active,
+                    degraded: rep_degraded,
+                });
+            }
+            continue;
+        }
+
+        let mut step_degraded = false;
+        let text = raw
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let end = if let Some(dur_s) = raw.get("duration").and_then(|v| v.as_f64()) {
+            if dur_s > 0.0 {
+                StepEnd::TimeMs {
+                    ms: (dur_s * 1000.0).round() as u32,
+                }
+            } else {
+                StepEnd::Open
+            }
+        } else if let Some(dist_m) = raw.get("distance").and_then(|v| v.as_f64()) {
+            if dist_m > 0.0 {
+                StepEnd::DistanceCm {
+                    cm: (dist_m * 100.0).round() as u32,
+                }
+            } else {
+                StepEnd::Open
+            }
+        } else {
+            StepEnd::Open
+        };
+
+        let target = parse_intervals_target(raw, &mut step_degraded, notes);
+        if step_degraded {
+            *degraded_any = true;
+        }
+
+        let default_name = match step_intensity {
+            StepIntensity::Warmup => "Warmup",
+            StepIntensity::Cooldown => "Cooldown",
+            StepIntensity::Rest => "Rest",
+            StepIntensity::Recovery => "Recovery",
+            StepIntensity::Active => "Run",
+        };
+        let step_name = if text.is_empty() {
+            default_name.to_string()
+        } else {
+            text.chars().take(31).collect()
+        };
+
+        let idx = out.len() as u16;
+        out.push(WorkoutStep {
+            index: idx,
+            name: step_name,
+            notes: text.chars().take(63).collect(),
+            end,
+            target,
+            intensity: step_intensity,
+            degraded: step_degraded,
+        });
+    }
+}
+
+fn parse_intervals_target(
+    raw: &Value,
+    degraded: &mut bool,
+    notes: &mut Vec<String>,
+) -> StepTarget {
+    // Pace / speed target (Intervals.icu uses m/s in resolved `pace` objects)
+    if let Some(pace) = raw.get("pace") {
+        if let Some(target) = parse_speed_range(pace) {
+            return target;
+        }
+    }
+
+    // Heart rate target
+    if let Some(hr) = raw.get("hr") {
+        let units = hr.get("units").and_then(|v| v.as_str()).unwrap_or("");
+        if let (Some(start), Some(end)) = (
+            hr.get("start").and_then(|v| v.as_f64()),
+            hr.get("end").and_then(|v| v.as_f64()),
+        ) {
+            let (lo, hi) = (start.min(end), start.max(end));
+            return match units {
+                "hr_zone" | "zone" => StepTarget::HeartRateZone {
+                    zone: (lo.round() as u8).clamp(1, 5),
+                },
+                "%hr" | "%lthr" => StepTarget::HeartRatePctMax {
+                    low: (lo.round() as u16).clamp(1, 100),
+                    high: (hi.round() as u16).clamp(1, 100),
+                },
+                _ => StepTarget::HeartRateBpm {
+                    low: (lo.round() as u16).clamp(1, 255),
+                    high: (hi.round() as u16).clamp(1, 255),
+                },
+            };
+        }
+        if let Some(val) = hr.get("value").and_then(|v| v.as_f64()) {
+            return match units {
+                "hr_zone" | "zone" => StepTarget::HeartRateZone {
+                    zone: (val.round() as u8).clamp(1, 5),
+                },
+                "%hr" | "%lthr" => StepTarget::HeartRatePctMax {
+                    low: (val.round() as u16).clamp(1, 100),
+                    high: (val.round() as u16).clamp(1, 100),
+                },
+                _ => {
+                    let bpm = (val.round() as u16).clamp(1, 255);
+                    StepTarget::HeartRateBpm {
+                        low: bpm.saturating_sub(5).max(1),
+                        high: bpm.saturating_add(5).min(255),
+                    }
+                }
+            };
+        }
+    }
+
+    // Power-only target isn't natively supported on UNA watch workouts
+    if raw.get("power").is_some() {
+        *degraded = true;
+        notes.push("Power target converted to Open (not supported by watch)".into());
+    }
+
+    StepTarget::Open
+}
+
+fn parse_speed_range(pace: &Value) -> Option<StepTarget> {
+    if let (Some(start), Some(end)) = (
+        pace.get("start").and_then(|v| v.as_f64()),
+        pace.get("end").and_then(|v| v.as_f64()),
+    ) {
+        let (lo, hi) = (start.min(end), start.max(end));
+        if lo > 0.0 && hi > 0.0 {
+            return Some(StepTarget::SpeedMmps {
+                low: (lo * 1000.0).round() as u32,
+                high: (hi * 1000.0).round() as u32,
+            });
+        }
+    }
+    if let Some(val) = pace.get("value").and_then(|v| v.as_f64()) {
+        if val > 0.0 {
+            let mmps = (val * 1000.0).round() as u32;
+            return Some(StepTarget::SpeedMmps {
+                low: (mmps as f64 * 0.96).round() as u32,
+                high: (mmps as f64 * 1.04).round() as u32,
+            });
+        }
+    }
+    None
+}
+
+#[async_trait]
+impl TrainingProvider for IntervalsProvider {
+    fn id(&self) -> &'static str {
+        "intervals_icu"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Intervals.icu"
+    }
+
+    async fn test_connection(&self) -> Result<ProviderAccount> {
+        let url = format!("{}/athlete/{}", self.base_url, self.athlete_id);
+        let resp = self
+            .client
+            .get(&url)
+            .basic_auth("API_KEY", Some(&self.api_key))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(BlazeError::Provider {
+                provider: self.display_name().into(),
+                message: format!("HTTP {}: check API key and Athlete ID", resp.status()),
+            });
+        }
+        let body: AthleteResp = resp.json().await?;
+        let id = value_id_to_string(&body.id);
+        let name = body.name.unwrap_or_else(|| format!("Athlete {id}"));
+        Ok(ProviderAccount { id, name })
+    }
+
+    async fn fetch_planned_workouts(
+        &self,
+        oldest: NaiveDate,
+        newest: NaiveDate,
+    ) -> Result<Vec<PlannedWorkout>> {
+        let url = format!(
+            "{}/athlete/{}/events?oldest={}&newest={}&resolve=true",
+            self.base_url,
+            self.athlete_id,
+            oldest.format("%Y-%m-%d"),
+            newest.format("%Y-%m-%d"),
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .basic_auth("API_KEY", Some(&self.api_key))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(BlazeError::Provider {
+                provider: self.display_name().into(),
+                message: format!("Failed to fetch events: HTTP {}", resp.status()),
+            });
+        }
+
+        let events: Vec<RawEvent> = resp.json().await?;
+        let mut out = Vec::new();
+
+        for ev in events {
+            if ev.category.as_deref() != Some("WORKOUT") {
+                continue;
+            }
+            let event_type = ev.event_type.clone().unwrap_or_default();
+            if !Self::is_supported_sport(&event_type) {
+                continue;
+            }
+            let event_id = value_id_to_string(&ev.id);
+            let name = ev.name.unwrap_or_else(|| format!("Workout {event_id}"));
+            let description = ev.description.unwrap_or_default();
+            let date = parse_event_date(ev.start_date_local.as_deref());
+
+            if let Some(doc) = ev.workout_doc.as_ref() {
+                let (program, degraded_notes) =
+                    convert_workout_doc(&name, &description, &event_type, doc);
+                out.push(PlannedWorkout {
+                    provider_id: self.id().into(),
+                    external_event_id: event_id,
+                    date,
+                    name,
+                    description,
+                    sport: event_type,
+                    program,
+                    raw_fit: None,
+                    degraded_notes,
+                });
+            } else {
+                // Fallback to downloading FIT directly from Intervals.icu
+                let dl_url = format!(
+                    "{}/athlete/{}/events/{}/download.fit",
+                    self.base_url, self.athlete_id, event_id
+                );
+                if let Ok(dl_resp) = self
+                    .client
+                    .get(&dl_url)
+                    .basic_auth("API_KEY", Some(&self.api_key))
+                    .send()
+                    .await
+                {
+                    if dl_resp.status().is_success() {
+                        if let Ok(bytes) = dl_resp.bytes().await {
+                            if let Ok(program) = decode_workout(&bytes) {
+                                out.push(PlannedWorkout {
+                                    provider_id: self.id().into(),
+                                    external_event_id: event_id,
+                                    date,
+                                    name,
+                                    description,
+                                    sport: event_type,
+                                    program,
+                                    raw_fit: Some(bytes.to_vec()),
+                                    degraded_notes: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(out)
+    }
+
+    async fn upload_activity(
+        &self,
+        fit_bytes: &[u8],
+        filename: &str,
+        external_id: &str,
+        name: &str,
+    ) -> Result<UploadResult> {
+        let url = format!("{}/athlete/{}/activities", self.base_url, self.athlete_id);
+        let part = Part::bytes(fit_bytes.to_vec())
+            .file_name(filename.to_string())
+            .mime_str("application/octet-stream")
+            .map_err(|e| BlazeError::Provider {
+                provider: self.display_name().into(),
+                message: e.to_string(),
+            })?;
+        let form = Form::new().part("file", part);
+
+        let resp = self
+            .client
+            .post(&url)
+            .basic_auth("API_KEY", Some(&self.api_key))
+            .query(&[("external_id", external_id), ("name", name)])
+            .multipart(form)
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if status.as_u16() == 409 {
+            return Ok(UploadResult {
+                remote_id: external_id.to_string(),
+                already_existed: true,
+            });
+        }
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            if text.to_lowercase().contains("duplicate") {
+                return Ok(UploadResult {
+                    remote_id: external_id.to_string(),
+                    already_existed: true,
+                });
+            }
+            return Err(BlazeError::Provider {
+                provider: self.display_name().into(),
+                message: format!("Upload failed (HTTP {status}): {text}"),
+            });
+        }
+
+        let json: Value = resp.json().await.unwrap_or(Value::Null);
+        let remote_id = json
+            .get("id")
+            .map(value_id_to_string)
+            .unwrap_or_else(|| external_id.to_string());
+        Ok(UploadResult {
+            remote_id,
+            already_existed: false,
+        })
+    }
+}

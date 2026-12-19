@@ -1,0 +1,508 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{Datelike, Utc};
+use directories::ProjectDirs;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::error::Result;
+use crate::fit::activity_reader::parse_activity_fit;
+use crate::fit::exporters::import_tcx;
+use crate::fit::model::ParsedActivity;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub units: String,
+    pub sync_days_ahead: u32,
+    pub prune_after_days: u32,
+    pub auto_upload_intervals: bool,
+    pub intervals_athlete_id: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            units: "km".into(),
+            sync_days_ahead: 14,
+            prune_after_days: 7,
+            auto_upload_intervals: true,
+            intervals_athlete_id: "0".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivitySummary {
+    pub id: String,
+    pub sha256: String,
+    pub started_at: Option<String>,
+    pub name: String,
+    pub sport: String,
+    pub subsport: String,
+    pub duration_ms: u64,
+    pub elapsed_ms: u64,
+    pub distance_m: f64,
+    pub avg_hr: Option<u8>,
+    pub max_hr: Option<u8>,
+    pub avg_speed_mps: Option<f64>,
+    pub ascent_m: Option<f64>,
+    pub descent_m: Option<f64>,
+    pub calories: Option<u32>,
+    pub has_gps: bool,
+    pub has_workout: bool,
+    pub raw_format: String,
+    pub uploaded_intervals: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeeklyTotal {
+    pub week_label: String,
+    pub distance_m: f64,
+    pub duration_ms: u64,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncedWorkoutRecord {
+    pub watch_path: String,
+    pub provider_id: String,
+    pub external_event_id: String,
+    pub scheduled_date: Option<String>,
+    pub name: String,
+    pub sha256: String,
+    pub synced_at: String,
+}
+
+pub struct ArchiveStore {
+    data_dir: PathBuf,
+    vault_dir: PathBuf,
+    conn: Connection,
+}
+
+impl ArchiveStore {
+    pub fn open_default() -> Result<Self> {
+        let dir = ProjectDirs::from("com", "rory", "Blaze")
+            .map(|p| p.data_dir().to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(".blaze-data"));
+        Self::open_at(dir)
+    }
+
+    pub fn open_at(data_dir: PathBuf) -> Result<Self> {
+        let vault_dir = data_dir.join("vault").join("activities");
+        fs::create_dir_all(&vault_dir)?;
+        let db_path = data_dir.join("blaze.db");
+        let conn = Connection::open(db_path)?;
+        let store = Self {
+            data_dir,
+            vault_dir,
+            conn,
+        };
+        store.init_schema()?;
+        Ok(store)
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    fn init_schema(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS activities (
+                id TEXT PRIMARY KEY,
+                sha256 TEXT UNIQUE NOT NULL,
+                source_path TEXT,
+                started_at TEXT,
+                name TEXT NOT NULL,
+                sport TEXT NOT NULL,
+                subsport TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                elapsed_ms INTEGER NOT NULL,
+                distance_m REAL NOT NULL,
+                avg_hr INTEGER,
+                max_hr INTEGER,
+                avg_speed_mps REAL,
+                ascent_m REAL,
+                descent_m REAL,
+                calories INTEGER,
+                has_gps INTEGER NOT NULL,
+                has_workout INTEGER NOT NULL,
+                imported_at TEXT NOT NULL,
+                raw_format TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS activity_uploads (
+                activity_id TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                remote_id TEXT NOT NULL,
+                uploaded_at TEXT NOT NULL,
+                PRIMARY KEY (activity_id, provider_id)
+            );
+            CREATE TABLE IF NOT EXISTS synced_workouts (
+                watch_path TEXT PRIMARY KEY,
+                provider_id TEXT NOT NULL,
+                external_event_id TEXT NOT NULL,
+                scheduled_date TEXT,
+                name TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                synced_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            ",
+        )?;
+        Ok(())
+    }
+
+    pub fn sha256_hex(bytes: &[u8]) -> String {
+        let mut h = Sha256::new();
+        h.update(bytes);
+        format!("{:x}", h.finalize())
+    }
+
+    pub fn vault_path(&self, sha256: &str, format: &str) -> PathBuf {
+        self.vault_dir.join(format!("{sha256}.{format}"))
+    }
+
+    /// Ingest a raw `.fit` activity file into the vault and SQLite index.
+    /// Returns `Ok(Some(summary))` if newly added, or `Ok(None)` if duplicate.
+    pub fn ingest_fit_bytes(
+        &self,
+        bytes: &[u8],
+        source_path: &str,
+        fallback_name: &str,
+    ) -> Result<Option<ActivitySummary>> {
+        let sha = Self::sha256_hex(bytes);
+        let exists: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM activities WHERE sha256 = ?1",
+                params![sha],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Ok(None);
+        }
+
+        let parsed = parse_activity_fit(bytes, fallback_name)?;
+        let vpath = self.vault_path(&sha, "fit");
+        if !vpath.exists() {
+            fs::write(&vpath, bytes)?;
+        }
+        let summary = self.insert_parsed_activity(&sha, source_path, "fit", &parsed)?;
+        Ok(Some(summary))
+    }
+
+    pub fn ingest_tcx_bytes(
+        &self,
+        bytes: &[u8],
+        source_path: &str,
+        fallback_name: &str,
+    ) -> Result<Option<ActivitySummary>> {
+        let sha = Self::sha256_hex(bytes);
+        let exists: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM activities WHERE sha256 = ?1",
+                params![sha],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Ok(None);
+        }
+        let xml = String::from_utf8_lossy(bytes);
+        let parsed = import_tcx(&xml, fallback_name)?;
+        let vpath = self.vault_path(&sha, "tcx");
+        if !vpath.exists() {
+            fs::write(&vpath, bytes)?;
+        }
+        let summary = self.insert_parsed_activity(&sha, source_path, "tcx", &parsed)?;
+        Ok(Some(summary))
+    }
+
+    fn insert_parsed_activity(
+        &self,
+        sha: &str,
+        source_path: &str,
+        raw_format: &str,
+        parsed: &ParsedActivity,
+    ) -> Result<ActivitySummary> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let started_at = parsed.started_at.map(|d| d.to_rfc3339());
+        let has_gps = parsed.trackpoints.iter().any(|p| p.lat.is_some() && p.lon.is_some());
+        let now = Utc::now().to_rfc3339();
+
+        self.conn.execute(
+            "INSERT INTO activities (
+                id, sha256, source_path, started_at, name, sport, subsport,
+                duration_ms, elapsed_ms, distance_m, avg_hr, max_hr, avg_speed_mps,
+                ascent_m, descent_m, calories, has_gps, has_workout, imported_at, raw_format
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            params![
+                id,
+                sha,
+                source_path,
+                started_at,
+                parsed.name,
+                parsed.sport,
+                parsed.subsport,
+                parsed.duration_ms as i64,
+                parsed.elapsed_ms as i64,
+                parsed.distance_m,
+                parsed.avg_hr.map(|v| v as i64),
+                parsed.max_hr.map(|v| v as i64),
+                parsed.avg_speed_mps,
+                parsed.ascent_m,
+                parsed.descent_m,
+                parsed.calories.map(|v| v as i64),
+                if has_gps { 1 } else { 0 },
+                if parsed.has_workout { 1 } else { 0 },
+                now,
+                raw_format,
+            ],
+        )?;
+
+        Ok(ActivitySummary {
+            id,
+            sha256: sha.to_string(),
+            started_at,
+            name: parsed.name.clone(),
+            sport: parsed.sport.clone(),
+            subsport: parsed.subsport.clone(),
+            duration_ms: parsed.duration_ms,
+            elapsed_ms: parsed.elapsed_ms,
+            distance_m: parsed.distance_m,
+            avg_hr: parsed.avg_hr,
+            max_hr: parsed.max_hr,
+            avg_speed_mps: parsed.avg_speed_mps,
+            ascent_m: parsed.ascent_m,
+            descent_m: parsed.descent_m,
+            calories: parsed.calories,
+            has_gps,
+            has_workout: parsed.has_workout,
+            raw_format: raw_format.to_string(),
+            uploaded_intervals: false,
+        })
+    }
+
+    pub fn list_activities(&self) -> Result<Vec<ActivitySummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, a.sha256, a.started_at, a.name, a.sport, a.subsport,
+                    a.duration_ms, a.elapsed_ms, a.distance_m, a.avg_hr, a.max_hr,
+                    a.avg_speed_mps, a.ascent_m, a.descent_m, a.calories,
+                    a.has_gps, a.has_workout, a.raw_format,
+                    EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'intervals_icu')
+             FROM activities a
+             ORDER BY COALESCE(a.started_at, a.imported_at) DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ActivitySummary {
+                id: r.get(0)?,
+                sha256: r.get(1)?,
+                started_at: r.get(2)?,
+                name: r.get(3)?,
+                sport: r.get(4)?,
+                subsport: r.get(5)?,
+                duration_ms: r.get::<_, i64>(6)? as u64,
+                elapsed_ms: r.get::<_, i64>(7)? as u64,
+                distance_m: r.get(8)?,
+                avg_hr: r.get::<_, Option<i64>>(9)?.map(|v| v as u8),
+                max_hr: r.get::<_, Option<i64>>(10)?.map(|v| v as u8),
+                avg_speed_mps: r.get(11)?,
+                ascent_m: r.get(12)?,
+                descent_m: r.get(13)?,
+                calories: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
+                has_gps: r.get::<_, i64>(15)? != 0,
+                has_workout: r.get::<_, i64>(16)? != 0,
+                raw_format: r.get(17)?,
+                uploaded_intervals: r.get::<_, i64>(18)? != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn load_activity_raw(&self, id: &str) -> Result<(ActivitySummary, Vec<u8>)> {
+        let summary = self
+            .list_activities()?
+            .into_iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
+        let bytes = fs::read(self.vault_path(&summary.sha256, &summary.raw_format))?;
+        Ok((summary, bytes))
+    }
+
+    pub fn load_activity_detail(&self, id: &str) -> Result<ParsedActivity> {
+        let (summary, bytes) = self.load_activity_raw(id)?;
+        if summary.raw_format == "tcx" {
+            import_tcx(&String::from_utf8_lossy(&bytes), &summary.name)
+        } else {
+            parse_activity_fit(&bytes, &summary.name)
+        }
+    }
+
+    pub fn mark_uploaded(&self, activity_id: &str, provider_id: &str, remote_id: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT OR REPLACE INTO activity_uploads (activity_id, provider_id, remote_id, uploaded_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![activity_id, provider_id, remote_id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn pending_uploads(&self, provider_id: &str) -> Result<Vec<ActivitySummary>> {
+        let all = self.list_activities()?;
+        let mut out = Vec::new();
+        for a in all {
+            if a.raw_format != "fit" {
+                continue;
+            }
+            let uploaded: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT remote_id FROM activity_uploads WHERE activity_id = ?1 AND provider_id = ?2",
+                    params![a.id, provider_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if uploaded.is_none() {
+                out.push(a);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn weekly_totals(&self, max_weeks: usize) -> Result<Vec<WeeklyTotal>> {
+        let activities = self.list_activities()?;
+        let mut map: std::collections::BTreeMap<(i32, u32), WeeklyTotal> =
+            std::collections::BTreeMap::new();
+        for a in activities {
+            let Some(ref s) = a.started_at else { continue };
+            let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) else {
+                continue;
+            };
+            let iso = dt.iso_week();
+            let key = (iso.year(), iso.week());
+            let entry = map.entry(key).or_insert_with(|| WeeklyTotal {
+                week_label: format!("{}-W{:02}", iso.year(), iso.week()),
+                distance_m: 0.0,
+                duration_ms: 0,
+                count: 0,
+            });
+            entry.distance_m += a.distance_m;
+            entry.duration_ms += a.duration_ms;
+            entry.count += 1;
+        }
+        let mut items: Vec<WeeklyTotal> = map.into_values().collect();
+        if items.len() > max_weeks {
+            items = items.split_off(items.len() - max_weeks);
+        }
+        Ok(items)
+    }
+
+    pub fn list_synced_workouts(&self, provider_id: &str) -> Result<Vec<SyncedWorkoutRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT watch_path, provider_id, external_event_id, scheduled_date, name, sha256, synced_at
+             FROM synced_workouts WHERE provider_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![provider_id], |r| {
+            Ok(SyncedWorkoutRecord {
+                watch_path: r.get(0)?,
+                provider_id: r.get(1)?,
+                external_event_id: r.get(2)?,
+                scheduled_date: r.get(3)?,
+                name: r.get(4)?,
+                sha256: r.get(5)?,
+                synced_at: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_synced_workout(&self, rec: &SyncedWorkoutRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO synced_workouts
+             (watch_path, provider_id, external_event_id, scheduled_date, name, sha256, synced_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                rec.watch_path,
+                rec.provider_id,
+                rec.external_event_id,
+                rec.scheduled_date,
+                rec.name,
+                rec.sha256,
+                rec.synced_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_synced_workout(&self, watch_path: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM synced_workouts WHERE watch_path = ?1",
+            params![watch_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_settings(&self) -> Result<AppSettings> {
+        let mut s = AppSettings::default();
+        let mut stmt = self.conn.prepare("SELECT key, value FROM settings")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (k, v) = row?;
+            match k.as_str() {
+                "units" => s.units = v,
+                "sync_days_ahead" => {
+                    if let Ok(n) = v.parse() {
+                        s.sync_days_ahead = n;
+                    }
+                }
+                "prune_after_days" => {
+                    if let Ok(n) = v.parse() {
+                        s.prune_after_days = n;
+                    }
+                }
+                "auto_upload_intervals" => s.auto_upload_intervals = v == "true",
+                "intervals_athlete_id" => s.intervals_athlete_id = v,
+                _ => {}
+            }
+        }
+        Ok(s)
+    }
+
+    pub fn save_settings(&self, s: &AppSettings) -> Result<()> {
+        let pairs = [
+            ("units", s.units.clone()),
+            ("sync_days_ahead", s.sync_days_ahead.to_string()),
+            ("prune_after_days", s.prune_after_days.to_string()),
+            (
+                "auto_upload_intervals",
+                if s.auto_upload_intervals { "true" } else { "false" }.to_string(),
+            ),
+            ("intervals_athlete_id", s.intervals_athlete_id.clone()),
+        ];
+        for (k, v) in pairs {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                params![k, v],
+            )?;
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,566 @@
+use std::fs;
+
+use async_trait::async_trait;
+use blaze_core::archive::ArchiveStore;
+use blaze_core::fit::crc::fit_crc;
+use blaze_core::fit::{
+    decode_workout, encode_workout, export_gpx, export_tcx, import_tcx, parse_activity_fit,
+    ComplianceStatus, FitSport, FitSubSport, ParsedActivity, StepEnd, StepIntensity, StepTarget,
+    TrackPoint, WorkoutProgram, WorkoutStep,
+};
+use blaze_core::providers::intervals::convert_workout_doc;
+use blaze_core::providers::{PlannedWorkout, ProviderAccount, TrainingProvider, UploadResult};
+use blaze_core::sync_engine::{list_watch_workouts, sync_all};
+use blaze_core::transport::usb_serial::{
+    parse_dev_apps, parse_dev_info, parse_dev_mem, validate_uapp_crc, DevStreamParser,
+};
+use blaze_core::transport::{UsbMassStorageTransport, WatchTransport};
+use chrono::{NaiveDate, TimeZone, Utc};
+use serde_json::json;
+use tempfile::TempDir;
+
+fn sample_interval_workout() -> WorkoutProgram {
+    WorkoutProgram {
+        name: "Threshold 4x4m".into(),
+        description: "Warmup, 4x4m at threshold, cooldown".into(),
+        sport: FitSport::Running,
+        sub_sport: FitSubSport::Street,
+        degraded: false,
+        steps: vec![
+            WorkoutStep {
+                index: 0,
+                name: "Warmup".into(),
+                notes: "Easy jog".into(),
+                end: StepEnd::TimeMs { ms: 600_000 },
+                target: StepTarget::HeartRateZone { zone: 2 },
+                intensity: StepIntensity::Warmup,
+                degraded: false,
+            },
+            WorkoutStep {
+                index: 1,
+                name: "Threshold".into(),
+                notes: "Hold steady".into(),
+                end: StepEnd::DistanceCm { cm: 100_000 },
+                target: StepTarget::SpeedMmps {
+                    low: 3800,
+                    high: 4100,
+                },
+                intensity: StepIntensity::Active,
+                degraded: false,
+            },
+            WorkoutStep {
+                index: 2,
+                name: "Recovery".into(),
+                notes: "Easy float".into(),
+                end: StepEnd::TimeMs { ms: 120_000 },
+                target: StepTarget::HeartRateBpm { low: 125, high: 145 },
+                intensity: StepIntensity::Recovery,
+                degraded: false,
+            },
+            WorkoutStep {
+                index: 3,
+                name: "Repeat 4x".into(),
+                notes: String::new(),
+                end: StepEnd::Repeat {
+                    from_index: 1,
+                    count: 4,
+                },
+                target: StepTarget::Open,
+                intensity: StepIntensity::Active,
+                degraded: false,
+            },
+            WorkoutStep {
+                index: 4,
+                name: "Cooldown".into(),
+                notes: "Walk/jog".into(),
+                end: StepEnd::Open,
+                target: StepTarget::HeartRatePctMax { low: 60, high: 70 },
+                intensity: StepIntensity::Cooldown,
+                degraded: false,
+            },
+        ],
+    }
+}
+
+#[test]
+fn workout_fit_roundtrip() {
+    let orig = sample_interval_workout();
+    let encoded = encode_workout(&orig).expect("encode should succeed");
+    let decoded = decode_workout(&encoded).expect("decode should succeed");
+
+    assert_eq!(decoded.name, orig.name);
+    assert_eq!(decoded.sport, orig.sport);
+    assert_eq!(decoded.sub_sport, orig.sub_sport);
+    assert_eq!(decoded.steps.len(), orig.steps.len());
+    assert_eq!(decoded.steps[0].target, StepTarget::HeartRateZone { zone: 2 });
+    assert_eq!(
+        decoded.steps[1].target,
+        StepTarget::SpeedMmps {
+            low: 3800,
+            high: 4100
+        }
+    );
+    assert_eq!(
+        decoded.steps[2].target,
+        StepTarget::HeartRateBpm { low: 125, high: 145 }
+    );
+    assert_eq!(
+        decoded.steps[3].end,
+        StepEnd::Repeat {
+            from_index: 1,
+            count: 4
+        }
+    );
+    assert_eq!(
+        decoded.steps[4].target,
+        StepTarget::HeartRatePctMax { low: 60, high: 70 }
+    );
+    assert!(!decoded.degraded);
+}
+
+#[test]
+fn workout_validation_rejects_bad_repeat() {
+    let mut bad = sample_interval_workout();
+    bad.steps[3].end = StepEnd::Repeat {
+        from_index: 3, // non-earlier!
+        count: 2,
+    };
+    assert!(encode_workout(&bad).is_err());
+}
+
+#[test]
+fn workout_totals_expand_repeats() {
+    let w = sample_interval_workout();
+    let (time_ms, dist_cm, instances) = w.totals();
+    // 600s warmup + 4*(1km + 120s) + open cooldown = 1080s, 4000m, 10 steps
+    assert_eq!(time_ms, 1_080_000);
+    assert_eq!(dist_cm, 400_000);
+    assert_eq!(instances, 10);
+}
+
+#[test]
+fn intervals_workout_doc_conversion() {
+    let doc = json!({
+        "steps": [
+            { "warmup": true, "duration": 600, "hr": { "units": "hr_zone", "value": 2 }, "text": "Easy WU" },
+            {
+                "reps": 3,
+                "steps": [
+                    { "distance": 800, "pace": { "start": 4.0, "end": 4.3 }, "text": "800m hard" },
+                    { "duration": 90, "intensity": "recovery", "hr": { "units": "bpm", "start": 120, "end": 140 } }
+                ]
+            },
+            { "cooldown": true, "duration": 300, "text": "CD" }
+        ]
+    });
+
+    let (prog, notes) = convert_workout_doc("Track 3x800", "Fast track work", "Track", &doc);
+    assert!(notes.is_empty());
+    assert_eq!(prog.sport, FitSport::Running);
+    assert_eq!(prog.sub_sport, FitSubSport::Track);
+    assert_eq!(prog.steps.len(), 5);
+    assert_eq!(
+        prog.steps[3].end,
+        StepEnd::Repeat {
+            from_index: 1,
+            count: 3
+        }
+    );
+    let encoded = encode_workout(&prog).expect("intervals workout should encode");
+    let decoded = decode_workout(&encoded).expect("intervals workout should decode");
+    assert_eq!(decoded.steps.len(), 5);
+}
+
+#[test]
+fn gpx_tcx_export_and_import_roundtrip() {
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 19, 8, 0, 0).unwrap();
+    let act = ParsedActivity {
+        started_at: Some(t0),
+        name: "Morning Run".into(),
+        sport: "running".into(),
+        subsport: "street".into(),
+        duration_ms: 600_000,
+        elapsed_ms: 600_000,
+        distance_m: 2000.0,
+        avg_hr: Some(150),
+        max_hr: Some(165),
+        avg_speed_mps: Some(3.33),
+        ascent_m: Some(25.0),
+        descent_m: Some(25.0),
+        calories: Some(180),
+        trackpoints: vec![
+            TrackPoint {
+                timestamp: Some(t0),
+                elapsed_s: 0.0,
+                lat: Some(45.1),
+                lon: Some(-64.5),
+                distance_m: Some(0.0),
+                speed_mps: Some(3.2),
+                altitude_m: Some(50.0),
+                hr: Some(140),
+                cadence: Some(170),
+            },
+            TrackPoint {
+                timestamp: Some(t0 + chrono::Duration::seconds(300)),
+                elapsed_s: 300.0,
+                lat: Some(45.105),
+                lon: Some(-64.505),
+                distance_m: Some(1000.0),
+                speed_mps: Some(3.33),
+                altitude_m: Some(60.0),
+                hr: Some(150),
+                cadence: Some(172),
+            },
+            TrackPoint {
+                timestamp: Some(t0 + chrono::Duration::seconds(600)),
+                elapsed_s: 600.0,
+                lat: Some(45.11),
+                lon: Some(-64.51),
+                distance_m: Some(2000.0),
+                speed_mps: Some(3.4),
+                altitude_m: Some(50.0),
+                hr: Some(160),
+                cadence: Some(174),
+            },
+        ],
+        laps: Vec::new(),
+        splits_km: Vec::new(),
+        splits_mi: Vec::new(),
+        step_compliance: Vec::new(),
+        has_workout: false,
+    };
+
+    let gpx = export_gpx(&act);
+    assert!(gpx.contains("<gpx"));
+    assert!(gpx.contains("Morning Run"));
+    assert!(gpx.contains("<gpxtpx:hr>150</gpxtpx:hr>"));
+
+    let tcx = export_tcx(&act);
+    let imported = import_tcx(&tcx, "Morning Run").expect("tcx import should succeed");
+    assert_eq!(imported.trackpoints.len(), 3);
+    assert_eq!(imported.splits_km.len(), 2);
+    assert_eq!(imported.avg_hr, Some(150));
+}
+
+struct MockProvider {
+    workouts: Vec<PlannedWorkout>,
+}
+
+#[async_trait]
+impl TrainingProvider for MockProvider {
+    fn id(&self) -> &'static str {
+        "intervals_icu"
+    }
+    fn display_name(&self) -> &'static str {
+        "Mock Intervals"
+    }
+    async fn test_connection(&self) -> blaze_core::Result<ProviderAccount> {
+        Ok(ProviderAccount {
+            id: "0".into(),
+            name: "Tester".into(),
+        })
+    }
+    async fn fetch_planned_workouts(
+        &self,
+        _oldest: NaiveDate,
+        _newest: NaiveDate,
+    ) -> blaze_core::Result<Vec<PlannedWorkout>> {
+        Ok(self.workouts.clone())
+    }
+    async fn upload_activity(
+        &self,
+        _fit_bytes: &[u8],
+        _filename: &str,
+        external_id: &str,
+        _name: &str,
+    ) -> blaze_core::Result<UploadResult> {
+        Ok(UploadResult {
+            remote_id: external_id.into(),
+            already_existed: false,
+        })
+    }
+}
+
+#[tokio::test]
+async fn sync_pushes_updates_removes_and_prunes() {
+    let watch_dir = TempDir::new().unwrap();
+    let data_dir = TempDir::new().unwrap();
+    fs::create_dir_all(watch_dir.path().join("Apps/Running/Activity")).unwrap();
+    fs::create_dir_all(watch_dir.path().join("Workouts/Schedule")).unwrap();
+
+    let transport = UsbMassStorageTransport::new(watch_dir.path().to_path_buf());
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+
+    // Seed an old workout (> 7 days ago) that should be pruned
+    let today = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    let old_bytes = encode_workout(&sample_interval_workout()).unwrap();
+    transport
+        .write_file("/Workouts/Schedule/2026-12-01.fit", &old_bytes)
+        .unwrap();
+
+    // First sync pushes 2026-12-20 and prunes 2026-12-01
+    let prov = MockProvider {
+        workouts: vec![PlannedWorkout {
+            provider_id: "intervals_icu".into(),
+            external_event_id: "ev1".into(),
+            date: NaiveDate::from_ymd_opt(2026, 12, 20),
+            name: "Threshold 4x4m".into(),
+            description: String::new(),
+            sport: "Run".into(),
+            program: sample_interval_workout(),
+            raw_fit: None,
+            degraded_notes: Vec::new(),
+        }],
+    };
+    let rep1 = sync_all(&transport, &store, Some(&prov), today).await.unwrap();
+    assert_eq!(rep1.workouts_pushed, 1);
+    assert_eq!(rep1.workouts_removed, 1); // pruned 2026-12-01
+    assert_eq!(list_watch_workouts(&transport).unwrap().len(), 1);
+
+    // Second sync with same workout reports unchanged
+    let rep2 = sync_all(&transport, &store, Some(&prov), today).await.unwrap();
+    assert_eq!(rep2.workouts_pushed, 0);
+    assert_eq!(rep2.workouts_unchanged, 1);
+
+    // Third sync with empty calendar removes Blaze-managed 2026-12-20
+    let empty_prov = MockProvider { workouts: vec![] };
+    let rep3 = sync_all(&transport, &store, Some(&empty_prov), today)
+        .await
+        .unwrap();
+    assert_eq!(rep3.workouts_removed, 1);
+    assert_eq!(list_watch_workouts(&transport).unwrap().len(), 0);
+}
+
+#[test]
+fn serial_protocol_parsers_work() {
+    let info = parse_dev_info("4 on 1.7.0", "/dev/cu.usbmodem1").unwrap();
+    assert_eq!(info.protocol, 4);
+    assert!(info.developer_on);
+    assert_eq!(info.firmware.as_deref(), Some("1.7.0"));
+
+    let apps = parse_dev_apps(&[
+        "12\tActivity\tABCDEF0123456789\t/Apps/Running/Running.uapp\tRunning".into(),
+    ]);
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].name, "Running");
+
+    let mem = parse_dev_mem(&[
+        "sys_heap free=102400 total=262144 min_ever=90000 peak_used=172144".into(),
+        "os_heap free=40960 total=65536 min_ever=32000".into(),
+        "isr_stack used=512 usable=2048".into(),
+        "task stack_free_min=4096 priority=3 state=B GUI Task".into(),
+    ]);
+    assert_eq!(mem.sys_heap.unwrap().free, 102400);
+    assert_eq!(mem.tasks[0].name, "GUI Task");
+
+    let mut parser = DevStreamParser::default();
+    let mut logs = Vec::new();
+    parser.push(b"\x1b[32m#OK 4 on 1.7.0\r\n\x1eHELLO LOG\x1f#OK\n", |l| {
+        logs.push(String::from_utf8_lossy(l).to_string());
+    });
+    assert_eq!(parser.next_line().as_deref(), Some("#OK 4 on 1.7.0"));
+    assert_eq!(parser.next_line().as_deref(), Some("#OK"));
+    assert_eq!(logs, vec!["HELLO LOG"]);
+
+    // uapp crc helper
+    let mut fake_uapp = b"fake-elf-payload".to_vec();
+    let crc = crc32fast::hash(&fake_uapp);
+    fake_uapp.extend_from_slice(&crc.to_le_bytes());
+    assert_eq!(validate_uapp_crc(&fake_uapp).unwrap(), crc);
+}
+
+fn write_fit_def(buf: &mut Vec<u8>, local: u8, global: u16, fields: &[(u8, u8, u8)]) {
+    buf.push(0x40 | (local & 0x0F));
+    buf.push(0);
+    buf.push(0); // little-endian
+    buf.extend_from_slice(&global.to_le_bytes());
+    buf.push(fields.len() as u8);
+    for &(n, sz, bt) in fields {
+        buf.push(n);
+        buf.push(sz);
+        buf.push(bt);
+    }
+}
+
+fn build_sample_activity_fit() -> Vec<u8> {
+    let mut data = Vec::new();
+    let t0: u32 = 1_166_500_000; // FIT timestamp
+
+    // FileId (0): type=4 (activity), manufacturer=351, product=1, time_created
+    write_fit_def(&mut data, 0, 0, &[(0, 1, 0x00), (1, 2, 0x84), (2, 2, 0x84), (4, 4, 0x86)]);
+    data.push(0);
+    data.push(4);
+    data.extend_from_slice(&351u16.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&t0.to_le_bytes());
+
+    // Workout (26): sport=1, num_valid_steps=1, wkt_name (16B)
+    write_fit_def(&mut data, 1, 26, &[(4, 1, 0x00), (6, 2, 0x84), (8, 16, 0x07)]);
+    data.push(1);
+    data.push(1);
+    data.extend_from_slice(&1u16.to_le_bytes());
+    let mut wname = [0u8; 16];
+    wname[..8].copy_from_slice(b"Tempo 2k");
+    data.extend_from_slice(&wname);
+
+    // WorkoutStep (27): idx=0, name(16B), dur_type=1, dur_val=200000, tgt_type=1, tgt_val=0, low=240 (140bpm), high=260 (160bpm), intensity=0
+    write_fit_def(
+        &mut data,
+        2,
+        27,
+        &[
+            (254, 2, 0x84),
+            (0, 16, 0x07),
+            (1, 1, 0x00),
+            (2, 4, 0x86),
+            (3, 1, 0x00),
+            (4, 4, 0x86),
+            (5, 4, 0x86),
+            (6, 4, 0x86),
+            (7, 1, 0x00),
+        ],
+    );
+    data.push(2);
+    data.extend_from_slice(&0u16.to_le_bytes());
+    let mut sname = [0u8; 16];
+    sname[..5].copy_from_slice(b"Tempo");
+    data.extend_from_slice(&sname);
+    data.push(1);
+    data.extend_from_slice(&200_000u32.to_le_bytes());
+    data.push(1);
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&240u32.to_le_bytes());
+    data.extend_from_slice(&260u32.to_le_bytes());
+    data.push(0);
+
+    // Record (20): timestamp, lat(s32), lon(s32), hr(u8), distance(u32 scale 100), enhanced_speed(u32 scale 1000)
+    write_fit_def(
+        &mut data,
+        3,
+        20,
+        &[
+            (253, 4, 0x86),
+            (0, 4, 0x85),
+            (1, 4, 0x85),
+            (3, 1, 0x02),
+            (5, 4, 0x86),
+            (73, 4, 0x86),
+        ],
+    );
+    let deg_to_semi = 2_147_483_648.0 / 180.0;
+    let pts = [
+        (0u32, 45.100_f64, -64.500_f64, 150u8, 0u32, 3333u32),
+        (300, 45.105, -64.505, 150, 100_000, 3333),
+        (600, 45.110, -64.510, 150, 200_000, 3333),
+    ];
+    for (dt, lat, lon, hr, dist_cm, spd_mmps) in pts {
+        data.push(3);
+        data.extend_from_slice(&(t0 + dt).to_le_bytes());
+        data.extend_from_slice(&((lat * deg_to_semi).round() as i32).to_le_bytes());
+        data.extend_from_slice(&((lon * deg_to_semi).round() as i32).to_le_bytes());
+        data.push(hr);
+        data.extend_from_slice(&dist_cm.to_le_bytes());
+        data.extend_from_slice(&spd_mmps.to_le_bytes());
+    }
+
+    // Lap (19): message_index, timestamp, start_time, total_elapsed_time, total_timer_time, total_distance, avg_hr, max_hr, wkt_step_index
+    write_fit_def(
+        &mut data,
+        4,
+        19,
+        &[
+            (254, 2, 0x84),
+            (253, 4, 0x86),
+            (2, 4, 0x86),
+            (7, 4, 0x86),
+            (8, 4, 0x86),
+            (9, 4, 0x86),
+            (15, 1, 0x02),
+            (16, 1, 0x02),
+            (71, 2, 0x84),
+        ],
+    );
+    data.push(4);
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&(t0 + 600).to_le_bytes());
+    data.extend_from_slice(&t0.to_le_bytes());
+    data.extend_from_slice(&600_000u32.to_le_bytes());
+    data.extend_from_slice(&600_000u32.to_le_bytes());
+    data.extend_from_slice(&200_000u32.to_le_bytes());
+    data.push(150);
+    data.push(155);
+    data.extend_from_slice(&0u16.to_le_bytes());
+
+    // Session (18): timestamp, start_time, sport, total_elapsed_time, total_timer_time, total_distance, avg_hr, max_hr
+    write_fit_def(
+        &mut data,
+        5,
+        18,
+        &[
+            (253, 4, 0x86),
+            (2, 4, 0x86),
+            (5, 1, 0x00),
+            (7, 4, 0x86),
+            (8, 4, 0x86),
+            (9, 4, 0x86),
+            (16, 1, 0x02),
+            (17, 1, 0x02),
+        ],
+    );
+    data.push(5);
+    data.extend_from_slice(&(t0 + 600).to_le_bytes());
+    data.extend_from_slice(&t0.to_le_bytes());
+    data.push(1);
+    data.extend_from_slice(&600_000u32.to_le_bytes());
+    data.extend_from_slice(&600_000u32.to_le_bytes());
+    data.extend_from_slice(&200_000u32.to_le_bytes());
+    data.push(150);
+    data.push(155);
+
+    let mut file = Vec::with_capacity(14 + data.len() + 2);
+    file.push(14);
+    file.push(0x20);
+    file.extend_from_slice(&2132u16.to_le_bytes());
+    file.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    file.extend_from_slice(b".FIT");
+    let hdr_crc = fit_crc(&file);
+    file.extend_from_slice(&hdr_crc.to_le_bytes());
+    file.extend_from_slice(&data);
+    let file_crc = fit_crc(&file);
+    file.extend_from_slice(&file_crc.to_le_bytes());
+    file
+}
+
+#[tokio::test]
+async fn activity_fit_parse_and_pull_sync() {
+    let fit_bytes = build_sample_activity_fit();
+    let parsed = parse_activity_fit(&fit_bytes, "activity_001").expect("parse should succeed");
+
+    let p0 = &parsed.trackpoints[0];
+    assert!((p0.lat.unwrap() - 45.1).abs() < 0.001);
+    assert!((p0.lon.unwrap() - (-64.5)).abs() < 0.001);
+    assert!((parsed.distance_m - 2000.0).abs() < 1.0);
+    assert_eq!(parsed.duration_ms, 600_000);
+    assert_eq!(parsed.avg_hr, Some(150));
+    assert!(parsed.splits_km.len() >= 2);
+    assert_eq!(parsed.step_compliance.len(), 1);
+    assert_eq!(parsed.step_compliance[0].step_index, 0);
+    assert_eq!(parsed.step_compliance[0].status, ComplianceStatus::OnTarget);
+
+    let watch_dir = TempDir::new().unwrap();
+    let data_dir = TempDir::new().unwrap();
+    let transport = UsbMassStorageTransport::new(watch_dir.path().to_path_buf());
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+    transport
+        .write_file("/Apps/Running/Activity/202612/activity_001.fit", &fit_bytes)
+        .unwrap();
+
+    let today = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    let rep1 = sync_all(&transport, &store, None, today).await.unwrap();
+    assert_eq!(rep1.activities_pulled, 1);
+    assert_eq!(store.list_activities().unwrap().len(), 1);
+
+    // Second sync deduplicates
+    let rep2 = sync_all(&transport, &store, None, today).await.unwrap();
+    assert_eq!(rep2.activities_pulled, 0);
+}

@@ -1,0 +1,1139 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import {
+  Activity,
+  Bluetooth,
+  CalendarDays,
+  Cpu,
+  Download,
+  Unplug,
+  Flame,
+  RefreshCw,
+  Settings,
+  Terminal,
+  Trash2,
+  Upload,
+  Usb,
+} from "lucide-react";
+import {
+  Bar,
+  BarChart,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { RouteMap } from "./components/RouteMap";
+import type {
+  ActivitySummary,
+  AppSettings,
+  InstalledApp,
+  InstallResult,
+  ParsedActivity,
+  ProviderAccount,
+  SyncReport,
+  WatchDevInfo,
+  WatchMemoryReport,
+  WatchStatus,
+  WatchWorkoutItem,
+  WeeklyTotal,
+} from "./types";
+import {
+  formatBytes,
+  formatDate,
+  formatDistance,
+  formatDurationMs,
+  formatPace,
+  formatStepEnd,
+  formatStepTarget,
+} from "./utils/format";
+
+type View = "workouts" | "activities" | "devtools" | "settings";
+
+const DEFAULT_SETTINGS: AppSettings = {
+  units: "km",
+  sync_days_ahead: 14,
+  prune_after_days: 7,
+  auto_upload_intervals: true,
+  intervals_athlete_id: "0",
+};
+
+export default function App() {
+  const [view, setView] = useState<View>("workouts");
+  const [status, setStatus] = useState<WatchStatus>({
+    usb_drive_mounted: false,
+    usb_drive_path: null,
+    usb_serial_available: false,
+    serial_port: null,
+    firmware_version: null,
+    developer_mode: null,
+  });
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [hasKey, setHasKey] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [syncing, setSyncing] = useState(false);
+  const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
+  const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  // Workouts state
+  const [workouts, setWorkouts] = useState<WatchWorkoutItem[]>([]);
+  const [workoutTab, setWorkoutTab] = useState<"upcoming" | "past">("upcoming");
+  const [selectedWorkout, setSelectedWorkout] = useState<WatchWorkoutItem | null>(null);
+
+  // Activities state
+  const [activities, setActivities] = useState<ActivitySummary[]>([]);
+  const [weeklyTotals, setWeeklyTotals] = useState<WeeklyTotal[]>([]);
+  const [selectedActivity, setSelectedActivity] = useState<ActivitySummary | null>(null);
+  const [activityDetail, setActivityDetail] = useState<ParsedActivity | null>(null);
+
+  // Dev Tools state
+  const [devInfo, setDevInfo] = useState<WatchDevInfo | null>(null);
+  const [devApps, setDevApps] = useState<InstalledApp[]>([]);
+  const [devMem, setDevMem] = useState<WatchMemoryReport | null>(null);
+  const [devLogText, setDevLogText] = useState<string>("");
+  const [devLogFilter, setDevLogFilter] = useState("");
+  const [devLogActive, setDevLogActive] = useState(false);
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
+
+  const showToast = (kind: "ok" | "err", text: string) => {
+    setToast({ kind, text });
+    setTimeout(() => setToast(null), 5000);
+  };
+
+  const refreshArchive = async () => {
+    try {
+      const [acts, weekly] = await Promise.all([
+        invoke<ActivitySummary[]>("list_activities"),
+        invoke<WeeklyTotal[]>("get_weekly_totals"),
+      ]);
+      setActivities(acts);
+      setWeeklyTotals(weekly);
+      if (!selectedActivity && acts.length > 0) {
+        setSelectedActivity(acts[0]);
+      }
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const refreshWorkouts = async () => {
+    try {
+      const list = await invoke<WatchWorkoutItem[]>("list_watch_workouts_cmd");
+      setWorkouts(list);
+      if (list.length > 0 && !selectedWorkout) setSelectedWorkout(list[0]);
+    } catch {
+      setWorkouts([]);
+    }
+  };
+
+  useEffect(() => {
+    invoke<WatchStatus>("get_watch_status").then(setStatus).catch(() => {});
+    invoke<AppSettings>("get_settings").then(setSettings).catch(() => {});
+    invoke<boolean>("has_intervals_key").then(setHasKey).catch(() => {});
+    refreshArchive();
+
+    const unlistenStatus = listen<WatchStatus>("watch-status", (ev) => {
+      setStatus(ev.payload);
+    });
+    const unlistenLog = listen<string>("watch-log", (ev) => {
+      setDevLogText((prev) => (prev + ev.payload).slice(-40_000));
+    });
+    return () => {
+      unlistenStatus.then((f) => f());
+      unlistenLog.then((f) => f());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (status.usb_drive_mounted) {
+      refreshWorkouts();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.usb_drive_mounted]);
+
+  useEffect(() => {
+    if (!selectedActivity) {
+      setActivityDetail(null);
+      return;
+    }
+    invoke<ParsedActivity>("get_activity_detail", { id: selectedActivity.id })
+      .then(setActivityDetail)
+      .catch((e) => showToast("err", String(e)));
+  }, [selectedActivity]);
+
+  useEffect(() => {
+    if (logBoxRef.current) {
+      logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
+    }
+  }, [devLogText]);
+
+  const handleSync = async () => {
+    setSyncing(true);
+    try {
+      const rep = await invoke<SyncReport>("run_sync");
+      setSyncReport(rep);
+      await refreshWorkouts();
+      await refreshArchive();
+      showToast(
+        rep.errors.length ? "err" : "ok",
+        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}`
+      );
+    } catch (e) {
+      showToast("err", String(e));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleEject = async () => {
+    try {
+      const msg = await invoke<string>("eject_watch");
+      showToast("ok", msg);
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handlePushLocalWorkout = async () => {
+    const file = await open({
+      multiple: false,
+      filters: [{ name: "FIT Workout", extensions: ["fit", "FIT"] }],
+    });
+    if (typeof file !== "string") return;
+    try {
+      const dest = await invoke<string>("push_local_workout", {
+        filePath: file,
+        scheduledDate: null,
+      });
+      await refreshWorkouts();
+      showToast("ok", `Pushed to ${dest}`);
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handleDeleteWorkout = async (w: WatchWorkoutItem) => {
+    try {
+      await invoke("delete_watch_workout", { watchPath: w.watch_path });
+      if (selectedWorkout?.watch_path === w.watch_path) setSelectedWorkout(null);
+      await refreshWorkouts();
+      showToast("ok", `Removed ${w.name}`);
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handleImportActivity = async () => {
+    const file = await open({
+      multiple: false,
+      filters: [{ name: "Activity File", extensions: ["fit", "FIT", "tcx", "TCX"] }],
+    });
+    if (typeof file !== "string") return;
+    try {
+      const added = await invoke<ActivitySummary | null>("import_activity_file", {
+        filePath: file,
+      });
+      await refreshArchive();
+      showToast("ok", added ? `Imported ${added.name}` : "Already in archive (duplicate).");
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handleExportActivity = async (format: "fit" | "gpx" | "tcx") => {
+    if (!selectedActivity) return;
+    const dest = await save({
+      defaultPath: `${selectedActivity.name.replace(/\s+/g, "_")}.${format}`,
+      filters: [{ name: format.toUpperCase(), extensions: [format] }],
+    });
+    if (!dest) return;
+    try {
+      await invoke("export_activity_file", {
+        id: selectedActivity.id,
+        format,
+        destPath: dest,
+      });
+      showToast("ok", `Exported ${format.toUpperCase()}`);
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handleUploadIntervals = async () => {
+    if (!selectedActivity) return;
+    try {
+      const msg = await invoke<string>("upload_activity_to_intervals", {
+        id: selectedActivity.id,
+      });
+      await refreshArchive();
+      showToast("ok", msg);
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const refreshDevTools = async () => {
+    try {
+      const info = await invoke<WatchDevInfo>("dev_info");
+      setDevInfo(info);
+      if (info.developer_on) {
+        const apps = await invoke<InstalledApp[]>("dev_apps");
+        setDevApps(apps);
+        try {
+          const mem = await invoke<WatchMemoryReport>("dev_mem");
+          setDevMem(mem);
+        } catch {
+          setDevMem(null);
+        }
+      }
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handleInstallUapp = async () => {
+    const file = await open({
+      multiple: false,
+      filters: [{ name: "UNA App", extensions: ["uapp"] }],
+    });
+    if (typeof file !== "string") return;
+    try {
+      const res = await invoke<InstallResult>("dev_install_uapp", { filePath: file });
+      showToast("ok", res.message);
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const toggleDevLog = async () => {
+    if (devLogActive) {
+      await invoke("dev_log_stop");
+      setDevLogActive(false);
+    } else {
+      await invoke("dev_log_start");
+      setDevLogActive(true);
+    }
+  };
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const filteredWorkouts = useMemo(() => {
+    return workouts.filter((w) => {
+      if (!w.scheduled_date) return workoutTab === "upcoming";
+      return workoutTab === "upcoming"
+        ? w.scheduled_date >= todayStr
+        : w.scheduled_date < todayStr;
+    });
+  }, [workouts, workoutTab, todayStr]);
+
+  const chartData = useMemo(() => {
+    if (!activityDetail) return [];
+    const step = Math.max(1, Math.floor(activityDetail.trackpoints.length / 180));
+    return activityDetail.trackpoints
+      .filter((_, idx) => idx % step === 0)
+      .map((tp) => ({
+        min: Number((tp.elapsed_s / 60).toFixed(1)),
+        hr: tp.hr,
+        pace:
+          tp.speed_mps && tp.speed_mps > 0.4
+            ? Number(((settings.units === "mi" ? 1609.344 : 1000) / tp.speed_mps / 60).toFixed(2))
+            : null,
+      }));
+  }, [activityDetail, settings.units]);
+
+  const filteredLog = useMemo(() => {
+    if (!devLogFilter.trim()) return devLogText;
+    const f = devLogFilter.toLowerCase();
+    return devLogText
+      .split("\n")
+      .filter((line) => line.toLowerCase().includes(f))
+      .join("\n");
+  }, [devLogText, devLogFilter]);
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark">
+            <Flame size={17} />
+          </div>
+          <div>
+            <h1>Blaze</h1>
+            <span>UNA Watch Companion</span>
+          </div>
+        </div>
+
+        <div className="watch-card">
+          <div className="status-row">
+            <span className="row">
+              <Usb size={13} /> USB Drive
+            </span>
+            <span className={`pill ${status.usb_drive_mounted ? "ok" : ""}`}>
+              {status.usb_drive_mounted ? "Connected" : "Unplugged"}
+            </span>
+          </div>
+          <div className="status-row">
+            <span className="row">
+              <Terminal size={13} /> Dev Serial
+            </span>
+            <span className={`pill ${status.usb_serial_available ? "accent" : ""}`}>
+              {status.usb_serial_available ? "Detected" : "Offline"}
+            </span>
+          </div>
+          <div className="status-row">
+            <span className="row">
+              <Bluetooth size={13} /> BLE FTS
+            </span>
+            <span className="pill">P1</span>
+          </div>
+          <button
+            className="btn primary"
+            style={{ width: "100%", justifyContent: "center", marginTop: 4 }}
+            disabled={!status.usb_drive_mounted || syncing}
+            onClick={handleSync}
+          >
+            <RefreshCw size={14} className={syncing ? "spin" : ""} />
+            {syncing ? "Syncing..." : "Sync Now"}
+          </button>
+          <button
+            className="btn sm"
+            style={{ width: "100%", justifyContent: "center" }}
+            disabled={!status.usb_drive_mounted}
+            onClick={handleEject}
+          >
+            <Unplug size={13} /> Safe Eject
+          </button>
+        </div>
+
+        <nav className="nav">
+          <button
+            className={`nav-btn ${view === "workouts" ? "active" : ""}`}
+            onClick={() => setView("workouts")}
+          >
+            <CalendarDays size={16} /> Workouts
+          </button>
+          <button
+            className={`nav-btn ${view === "activities" ? "active" : ""}`}
+            onClick={() => setView("activities")}
+          >
+            <Activity size={16} /> Activities
+          </button>
+          <button
+            className={`nav-btn ${view === "devtools" ? "active" : ""}`}
+            onClick={() => {
+              setView("devtools");
+              if (status.usb_serial_available) refreshDevTools();
+            }}
+          >
+            <Cpu size={16} /> Dev Tools
+          </button>
+          <button
+            className={`nav-btn ${view === "settings" ? "active" : ""}`}
+            onClick={() => setView("settings")}
+          >
+            <Settings size={16} /> Settings
+          </button>
+        </nav>
+      </aside>
+
+      <main className="main">
+        {toast && <div className={`banner ${toast.kind}`}>{toast.text}</div>}
+
+        {view === "workouts" && (
+          <>
+            <div className="page-header">
+              <div>
+                <h2>Workouts</h2>
+                <p>Structured workouts on the watch synced from Intervals.icu or local FIT files.</p>
+              </div>
+              <div className="row">
+                <button
+                  className="btn"
+                  disabled={!status.usb_drive_mounted}
+                  onClick={handlePushLocalWorkout}
+                >
+                  <Upload size={14} /> Push Local FIT
+                </button>
+                <button
+                  className="btn"
+                  disabled={!status.usb_drive_mounted}
+                  onClick={refreshWorkouts}
+                >
+                  <RefreshCw size={14} /> Refresh
+                </button>
+              </div>
+            </div>
+
+            {syncReport && (
+              <div className="banner ok tabular">
+                Last sync: <strong>{syncReport.workouts_pushed}</strong> pushed,{" "}
+                <strong>{syncReport.workouts_unchanged}</strong> unchanged,{" "}
+                <strong>{syncReport.workouts_removed}</strong> removed,{" "}
+                <strong>{syncReport.activities_pulled}</strong> activities archived.
+                {syncReport.warnings.length > 0 && (
+                  <div className="muted" style={{ marginTop: 4 }}>
+                    Warnings: {syncReport.warnings.join(" · ")}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="tabs">
+              <button
+                className={`tab ${workoutTab === "upcoming" ? "active" : ""}`}
+                onClick={() => setWorkoutTab("upcoming")}
+              >
+                Upcoming & Library
+              </button>
+              <button
+                className={`tab ${workoutTab === "past" ? "active" : ""}`}
+                onClick={() => setWorkoutTab("past")}
+              >
+                Past Scheduled
+              </button>
+            </div>
+
+            <div className="split-grid">
+              <div className="list">
+                {!status.usb_drive_mounted && (
+                  <div className="card muted">Plug in your UNA Watch over USB to view workouts.</div>
+                )}
+                {status.usb_drive_mounted && filteredWorkouts.length === 0 && (
+                  <div className="card muted">No workouts in this tab yet.</div>
+                )}
+                {filteredWorkouts.map((w) => (
+                  <button
+                    key={w.watch_path}
+                    className={`list-item ${selectedWorkout?.watch_path === w.watch_path ? "selected" : ""}`}
+                    onClick={() => setSelectedWorkout(w)}
+                  >
+                    <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
+                      <strong>{w.name}</strong>
+                      <span className="pill accent tabular">
+                        {w.scheduled_date ?? "library"}
+                      </span>
+                    </div>
+                    <span className="muted tabular">
+                      {w.sport} · {w.step_instances} steps
+                      {w.total_time_ms > 0 ? ` · ${formatDurationMs(w.total_time_ms)}` : ""}
+                      {w.total_dist_cm > 0
+                        ? ` · ${formatDistance(w.total_dist_cm / 100, settings.units)}`
+                        : ""}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="card">
+                {!selectedWorkout ? (
+                  <p className="muted">Select a workout to inspect its steps and targets.</p>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                    <div className="row" style={{ justifyContent: "space-between" }}>
+                      <div>
+                        <h3 style={{ margin: 0 }}>{selectedWorkout.name}</h3>
+                        <span className="muted">{selectedWorkout.watch_path}</span>
+                      </div>
+                      <button
+                        className="btn sm"
+                        onClick={() => handleDeleteWorkout(selectedWorkout)}
+                      >
+                        <Trash2 size={13} /> Remove
+                      </button>
+                    </div>
+                    {selectedWorkout.program.description && (
+                      <p className="muted" style={{ margin: 0 }}>
+                        {selectedWorkout.program.description}
+                      </p>
+                    )}
+                    <div className="list">
+                      {selectedWorkout.program.steps.map((s) => (
+                        <div key={s.index} className="step-row">
+                          <div className={`step-bar ${s.intensity}`} />
+                          <div>
+                            <strong>
+                              {s.index + 1}. {s.name}
+                            </strong>
+                            {s.notes && <div className="muted">{s.notes}</div>}
+                          </div>
+                          <span className="tabular">{formatStepEnd(s.end, settings.units)}</span>
+                          <span className="pill tabular">
+                            {formatStepTarget(s.target, settings.units)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {view === "activities" && (
+          <>
+            <div className="page-header">
+              <div>
+                <h2>Activities</h2>
+                <p>Permanent local archive of completed watch runs, splits, maps, and exports.</p>
+              </div>
+              <button className="btn" onClick={handleImportActivity}>
+                <Upload size={14} /> Import FIT / TCX
+              </button>
+            </div>
+
+            {weeklyTotals.length > 0 && (
+              <div className="card">
+                <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+                  <strong>Weekly Distance ({settings.units})</strong>
+                  <span className="muted tabular">{activities.length} total activities archived</span>
+                </div>
+                <div style={{ width: "100%", height: 140 }}>
+                  <ResponsiveContainer>
+                    <BarChart
+                      data={weeklyTotals.map((w) => ({
+                        week: w.week_label,
+                        dist: Number(
+                          (settings.units === "mi"
+                            ? w.distance_m / 1609.344
+                            : w.distance_m / 1000
+                          ).toFixed(1)
+                        ),
+                      }))}
+                    >
+                      <XAxis dataKey="week" stroke="#8b95a7" fontSize={11} />
+                      <YAxis stroke="#8b95a7" fontSize={11} />
+                      <Tooltip
+                        contentStyle={{
+                          background: "#191d24",
+                          border: "1px solid #2a313e",
+                          borderRadius: 8,
+                        }}
+                      />
+                      <Bar dataKey="dist" fill="#f97316" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+
+            <div className="split-grid">
+              <div className="list">
+                {activities.length === 0 && (
+                  <div className="card muted">
+                    No archived activities yet. Connect your watch and click Sync Now, or import a FIT/TCX file.
+                  </div>
+                )}
+                {activities.map((a) => (
+                  <button
+                    key={a.id}
+                    className={`list-item ${selectedActivity?.id === a.id ? "selected" : ""}`}
+                    onClick={() => setSelectedActivity(a)}
+                  >
+                    <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
+                      <strong>{a.name}</strong>
+                      {a.uploaded_intervals && <span className="pill ok">Intervals</span>}
+                    </div>
+                    <span className="muted tabular">
+                      {formatDate(a.started_at)} · {formatDistance(a.distance_m, settings.units)} ·{" "}
+                      {formatDurationMs(a.duration_ms)}
+                    </span>
+                    <span className="muted tabular">
+                      {formatPace(a.avg_speed_mps, settings.units)}
+                      {a.avg_hr ? ` · ${a.avg_hr} bpm` : ""}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="card">
+                {!selectedActivity || !activityDetail ? (
+                  <p className="muted">Select an activity to view its map, charts, and splits.</p>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                    <div className="row" style={{ justifyContent: "space-between" }}>
+                      <div>
+                        <h3 style={{ margin: 0 }}>{selectedActivity.name}</h3>
+                        <span className="muted">
+                          {formatDate(selectedActivity.started_at)} · {selectedActivity.sport}
+                        </span>
+                      </div>
+                      <div className="row">
+                        <button
+                          className="btn sm"
+                          disabled={!hasKey || selectedActivity.raw_format !== "fit"}
+                          onClick={handleUploadIntervals}
+                        >
+                          <Upload size={13} /> Intervals.icu
+                        </button>
+                        <button className="btn sm" onClick={() => handleExportActivity("fit")}>
+                          <Download size={13} /> FIT
+                        </button>
+                        <button className="btn sm" onClick={() => handleExportActivity("gpx")}>
+                          GPX
+                        </button>
+                        <button className="btn sm" onClick={() => handleExportActivity("tcx")}>
+                          TCX
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="kpi-grid tabular">
+                      <div className="kpi">
+                        <label>Distance</label>
+                        <strong>{formatDistance(activityDetail.distance_m, settings.units)}</strong>
+                      </div>
+                      <div className="kpi">
+                        <label>Duration</label>
+                        <strong>{formatDurationMs(activityDetail.duration_ms)}</strong>
+                      </div>
+                      <div className="kpi">
+                        <label>Avg Pace</label>
+                        <strong>{formatPace(activityDetail.avg_speed_mps, settings.units)}</strong>
+                      </div>
+                      <div className="kpi">
+                        <label>Avg / Max HR</label>
+                        <strong>
+                          {activityDetail.avg_hr ?? "--"} / {activityDetail.max_hr ?? "--"}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {selectedActivity.has_gps && <RouteMap points={activityDetail.trackpoints} />}
+
+                    {chartData.length > 1 && (
+                      <div style={{ width: "100%", height: 180 }}>
+                        <ResponsiveContainer>
+                          <LineChart data={chartData}>
+                            <XAxis dataKey="min" stroke="#8b95a7" fontSize={11} unit="m" />
+                            <YAxis stroke="#8b95a7" fontSize={11} />
+                            <Tooltip
+                              contentStyle={{
+                                background: "#191d24",
+                                border: "1px solid #2a313e",
+                                borderRadius: 8,
+                              }}
+                            />
+                            <Line type="monotone" dataKey="hr" stroke="#ef4444" dot={false} strokeWidth={2} name="HR (bpm)" />
+                          </LineChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+
+                    {activityDetail.step_compliance.length > 0 && (
+                      <div>
+                        <h4 style={{ margin: "6px 0" }}>Workout Step Compliance</h4>
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Step</th>
+                              <th>Target</th>
+                              <th>Actual</th>
+                              <th>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="tabular">
+                            {activityDetail.step_compliance.map((c) => (
+                              <tr key={`${c.lap_index}-${c.step_index}`}>
+                                <td>{c.step_name}</td>
+                                <td>{c.target_desc}</td>
+                                <td>{c.actual_desc}</td>
+                                <td>
+                                  <span
+                                    className={`pill ${
+                                      c.status === "on_target"
+                                        ? "ok"
+                                        : c.status === "above_target"
+                                        ? "warn"
+                                        : c.status === "below_target"
+                                        ? "err"
+                                        : ""
+                                    }`}
+                                  >
+                                    {c.status.replace("_", " ")}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    <div>
+                      <h4 style={{ margin: "6px 0" }}>
+                        Splits ({settings.units === "mi" ? "Mile" : "Kilometre"})
+                      </h4>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th>Distance</th>
+                            <th>Time</th>
+                            <th>Pace</th>
+                            <th>Avg HR</th>
+                          </tr>
+                        </thead>
+                        <tbody className="tabular">
+                          {(settings.units === "mi"
+                            ? activityDetail.splits_mi
+                            : activityDetail.splits_km
+                          ).map((sp) => (
+                            <tr key={sp.index}>
+                              <td>{sp.index}</td>
+                              <td>{formatDistance(sp.distance_m, settings.units)}</td>
+                              <td>{formatDurationMs(sp.duration_s * 1000)}</td>
+                              <td>{formatPace(sp.avg_speed_mps, settings.units)}</td>
+                              <td>{sp.avg_hr ?? "--"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {view === "devtools" && (
+          <>
+            <div className="page-header">
+              <div>
+                <h2>Dev Tools</h2>
+                <p>USB serial console tools (requires Settings &gt; Device &gt; Developer = On).</p>
+              </div>
+              <div className="row">
+                <button className="btn" onClick={handleInstallUapp}>
+                  <Upload size={14} /> Sideload .uapp
+                </button>
+                <button className="btn primary" onClick={refreshDevTools}>
+                  <RefreshCw size={14} /> Query Watch
+                </button>
+              </div>
+            </div>
+
+            {devInfo && (
+              <div className="banner ok tabular">
+                Port <strong>{devInfo.port_name}</strong> · Protocol{" "}
+                <strong>{devInfo.protocol}</strong> · Firmware{" "}
+                <strong>{devInfo.firmware ?? "unknown"}</strong> · Developer{" "}
+                <strong>{devInfo.developer_on ? "ON" : "OFF"}</strong>
+              </div>
+            )}
+
+            <div className="card">
+              <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+                <h3 style={{ margin: 0 }}>Installed Apps</h3>
+                <span className="muted">{devApps.length} apps</span>
+              </div>
+              {devApps.length === 0 ? (
+                <p className="muted">Click Query Watch with Developer Mode enabled to list apps.</p>
+              ) : (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Type</th>
+                      <th>PID</th>
+                      <th>App ID</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="tabular">
+                    {devApps.map((app) => (
+                      <tr key={`${app.pid}-${app.app_id}`}>
+                        <td><strong>{app.name}</strong></td>
+                        <td>{app.app_type}</td>
+                        <td>{app.pid}</td>
+                        <td className="muted">{app.app_id}</td>
+                        <td className="row">
+                          <button
+                            className="btn sm"
+                            onClick={() =>
+                              invoke("dev_launch", { pid: app.pid })
+                                .then(() => showToast("ok", `Launched ${app.name}`))
+                                .catch((e) => showToast("err", String(e)))
+                            }
+                          >
+                            Launch
+                          </button>
+                          <button
+                            className="btn sm"
+                            onClick={() =>
+                              invoke("dev_stop", { pid: app.pid })
+                                .then(() => showToast("ok", `Stopped ${app.name}`))
+                                .catch((e) => showToast("err", String(e)))
+                            }
+                          >
+                            Stop
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {devMem && (
+              <div className="card">
+                <h3 style={{ marginTop: 0 }}>Memory & Task Stacks</h3>
+                <div className="kpi-grid tabular" style={{ marginBottom: 14 }}>
+                  {devMem.sys_heap && (
+                    <div className="kpi">
+                      <label>System Heap Free</label>
+                      <strong>{formatBytes(devMem.sys_heap.free)}</strong>
+                      <div className="progress-track" style={{ marginTop: 6 }}>
+                        <div
+                          className="progress-fill"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              ((devMem.sys_heap.total - devMem.sys_heap.free) /
+                                Math.max(1, devMem.sys_heap.total)) *
+                                100
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {devMem.os_heap && (
+                    <div className="kpi">
+                      <label>RTOS Heap Free</label>
+                      <strong>{formatBytes(devMem.os_heap.free)}</strong>
+                      <div className="progress-track" style={{ marginTop: 6 }}>
+                        <div
+                          className="progress-fill"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              ((devMem.os_heap.total - devMem.os_heap.free) /
+                                Math.max(1, devMem.os_heap.total)) *
+                                100
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {devMem.isr_used !== null && devMem.isr_usable !== null && (
+                    <div className="kpi">
+                      <label>ISR Stack</label>
+                      <strong>
+                        {formatBytes(devMem.isr_used)} / {formatBytes(devMem.isr_usable)}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+                {devMem.tasks.length > 0 && (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Task</th>
+                        <th>State</th>
+                        <th>Priority</th>
+                        <th>Min Stack Free</th>
+                      </tr>
+                    </thead>
+                    <tbody className="tabular">
+                      {devMem.tasks.map((t) => (
+                        <tr key={t.name}>
+                          <td>{t.name}</td>
+                          <td>{t.state}</td>
+                          <td>{t.priority}</td>
+                          <td>{formatBytes(t.stack_free_min)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
+
+            <div className="card">
+              <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+                <h3 style={{ margin: 0 }}>Live Watch Log</h3>
+                <div className="row">
+                  <input
+                    placeholder="Filter logs..."
+                    value={devLogFilter}
+                    onChange={(e) => setDevLogFilter(e.target.value)}
+                    style={{
+                      background: "#212630",
+                      border: "1px solid #2a313e",
+                      borderRadius: 8,
+                      padding: "5px 9px",
+                      color: "#eef1f6",
+                      fontSize: 12,
+                    }}
+                  />
+                  <button className="btn sm" onClick={() => setDevLogText("")}>
+                    Clear
+                  </button>
+                  <button className="btn sm primary" onClick={toggleDevLog}>
+                    {devLogActive ? "Stop Stream" : "Start Stream"}
+                  </button>
+                </div>
+              </div>
+              <div ref={logBoxRef} className="log-box">
+                {filteredLog || "No log output yet."}
+              </div>
+            </div>
+          </>
+        )}
+
+        {view === "settings" && (
+          <>
+            <div className="page-header">
+              <div>
+                <h2>Settings</h2>
+                <p>Configure training providers and display preferences.</p>
+              </div>
+            </div>
+
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <h3 style={{ margin: 0 }}>Intervals.icu</h3>
+                <span className={`pill ${hasKey ? "ok" : ""}`}>
+                  {hasKey ? "Keychain Connected" : "Not Configured"}
+                </span>
+              </div>
+              <div className="field">
+                <label>Athlete ID (use 0 for your own account)</label>
+                <input
+                  value={settings.intervals_athlete_id}
+                  onChange={(e) =>
+                    setSettings({ ...settings, intervals_athlete_id: e.target.value })
+                  }
+                />
+              </div>
+              <div className="field">
+                <label>API Key (stored securely in macOS Keychain)</label>
+                <div className="row">
+                  <input
+                    type="password"
+                    placeholder={hasKey ? "••••••••••••••••" : "Paste Intervals.icu API key"}
+                    value={apiKeyInput}
+                    onChange={(e) => setApiKeyInput(e.target.value)}
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    className="btn"
+                    onClick={async () => {
+                      if (!apiKeyInput.trim()) return;
+                      await invoke("save_intervals_key", { apiKey: apiKeyInput });
+                      setApiKeyInput("");
+                      setHasKey(true);
+                      showToast("ok", "Saved API key to Keychain.");
+                    }}
+                  >
+                    Save Key
+                  </button>
+                  <button
+                    className="btn"
+                    disabled={!hasKey}
+                    onClick={async () => {
+                      try {
+                        const acc = await invoke<ProviderAccount>("test_intervals_connection");
+                        showToast("ok", `Connected as ${acc.name} (${acc.id})`);
+                      } catch (e) {
+                        showToast("err", String(e));
+                      }
+                    }}
+                  >
+                    Test Connection
+                  </button>
+                </div>
+              </div>
+              <div className="row" style={{ gap: 18 }}>
+                <div className="field">
+                  <label>Sync Horizon (days ahead)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={settings.sync_days_ahead}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        sync_days_ahead: Number(e.target.value) || 14,
+                      })
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>Auto-prune past workouts (days)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={90}
+                    value={settings.prune_after_days}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        prune_after_days: Number(e.target.value) || 7,
+                      })
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>Units</label>
+                  <select
+                    value={settings.units}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        units: e.target.value as "km" | "mi",
+                      })
+                    }
+                  >
+                    <option value="km">Metric (km)</option>
+                    <option value="mi">Imperial (mi)</option>
+                  </select>
+                </div>
+              </div>
+              <label className="row" style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.auto_upload_intervals}
+                  onChange={(e) =>
+                    setSettings({ ...settings, auto_upload_intervals: e.target.checked })
+                  }
+                />
+                Automatically upload new watch activities to Intervals.icu during sync
+              </label>
+              <div>
+                <button
+                  className="btn primary"
+                  onClick={async () => {
+                    await invoke("save_settings", { settings });
+                    showToast("ok", "Settings saved.");
+                  }}
+                >
+                  Save Settings
+                </button>
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <h3 style={{ margin: 0 }}>TrainAsONE</h3>
+                <span className="pill">Planned for P1</span>
+              </div>
+              <p className="muted" style={{ marginBottom: 0 }}>
+                Provider slot ready behind Blaze&apos;s pluggable <code>TrainingProvider</code> trait.
+              </p>
+            </div>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}

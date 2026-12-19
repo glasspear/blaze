@@ -1,0 +1,220 @@
+export interface WatchStatus {
+  usb_drive_mounted: boolean;
+  usb_drive_path: string | null;
+  usb_serial_available: boolean;
+  serial_port: string | null;
+  firmware_version: string | null;
+  developer_mode: boolean | null;
+}
+
+export interface AppSettings {
+  units: "km" | "mi";
+  sync_days_ahead: number;
+  prune_after_days: number;
+  auto_upload_intervals: boolean;
+  intervals_athlete_id: string;
+}
+
+export interface SyncReport {
+  activities_pulled: number;
+  activities_uploaded: number;
+  workouts_pushed: number;
+  workouts_unchanged: number;
+  workouts_removed: number;
+  warnings: string[];
+  errors: string[];
+}
+
+export type StepEnd =
+  | { kind: "time_ms"; ms: number }
+  | { kind: "distance_cm"; cm: number }
+  | { kind: "open" }
+  | { kind: "repeat"; from_index: number; count: number };
+
+export type StepTarget =
+  | { kind: "open" }
+  | { kind: "speed_mmps"; low: number; high: number }
+  | { kind: "heart_rate_zone"; zone: number }
+  | { kind: "heart_rate_bpm"; low: number; high: number }
+  | { kind: "heart_rate_pct_max"; low: number; high: number };
+
+export interface WorkoutStep {
+  index: number;
+  name: string;
+  notes: string;
+  end: StepEnd;
+  target: StepTarget;
+  intensity: "active" | "rest" | "warmup" | "cooldown" | "recovery";
+  degraded: boolean;
+}
+
+export interface WorkoutProgram {
+  name: string;
+  description: string;
+  sport: string;
+  sub_sport: string;
+  steps: WorkoutStep[];
+  degraded: boolean;
+}
+
+export interface WatchWorkoutItem {
+  watch_path: string;
+  file_name: string;
+  scheduled_date: string | null;
+  name: string;
+  sport: string;
+  total_time_ms: number;
+  total_dist_cm: number;
+  step_count: number;
+  step_instances: number;
+  degraded: boolean;
+  program: WorkoutProgram;
+}
+
+export interface ActivitySummary {
+  id: string;
+  sha256: string;
+  started_at: string | null;
+  name: string;
+  sport: string;
+  subsport: string;
+  duration_ms: number;
+  elapsed_ms: number;
+  distance_m: number;
+  avg_hr: number | null;
+  max_hr: number | null;
+  avg_speed_mps: number | null;
+  ascent_m: number | null;
+  descent_m: number | null;
+  calories: number | null;
+  has_gps: boolean;
+  has_workout: boolean;
+  raw_format: string;
+  uploaded_intervals: boolean;
+}
+
+export interface WeeklyTotal {
+  week_label: string;
+  distance_m: number;
+  duration_ms: number;
+  count: number;
+}
+
+export interface TrackPoint {
+  timestamp: string | null;
+  elapsed_s: number;
+  lat: number | null;
+  lon: number | null;
+  distance_m: number | null;
+  speed_mps: number | null;
+  altitude_m: number | null;
+  hr: number | null;
+  cadence: number | null;
+}
+
+export interface ActivityLap {
+  index: number;
+  start_time: string | null;
+  elapsed_s: number;
+  timer_s: number;
+  distance_m: number;
+  avg_speed_mps: number | null;
+  max_speed_mps: number | null;
+  avg_hr: number | null;
+  max_hr: number | null;
+  ascent_m: number | null;
+  descent_m: number | null;
+  intensity: string | null;
+  lap_trigger: string | null;
+  wkt_step_index: number | null;
+}
+
+export interface Split {
+  index: number;
+  distance_m: number;
+  duration_s: number;
+  avg_speed_mps: number;
+  avg_hr: number | null;
+  elev_delta_m: number | null;
+}
+
+export interface StepCompliance {
+  lap_index: number;
+  step_index: number;
+  step_name: string;
+  target_desc: string;
+  actual_desc: string;
+  status: "on_target" | "above_target" | "below_target" | "open";
+}
+
+export interface ParsedActivity {
+  started_at: string | null;
+  name: string;
+  sport: string;
+  subsport: string;
+  duration_ms: number;
+  elapsed_ms: number;
+  distance_m: number;
+  avg_hr: number | null;
+  max_hr: number | null;
+  avg_speed_mps: number | null;
+  ascent_m: number | null;
+  descent_m: number | null;
+  calories: number | null;
+  trackpoints: TrackPoint[];
+  laps: ActivityLap[];
+  splits_km: Split[];
+  splits_mi: Split[];
+  step_compliance: StepCompliance[];
+  has_workout: boolean;
+}
+
+export interface WatchDevInfo {
+  protocol: number;
+  developer_on: boolean;
+  firmware: string | null;
+  port_name: string;
+}
+
+export interface InstalledApp {
+  pid: string;
+  app_type: string;
+  app_id: string;
+  path: string;
+  name: string;
+}
+
+export interface MemorySegment {
+  free: number;
+  total: number;
+  min_ever: number;
+  peak_used: number | null;
+}
+
+export interface TaskStackInfo {
+  name: string;
+  stack_free_min: number;
+  priority: number;
+  state: string;
+}
+
+export interface WatchMemoryReport {
+  sys_heap: MemorySegment | null;
+  os_heap: MemorySegment | null;
+  isr_used: number | null;
+  isr_usable: number | null;
+  tasks: TaskStackInfo[];
+}
+
+export interface InstallResult {
+  dest_path: string;
+  size_bytes: number;
+  crc32: number;
+  restarted: boolean;
+  message: string;
+}
+
+export interface ProviderAccount {
+  id: string;
+  name: string;
+}
