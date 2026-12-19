@@ -26,17 +26,31 @@ export interface PullRemoteReport {
   imported_fit: number;
   imported_summary: number;
   skipped_existing: number;
+  skipped_strava: number;
   warnings: string[];
 }
 
 export interface SyncReport {
+  activities_found_on_watch: number;
   activities_pulled: number;
+  activities_already_archived: number;
   activities_uploaded: number;
   workouts_pushed: number;
   workouts_unchanged: number;
   workouts_removed: number;
   warnings: string[];
   errors: string[];
+}
+
+export interface PlannedWorkout {
+  provider_id: string;
+  external_event_id: string;
+  date: string | null;
+  name: string;
+  description: string;
+  sport: string;
+  program: WorkoutProgram;
+  degraded_notes: string[];
 }
 
 export type StepEnd =

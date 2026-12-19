@@ -42,6 +42,12 @@ pub struct RemoteActivitySummary {
     pub calories: Option<u32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PastActivitiesBatch {
+    pub activities: Vec<RemoteActivitySummary>,
+    pub skipped_strava: usize,
+}
+
 impl IntervalsProvider {
     pub fn new(athlete_id: String, api_key: String) -> Self {
         Self::with_base_url(DEFAULT_INTERVALS_BASE_URL.to_string(), athlete_id, api_key)
@@ -65,7 +71,7 @@ impl IntervalsProvider {
         &self,
         oldest: NaiveDate,
         newest: NaiveDate,
-    ) -> Result<Vec<RemoteActivitySummary>> {
+    ) -> Result<PastActivitiesBatch> {
         let url = format!(
             "{}/athlete/{}/activities?oldest={}&newest={}",
             self.base_url,
@@ -88,114 +94,43 @@ impl IntervalsProvider {
         }
 
         let items: Vec<Value> = resp.json().await?;
-        let mut out = Vec::new();
-        for item in items {
-            let Some(id_val) = item.get("id") else {
-                continue;
-            };
-            let remote_id = value_id_to_string(id_val);
-            let started_at = item
-                .get("start_date_local")
-                .or_else(|| item.get("start_date"))
-                .and_then(|v| v.as_str())
-                .map(|s| {
-                    if s.ends_with('Z') || s.contains('+') {
-                        s.to_string()
-                    } else {
-                        format!("{s}Z")
-                    }
-                });
-            let name = item
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Activity")
-                .to_string();
-            let sport = item
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("running")
-                .to_lowercase();
-            let moving_s = item.get("moving_time").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let elapsed_s = item
-                .get("elapsed_time")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(moving_s);
-            let distance_m = item.get("distance").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let avg_hr = item
-                .get("average_heartrate")
-                .and_then(|v| v.as_f64())
-                .map(|v| v.round().clamp(0.0, 255.0) as u8);
-            let max_hr = item
-                .get("max_heartrate")
-                .and_then(|v| v.as_f64())
-                .map(|v| v.round().clamp(0.0, 255.0) as u8);
-            let avg_speed_mps = item
-                .get("average_speed")
-                .and_then(|v| v.as_f64())
-                .filter(|v| *v > 0.0)
-                .or_else(|| {
-                    if moving_s > 0.0 && distance_m > 0.0 {
-                        Some(distance_m / moving_s)
-                    } else {
-                        None
-                    }
-                });
-            let ascent_m = item.get("total_elevation_gain").and_then(|v| v.as_f64());
-            let calories = item
-                .get("calories")
-                .and_then(|v| v.as_f64())
-                .map(|v| v.round().max(0.0) as u32);
-
-            out.push(RemoteActivitySummary {
-                remote_id,
-                started_at,
-                name,
-                sport,
-                duration_ms: (moving_s * 1000.0).round() as u64,
-                elapsed_ms: (elapsed_s * 1000.0).round() as u64,
-                distance_m,
-                avg_hr,
-                max_hr,
-                avg_speed_mps,
-                ascent_m,
-                calories,
-            });
-        }
-        Ok(out)
+        Ok(parse_past_activities_json(&items))
     }
 
     pub async fn download_activity_fit(&self, remote_id: &str) -> Result<Option<Vec<u8>>> {
-        let url = format!("{}/activity/{}/file", self.base_url, remote_id);
-        let resp = self
-            .client
-            .get(&url)
-            .basic_auth("API_KEY", Some(&self.api_key))
-            .send()
-            .await?;
+        // Try /fit-file first (Intervals.icu native FIT export), then /file (original upload)
+        for suffix in ["fit-file", "file"] {
+            let url = format!("{}/activity/{}/{}", self.base_url, remote_id, suffix);
+            let resp = self
+                .client
+                .get(&url)
+                .basic_auth("API_KEY", Some(&self.api_key))
+                .send()
+                .await?;
 
-        if !resp.status().is_success() {
-            return Ok(None);
-        }
-        let raw = resp.bytes().await?.to_vec();
-        if raw.is_empty() {
-            return Ok(None);
-        }
-        // Decompress gzip if Intervals.icu returned a .fit.gz payload
-        let bytes = if raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B {
-            let mut decoder = GzDecoder::new(&raw[..]);
-            let mut out = Vec::new();
-            if decoder.read_to_end(&mut out).is_err() {
-                return Ok(None);
+            if !resp.status().is_success() {
+                continue;
             }
-            out
-        } else {
-            raw
-        };
-        if bytes.len() >= 12 && &bytes[8..12] == b".FIT" {
-            Ok(Some(bytes))
-        } else {
-            Ok(None)
+            let raw = resp.bytes().await?.to_vec();
+            if raw.is_empty() {
+                continue;
+            }
+            // Decompress gzip if Intervals.icu returned a .fit.gz payload
+            let bytes = if raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B {
+                let mut decoder = GzDecoder::new(&raw[..]);
+                let mut out = Vec::new();
+                if decoder.read_to_end(&mut out).is_err() {
+                    continue;
+                }
+                out
+            } else {
+                raw
+            };
+            if bytes.len() >= 12 && &bytes[8..12] == b".FIT" {
+                return Ok(Some(bytes));
+            }
         }
+        Ok(None)
     }
 
     fn is_supported_sport(sport_str: &str) -> bool {
@@ -207,6 +142,112 @@ impl IntervalsProvider {
             || s.contains("treadmill")
             || s.contains("walk")
             || s.contains("hike")
+            || s.contains("ride")
+            || s.contains("cycl")
+            || s.contains("workout")
+            || s.contains("other")
+    }
+}
+
+pub fn parse_past_activities_json(items: &[Value]) -> PastActivitiesBatch {
+    let mut out = Vec::new();
+    let mut skipped_strava = 0usize;
+
+    for item in items {
+        // Detect Strava-redacted stub activities returned by Intervals.icu API
+        let note = item
+            .get("_note")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_uppercase();
+        let source = item
+            .get("source")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_uppercase();
+        let moving_s = item.get("moving_time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let distance_m = item.get("distance").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let start_raw = item
+            .get("start_date_local")
+            .or_else(|| item.get("start_date"))
+            .and_then(|v| v.as_str());
+
+        if note.contains("STRAVA")
+            || (source == "STRAVA" && start_raw.is_none() && distance_m <= 0.0 && moving_s <= 0.0)
+        {
+            skipped_strava += 1;
+            continue;
+        }
+
+        let Some(id_val) = item.get("id") else {
+            continue;
+        };
+        let remote_id = value_id_to_string(id_val);
+        let started_at = start_raw.map(|s| {
+            if s.ends_with('Z') || s.contains('+') {
+                s.to_string()
+            } else {
+                format!("{s}Z")
+            }
+        });
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Activity")
+            .to_string();
+        let sport = item
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("running")
+            .to_lowercase();
+        let elapsed_s = item
+            .get("elapsed_time")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(moving_s);
+        let avg_hr = item
+            .get("average_heartrate")
+            .and_then(|v| v.as_f64())
+            .map(|v| v.round().clamp(0.0, 255.0) as u8);
+        let max_hr = item
+            .get("max_heartrate")
+            .and_then(|v| v.as_f64())
+            .map(|v| v.round().clamp(0.0, 255.0) as u8);
+        let avg_speed_mps = item
+            .get("average_speed")
+            .and_then(|v| v.as_f64())
+            .filter(|v| *v > 0.0)
+            .or_else(|| {
+                if moving_s > 0.0 && distance_m > 0.0 {
+                    Some(distance_m / moving_s)
+                } else {
+                    None
+                }
+            });
+        let ascent_m = item.get("total_elevation_gain").and_then(|v| v.as_f64());
+        let calories = item
+            .get("calories")
+            .and_then(|v| v.as_f64())
+            .map(|v| v.round().max(0.0) as u32);
+
+        out.push(RemoteActivitySummary {
+            remote_id,
+            started_at,
+            name,
+            sport,
+            duration_ms: (moving_s * 1000.0).round() as u64,
+            elapsed_ms: (elapsed_s * 1000.0).round() as u64,
+            distance_m,
+            avg_hr,
+            max_hr,
+            avg_speed_mps,
+            ascent_m,
+            calories,
+        });
+    }
+
+    PastActivitiesBatch {
+        activities: out,
+        skipped_strava,
     }
 }
 
@@ -225,6 +266,8 @@ struct RawEvent {
     start_date_local: Option<String>,
     name: Option<String>,
     description: Option<String>,
+    moving_time: Option<f64>,
+    distance: Option<f64>,
     workout_doc: Option<Value>,
 }
 
@@ -256,8 +299,43 @@ fn classify_sport(event_type: &str) -> (FitSport, FitSubSport) {
         (FitSport::Walking, FitSubSport::Generic)
     } else if lower.contains("ride") || lower.contains("cycling") {
         (FitSport::Cycling, FitSubSport::Generic)
-    } else {
+    } else if lower.contains("run") {
         (FitSport::Running, FitSubSport::Generic)
+    } else {
+        (FitSport::Generic, FitSubSport::Generic)
+    }
+}
+
+pub fn synthesize_fallback_workout(
+    name: &str,
+    description: &str,
+    event_type: &str,
+    moving_time_s: Option<f64>,
+    distance_m: Option<f64>,
+) -> WorkoutProgram {
+    let (sport, sub_sport) = classify_sport(event_type);
+    let end = if let Some(ms) = moving_time_s.filter(|v| *v > 0.0).map(|v| (v * 1000.0).round() as u32) {
+        StepEnd::TimeMs { ms }
+    } else if let Some(cm) = distance_m.filter(|v| *v > 0.0).map(|v| (v * 100.0).round() as u32) {
+        StepEnd::DistanceCm { cm }
+    } else {
+        StepEnd::Open
+    };
+    WorkoutProgram {
+        name: name.to_string(),
+        description: description.to_string(),
+        sport,
+        sub_sport,
+        degraded: false,
+        steps: vec![WorkoutStep {
+            index: 0,
+            name: name.chars().take(31).collect(),
+            notes: description.chars().take(63).collect(),
+            end,
+            target: StepTarget::Open,
+            intensity: StepIntensity::Active,
+            degraded: false,
+        }],
     }
 }
 
@@ -602,11 +680,12 @@ impl TrainingProvider for IntervalsProvider {
                     degraded_notes,
                 });
             } else {
-                // Fallback to downloading FIT directly from Intervals.icu
+                // Fallback to downloading FIT directly from Intervals.icu, then a 1-step workout
                 let dl_url = format!(
                     "{}/athlete/{}/events/{}/download.fit",
                     self.base_url, self.athlete_id, event_id
                 );
+                let mut downloaded = None;
                 if let Ok(dl_resp) = self
                     .client
                     .get(&dl_url)
@@ -617,20 +696,44 @@ impl TrainingProvider for IntervalsProvider {
                     if dl_resp.status().is_success() {
                         if let Ok(bytes) = dl_resp.bytes().await {
                             if let Ok(program) = decode_workout(&bytes) {
-                                out.push(PlannedWorkout {
-                                    provider_id: self.id().into(),
-                                    external_event_id: event_id,
-                                    date,
-                                    name,
-                                    description,
-                                    sport: event_type,
-                                    program,
-                                    raw_fit: Some(bytes.to_vec()),
-                                    degraded_notes: Vec::new(),
-                                });
+                                downloaded = Some((program, bytes.to_vec()));
                             }
                         }
                     }
+                }
+                if let Some((program, raw)) = downloaded {
+                    out.push(PlannedWorkout {
+                        provider_id: self.id().into(),
+                        external_event_id: event_id,
+                        date,
+                        name,
+                        description,
+                        sport: event_type,
+                        program,
+                        raw_fit: Some(raw),
+                        degraded_notes: Vec::new(),
+                    });
+                } else {
+                    let program = synthesize_fallback_workout(
+                        &name,
+                        &description,
+                        &event_type,
+                        ev.moving_time,
+                        ev.distance,
+                    );
+                    out.push(PlannedWorkout {
+                        provider_id: self.id().into(),
+                        external_event_id: event_id,
+                        date,
+                        name,
+                        description,
+                        sport: event_type,
+                        program,
+                        raw_fit: None,
+                        degraded_notes: vec![
+                            "No structured steps from Intervals.icu; synced as 1-step workout".into(),
+                        ],
+                    });
                 }
             }
         }

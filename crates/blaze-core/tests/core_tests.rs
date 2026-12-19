@@ -656,6 +656,175 @@ async fn pull_activities_surfaces_corrupt_fit_warning() {
     let today = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
     let rep = sync_all(&transport, &store, None, today).await.unwrap();
     assert_eq!(rep.activities_pulled, 0);
-    assert_eq!(rep.warnings.len(), 1);
-    assert!(rep.warnings[0].contains("bad.fit"));
+    assert!(rep.warnings.iter().any(|w| w.contains("bad.fit")));
+}
+
+#[test]
+fn parses_una_activity_writer_fit_with_dev_fields() {
+    let mut data = Vec::new();
+    let t0: u32 = 1_166_500_000;
+
+    // FileId (0): type=4 (activity), manufacturer=351, product=1, serial=0, time_created, product_name
+    write_fit_def(
+        &mut data,
+        0,
+        0,
+        &[
+            (0, 1, 0x00),
+            (1, 2, 0x84),
+            (2, 2, 0x84),
+            (3, 4, 0x8C),
+            (4, 4, 0x86),
+            (8, 10, 0x07),
+        ],
+    );
+    data.push(0);
+    data.push(4);
+    data.extend_from_slice(&351u16.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&t0.to_le_bytes());
+    data.extend_from_slice(b"UNA Watch\0");
+
+    // DeveloperDataId (207): app_id(16), dev_data_index(1)
+    write_fit_def(&mut data, 1, 207, &[(1, 16, 0x0D), (3, 1, 0x02)]);
+    data.push(1);
+    data.extend_from_slice(b"0123456789ABCDEF");
+    data.push(0);
+
+    // FieldDescription (206): hr_source with empty units ""
+    write_fit_def(
+        &mut data,
+        2,
+        206,
+        &[(0, 1, 0x02), (1, 1, 0x02), (2, 1, 0x02), (3, 10, 0x07), (8, 1, 0x07)],
+    );
+    data.push(2);
+    data.push(0);
+    data.push(2); // field def num 2
+    data.push(2); // uint8
+    data.extend_from_slice(b"hr_source\0");
+    data.push(0); // empty units string
+
+    // Record (20) with developer field flag (0x20), NO Record::Distance
+    data.push(0x40 | 0x20 | 3);
+    data.push(0);
+    data.push(0);
+    data.extend_from_slice(&20u16.to_le_bytes());
+    data.push(5); // 5 native fields
+    for &(n, sz, bt) in &[
+        (253u8, 4u8, 0x86u8), // timestamp
+        (0, 4, 0x85),         // position_lat
+        (1, 4, 0x85),         // position_long
+        (73, 4, 0x86),        // enhanced_speed
+        (3, 1, 0x02),         // heart_rate
+    ] {
+        data.push(n);
+        data.push(sz);
+        data.push(bt);
+    }
+    data.push(1); // 1 dev field
+    data.push(2); // field def num 2 (hr_source)
+    data.push(1); // size 1
+    data.push(0); // dev data index 0
+
+    let deg_to_semi = 2_147_483_648.0 / 180.0;
+    let pts = [
+        (0u32, 45.100_f64, -64.500_f64, 3333u32, 148u8, 1u8),
+        (150, 45.105, -64.505, 3333, 150, 1),
+        (300, 45.110, -64.510, 3333, 152, 1),
+        (450, 45.115, -64.515, 3333, 154, 1),
+        (600, 45.120, -64.520, 3333, 156, 1),
+    ];
+    for (dt, lat, lon, spd_mmps, hr, hr_src) in pts {
+        data.push(3);
+        data.extend_from_slice(&(t0 + dt).to_le_bytes());
+        data.extend_from_slice(&((lat * deg_to_semi).round() as i32).to_le_bytes());
+        data.extend_from_slice(&((lon * deg_to_semi).round() as i32).to_le_bytes());
+        data.extend_from_slice(&spd_mmps.to_le_bytes());
+        data.push(hr);
+        data.push(hr_src);
+    }
+
+    // Session (18)
+    write_fit_def(
+        &mut data,
+        4,
+        18,
+        &[
+            (253, 4, 0x86),
+            (2, 4, 0x86),
+            (5, 1, 0x00),
+            (7, 4, 0x86),
+            (8, 4, 0x86),
+            (9, 4, 0x86),
+            (16, 1, 0x02),
+            (17, 1, 0x02),
+        ],
+    );
+    data.push(4);
+    data.extend_from_slice(&(t0 + 600).to_le_bytes());
+    data.extend_from_slice(&t0.to_le_bytes());
+    data.push(1);
+    data.extend_from_slice(&600_000u32.to_le_bytes());
+    data.extend_from_slice(&600_000u32.to_le_bytes());
+    data.extend_from_slice(&270_000u32.to_le_bytes());
+    data.push(152);
+    data.push(156);
+
+    // Header with profileVersion = 0 (matches ActivityWriter.cpp!)
+    let mut file = Vec::with_capacity(14 + data.len() + 2);
+    file.push(14);
+    file.push(0x20);
+    file.extend_from_slice(&0u16.to_le_bytes()); // profileVersion = 0
+    file.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    file.extend_from_slice(b".FIT");
+    let hdr_crc = fit_crc(&file);
+    file.extend_from_slice(&hdr_crc.to_le_bytes());
+    file.extend_from_slice(&data);
+    let file_crc = fit_crc(&file);
+    file.extend_from_slice(&file_crc.to_le_bytes());
+
+    let parsed = parse_activity_fit(&file, "una_watch_run").expect("UNA ActivityWriter FIT should parse");
+    assert_eq!(parsed.trackpoints.len(), 5);
+    assert!((parsed.trackpoints[0].lat.unwrap() - 45.1).abs() < 0.001);
+    assert!((parsed.distance_m - 2700.0).abs() < 1.0);
+    assert_eq!(parsed.duration_ms, 600_000);
+    assert_eq!(parsed.avg_hr, Some(152));
+    assert!(!parsed.splits_km.is_empty());
+}
+
+#[test]
+fn skips_strava_redacted_stubs_in_intervals_history() {
+    use blaze_core::providers::intervals::parse_past_activities_json;
+    let items = vec![
+        json!({
+            "id": "i100",
+            "source": "STRAVA",
+            "_note": "STRAVA activities are not available via the API"
+        }),
+        json!({
+            "id": "i200",
+            "source": "UPLOAD",
+            "name": "Morning Trail Run",
+            "type": "TrailRun",
+            "start_date_local": "2026-12-18T07:30:00",
+            "moving_time": 3600,
+            "distance": 10000.0,
+            "average_heartrate": 148
+        }),
+    ];
+    let batch = parse_past_activities_json(&items);
+    assert_eq!(batch.skipped_strava, 1);
+    assert_eq!(batch.activities.len(), 1);
+    assert_eq!(batch.activities[0].name, "Morning Trail Run");
+}
+
+#[test]
+fn synthesizes_fallback_workout_when_no_steps() {
+    use blaze_core::providers::intervals::synthesize_fallback_workout;
+    let w = synthesize_fallback_workout("Easy Shakeout", "Keep it relaxed", "Run", Some(1800.0), None);
+    assert_eq!(w.steps.len(), 1);
+    assert_eq!(w.steps[0].end, StepEnd::TimeMs { ms: 1_800_000 });
+    assert!(encode_workout(&w).is_ok());
 }

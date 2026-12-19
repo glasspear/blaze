@@ -39,6 +39,11 @@ enum Commands {
         #[command(subcommand)]
         sub: ArchiveCmd,
     },
+    /// Inspect Intervals.icu data (planned workouts & activities) without a watch
+    Intervals {
+        #[command(subcommand)]
+        sub: IntervalsCmd,
+    },
     /// USB serial developer tools (requires Developer = On)
     Dev {
         #[command(subcommand)]
@@ -52,6 +57,15 @@ enum ArchiveCmd {
     Import { path: PathBuf },
     /// Pull past completed activities from Intervals.icu
     PullIntervals {
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+    },
+}
+
+#[derive(Subcommand)]
+enum IntervalsCmd {
+    /// Inspect planned workouts & completed activities from Intervals.icu
+    Inspect {
         #[arg(long, default_value_t = 30)]
         days: u32,
     },
@@ -216,6 +230,57 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 }
             }
         }
+        Commands::Intervals { sub } => match sub {
+            IntervalsCmd::Inspect { days } => {
+                let key = load_intervals_key().ok_or_else(|| {
+                    blaze_core::BlazeError::Command(
+                        "Intervals.icu API key not configured in keyring.".into(),
+                    )
+                })?;
+                let store = ArchiveStore::open_default()?;
+                let settings = store.get_settings()?;
+                let provider = IntervalsProvider::new(settings.intervals_athlete_id, key);
+                let today = Local::now().date_naive();
+                let planned = blaze_core::sync_engine::preview_intervals_workouts(
+                    &provider,
+                    settings.prune_after_days,
+                    settings.sync_days_ahead,
+                    today,
+                )
+                .await?;
+                let past = provider
+                    .fetch_past_activities(today - chrono::Duration::days(days as i64), today)
+                    .await?;
+                println!(
+                    "Planned workouts ({}d back / {}d ahead): {}",
+                    settings.prune_after_days,
+                    settings.sync_days_ahead,
+                    planned.len()
+                );
+                for w in &planned {
+                    println!(
+                        "  {:<12} {:<28} {} steps",
+                        w.date.map(|d| d.to_string()).unwrap_or_else(|| "unsched".into()),
+                        w.name,
+                        w.program.steps.len()
+                    );
+                }
+                println!(
+                    "\nCompleted activities (past {}d): {} available, {} Strava-restricted",
+                    days,
+                    past.activities.len(),
+                    past.skipped_strava
+                );
+                for a in past.activities.iter().take(15) {
+                    println!(
+                        "  {:<22} {:<28} {:>6.2} km",
+                        a.started_at.as_deref().unwrap_or("--"),
+                        a.name,
+                        a.distance_m / 1000.0
+                    );
+                }
+            }
+        },
         Commands::Dev { sub } => match sub {
             DevCmd::Info => {
                 let mut s = WatchSerial::open_default(Duration::from_secs(3))?;

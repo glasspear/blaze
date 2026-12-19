@@ -6,12 +6,18 @@ Built with **Rust + Tauri v2 + React/TypeScript**.
 
 > **Disclaimer:** Blaze is an independent community project licensed under the [MIT License](LICENSE). It is not affiliated with, endorsed by, or supported by UNA Watch, Intervals.icu, RunGo, or TrainAsONE.
 
+## Inspiration & Acknowledgements
+
+Blaze was inspired by **Steve Jones ([RUN SDJ](https://www.youtube.com/@RunSDJ))** and his video [*I Let Claude LOOSE on this GPS Sports Watch! UNA Watch Experiment*](https://www.youtube.com/watch?v=yMroOMRpXGE), which demonstrated how much more capable the UNA Watch becomes with a dedicated desktop companion app.
+
+Blaze is an independent, clean-room open-source implementation focused on working cleanly on **stock UNA Watch firmware** with zero firmware flashing required.
+
 ## Features (P0)
 
 - **USB Mass Storage Sync** (`WatchTransport` abstraction, ready for BLE FTS `0xFEBB` in P1)
-  - Pulls completed `/Apps/*/Activity/**/*.fit` files into a permanent local vault + SQLite index
+  - Recursively pulls completed `.fit` activity files from `/Apps`, `/Activity`, and `/Activities` into a permanent local vault + SQLite index (skipping workout FIT files)
   - Pushes planned & recent past structured workouts from **Intervals.icu** to `/Workouts/Schedule/YYYY-MM-DD.fit` and `/Workouts/`
-  - Pulls historical completed activities from **Intervals.icu** (raw FIT when available, summary fallback otherwise)
+  - Backfills historical completed activities from **Intervals.icu** (`30d`, `90d`, `1y`, or full history — trying `/fit-file`, then `/file`, then summary fallback)
   - Clean macOS exFAT handling (strips `._*` AppleDouble files, IEEE CRC32 verification, `sync` + `diskutil eject`)
 - **Completed Activity Archive & Viewer**
   - Weekly totals, GPS route map (Leaflet), HR & pace charts (Recharts)
@@ -40,10 +46,14 @@ npm run tauri dev
 # CLI
 cargo run -p blaze-cli -- status
 cargo run -p blaze-cli -- sync
-cargo run -p blaze-cli -- archive pull-intervals --days 30
+cargo run -p blaze-cli -- intervals inspect --days 30
+cargo run -p blaze-cli -- archive pull-intervals --days 90
 ```
 
-> **macOS Gatekeeper note:** Community GitHub releases built without an Apple Developer certificate are unsigned. On first launch, right-click `Blaze.app` → **Open**, or run `xattr -cr /Applications/Blaze.app`.
+## Troubleshooting
+
+- **Missing past activities from Intervals.icu (Strava restriction):** Strava's API Terms of Service prohibit third-party apps like Intervals.icu from redistributing Strava-sourced activities over the API. Those appear as `_note: "STRAVA activities are not available via the API"` stubs — Blaze detects and reports them instead of creating blank entries. Sync your watch directly over USB (or connect your watch ecosystem directly to Intervals.icu) to archive original `.fit` files.
+- **macOS Gatekeeper note:** Community GitHub releases built without an Apple Developer certificate are unsigned. On first launch, right-click `Blaze.app` → **Open**, or run `xattr -cr /Applications/Blaze.app`.
 
 ## Releases (CI/CD)
 
@@ -58,4 +68,4 @@ cargo run -p blaze-cli -- archive pull-intervals --days 30
 - `src` — React + TypeScript + Vite frontend
 - `assets` — Master vector icon (`blaze-icon.svg`) & 1024px PNG
 
-See [docs/ROADMAP.md](docs/ROADMAP.md) for P1–P4 plans and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
+See [docs/ROADMAP.md](docs/ROADMAP.md) for P1–P4 plans, [CONTRIBUTING.md](CONTRIBUTING.md) to contribute, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).

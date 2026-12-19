@@ -10,7 +10,7 @@ use crate::error::Result;
 use crate::fit::model::WorkoutProgram;
 use crate::fit::workout_reader::decode_workout;
 use crate::fit::workout_writer::encode_workout;
-use crate::providers::TrainingProvider;
+use crate::providers::{PlannedWorkout, TrainingProvider};
 use crate::transport::WatchTransport;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,7 +30,9 @@ pub struct WatchWorkoutItem {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SyncReport {
+    pub activities_found_on_watch: usize,
     pub activities_pulled: usize,
+    pub activities_already_archived: usize,
     pub activities_uploaded: usize,
     pub workouts_pushed: usize,
     pub workouts_unchanged: usize,
@@ -78,63 +80,60 @@ fn collect_fit_files_recursive(
     Ok(())
 }
 
-/// Pull completed `.fit` activities from `/Apps/*/[Aa]ctivit(y|ies)` and `/Activity`
-/// into the local archive, returning `(pulled_count, warnings)`.
+#[derive(Debug, Clone, Default)]
+pub struct PullWatchReport {
+    pub found: usize,
+    pub pulled: usize,
+    pub already_archived: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Recursively pull completed `.fit` activities from `/Apps`, `/Activity`, and `/Activities`,
+/// skipping workout files (`file_id.type == 5`).
 pub fn pull_activities(
     transport: &dyn WatchTransport,
     store: &ArchiveStore,
-) -> Result<(usize, Vec<String>)> {
-    let mut pulled = 0usize;
-    let mut warnings = Vec::new();
-    let mut act_dirs = vec!["/Activity".to_string(), "/Activities".to_string()];
+) -> Result<PullWatchReport> {
+    let mut report = PullWatchReport::default();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut files: Vec<String> = Vec::new();
 
-    if let Ok(apps) = transport.list_dir("/Apps") {
-        for app in apps {
-            if !app.is_dir {
-                continue;
-            }
-            if let Ok(children) = transport.list_dir(&app.path) {
-                for child in children {
-                    if !child.is_dir {
-                        continue;
-                    }
-                    let lower = child.name.to_lowercase();
-                    if lower == "activity" || lower == "activities" {
-                        act_dirs.push(child.path);
-                    }
-                }
-            }
-        }
+    for root_dir in ["/Apps", "/Activity", "/Activities"] {
+        let _ = collect_fit_files_recursive(transport, root_dir, &mut files);
     }
 
-    for act_dir in act_dirs {
-        let mut files = Vec::new();
-        if collect_fit_files_recursive(transport, &act_dir, &mut files).is_err() {
+    for path in files {
+        let lower = path.to_lowercase();
+        // Skip workout folders or duplicate paths
+        if lower.contains("/workouts/") || lower.ends_with(".uapp") || !seen_paths.insert(path.clone()) {
             continue;
         }
-        for path in files {
-            let bytes = match transport.read_file(&path) {
-                Ok(b) => b,
-                Err(e) => {
-                    warnings.push(format!("Read '{path}': {e}"));
-                    continue;
-                }
-            };
-            let fallback = path
-                .rsplit('/')
-                .next()
-                .unwrap_or("Activity")
-                .trim_end_matches(".fit")
-                .trim_end_matches(".FIT")
-                .to_string();
-            match store.ingest_fit_bytes(&bytes, &path, &fallback) {
-                Ok(Some(_)) => pulled += 1,
-                Ok(None) => {}
-                Err(e) => warnings.push(format!("Parse '{path}': {e}")),
+        let bytes = match transport.read_file(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                report.warnings.push(format!("Read '{path}': {e}"));
+                continue;
             }
+        };
+        // Skip FIT workout files (file_id.type == 5)
+        if decode_workout(&bytes).is_ok() {
+            continue;
+        }
+        report.found += 1;
+        let fallback = path
+            .rsplit('/')
+            .next()
+            .unwrap_or("Activity")
+            .trim_end_matches(".fit")
+            .trim_end_matches(".FIT")
+            .to_string();
+        match store.ingest_fit_bytes(&bytes, &path, &fallback) {
+            Ok(Some(_)) => report.pulled += 1,
+            Ok(None) => report.already_archived += 1,
+            Err(e) => report.warnings.push(format!("Parse '{path}': {e}")),
         }
     }
-    Ok((pulled, warnings))
+    Ok(report)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -143,7 +142,20 @@ pub struct PullRemoteReport {
     pub imported_fit: usize,
     pub imported_summary: usize,
     pub skipped_existing: usize,
+    pub skipped_strava: usize,
     pub warnings: Vec<String>,
+}
+
+/// Preview planned workouts from Intervals.icu without requiring a mounted watch.
+pub async fn preview_intervals_workouts(
+    provider: &crate::providers::IntervalsProvider,
+    days_back: u32,
+    days_ahead: u32,
+    today: NaiveDate,
+) -> Result<Vec<PlannedWorkout>> {
+    let oldest = today - Duration::days(days_back as i64);
+    let newest = today + Duration::days(days_ahead as i64);
+    provider.fetch_planned_workouts(oldest, newest).await
 }
 
 /// Pull historical completed activities from Intervals.icu into the local archive.
@@ -154,13 +166,21 @@ pub async fn pull_intervals_activities(
     today: NaiveDate,
 ) -> Result<PullRemoteReport> {
     let oldest = today - Duration::days(days_back.max(1) as i64);
-    let remote_list = provider.fetch_past_activities(oldest, today).await?;
+    let batch = provider.fetch_past_activities(oldest, today).await?;
     let mut report = PullRemoteReport {
-        fetched: remote_list.len(),
+        fetched: batch.activities.len(),
+        skipped_strava: batch.skipped_strava,
         ..Default::default()
     };
 
-    for item in remote_list {
+    if batch.skipped_strava > 0 {
+        report.warnings.push(format!(
+            "{} activity(ies) skipped due to Strava API restrictions on Intervals.icu. Connect your watch directly or sync over USB to archive original FIT files.",
+            batch.skipped_strava
+        ));
+    }
+
+    for item in batch.activities {
         if store.has_remote_upload("intervals_icu", &item.remote_id)? {
             report.skipped_existing += 1;
             continue;
@@ -305,11 +325,18 @@ pub async fn sync_all(
     let mut report = SyncReport::default();
 
     // 1. Pull completed activities from watch
-    let (pulled_count, pull_warnings) = pull_activities(transport, store)?;
-    report.activities_pulled = pulled_count;
-    report.warnings.extend(pull_warnings);
+    let pull_rep = pull_activities(transport, store)?;
+    report.activities_found_on_watch = pull_rep.found;
+    report.activities_pulled = pull_rep.pulled;
+    report.activities_already_archived = pull_rep.already_archived;
+    report.warnings.extend(pull_rep.warnings);
 
     // 2. Provider sync (upload new activities + push upcoming workouts)
+    if provider.is_none() {
+        report
+            .warnings
+            .push("Intervals.icu API key not configured — open Settings to connect.".into());
+    }
     if let Some(prov) = provider {
         // 2a. Upload pending activities (load payloads before awaiting so `store` is not held across .await)
         if settings.auto_upload_intervals {

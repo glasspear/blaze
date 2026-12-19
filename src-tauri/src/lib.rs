@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use blaze_core::archive::{ActivitySummary, AppSettings, ArchiveStore, WeeklyTotal};
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
-use blaze_core::providers::{IntervalsProvider, ProviderAccount, TrainingProvider};
+use blaze_core::providers::{IntervalsProvider, PlannedWorkout, ProviderAccount, TrainingProvider};
 use blaze_core::sync_engine::{
-    list_watch_workouts, pull_intervals_activities as core_pull_intervals, push_local_workout_fit,
-    sync_all, PullRemoteReport, SyncReport, WatchWorkoutItem,
+    list_watch_workouts, preview_intervals_workouts as core_preview_intervals,
+    pull_intervals_activities as core_pull_intervals, push_local_workout_fit, sync_all,
+    PullRemoteReport, SyncReport, WatchWorkoutItem,
 };
 use blaze_core::transport::usb_serial::{
     find_watch_serial_ports, install_uapp_to_drive, InstallResult, InstalledApp, WatchDevInfo,
@@ -398,6 +399,27 @@ async fn pull_intervals_activities(
 }
 
 #[tauri::command]
+async fn preview_intervals_workouts(
+    state: State<'_, AppState>,
+) -> Result<Vec<PlannedWorkout>, String> {
+    let key = load_intervals_key().ok_or_else(|| "No Intervals.icu API key saved.".to_string())?;
+    let (athlete_id, days_back, days_ahead) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let settings = store.get_settings().map_err(|e| e.to_string())?;
+        (
+            settings.intervals_athlete_id,
+            settings.prune_after_days,
+            settings.sync_days_ahead,
+        )
+    };
+    let today = Local::now().date_naive();
+    let provider = IntervalsProvider::new(athlete_id, key);
+    core_preview_intervals(&provider, days_back, days_ahead, today)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
     app.autolaunch().is_enabled().map_err(|e| e.to_string())
 }
@@ -454,6 +476,7 @@ pub fn run() {
             export_activity_file,
             upload_activity_to_intervals,
             pull_intervals_activities,
+            preview_intervals_workouts,
             dev_info,
             dev_apps,
             dev_launch,

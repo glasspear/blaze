@@ -35,6 +35,7 @@ import type {
   InstalledApp,
   InstallResult,
   ParsedActivity,
+  PlannedWorkout,
   ProviderAccount,
   PullRemoteReport,
   SyncReport,
@@ -110,6 +111,9 @@ export default function App() {
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [pullingRemote, setPullingRemote] = useState(false);
+  const [backfillDays, setBackfillDays] = useState<number>(90);
+  const [backfillReport, setBackfillReport] = useState<PullRemoteReport | null>(null);
+  const [previewWorkouts, setPreviewWorkouts] = useState<PlannedWorkout[] | null>(null);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -267,17 +271,32 @@ export default function App() {
 
   const handlePullPastFromIntervals = async (daysBack: number) => {
     setPullingRemote(true);
+    setBackfillReport(null);
     try {
       const rep = await invoke<PullRemoteReport>("pull_intervals_activities", { daysBack });
+      setBackfillReport(rep);
       await refreshArchive();
       showToast(
-        "ok",
-        `Pulled ${rep.imported_fit} FIT + ${rep.imported_summary} summary activities (${rep.skipped_existing} already archived).`
+        rep.warnings.length && rep.imported_fit === 0 && rep.imported_summary === 0
+          ? "err"
+          : "ok",
+        `Pulled ${rep.imported_fit} FIT + ${rep.imported_summary} summary · ${rep.skipped_existing} existing` +
+          (rep.skipped_strava > 0 ? ` · ${rep.skipped_strava} Strava-restricted` : "")
       );
     } catch (e) {
       showToast("err", String(e));
     } finally {
       setPullingRemote(false);
+    }
+  };
+
+  const handlePreviewIntervals = async () => {
+    try {
+      const list = await invoke<PlannedWorkout[]>("preview_intervals_workouts");
+      setPreviewWorkouts(list);
+      showToast("ok", `Found ${list.length} planned workout(s) on Intervals.icu.`);
+    } catch (e) {
+      showToast("err", String(e));
     }
   };
 
@@ -533,6 +552,13 @@ export default function App() {
               <div className="row">
                 <button
                   className="btn"
+                  disabled={!hasKey}
+                  onClick={handlePreviewIntervals}
+                >
+                  <CalendarDays size={14} /> Preview Intervals.icu
+                </button>
+                <button
+                  className="btn"
                   disabled={!status.usb_drive_mounted}
                   onClick={handlePushLocalWorkout}
                 >
@@ -552,11 +578,43 @@ export default function App() {
               <div className="banner ok tabular">
                 Last sync: <strong>{syncReport.workouts_pushed}</strong> pushed,{" "}
                 <strong>{syncReport.workouts_unchanged}</strong> unchanged,{" "}
-                <strong>{syncReport.workouts_removed}</strong> removed,{" "}
-                <strong>{syncReport.activities_pulled}</strong> activities archived.
+                <strong>{syncReport.workouts_removed}</strong> removed · watch activities:{" "}
+                <strong>{syncReport.activities_found_on_watch}</strong> found,{" "}
+                <strong>{syncReport.activities_pulled}</strong> new,{" "}
+                <strong>{syncReport.activities_already_archived}</strong> already archived.
                 {syncReport.warnings.length > 0 && (
                   <div className="muted" style={{ marginTop: 4 }}>
-                    Warnings: {syncReport.warnings.join(" · ")}
+                    Notes: {syncReport.warnings.join(" · ")}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {previewWorkouts && (
+              <div className="card">
+                <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+                  <strong>Intervals.icu Calendar Preview ({previewWorkouts.length})</strong>
+                  <button className="btn sm" onClick={() => setPreviewWorkouts(null)}>
+                    Close
+                  </button>
+                </div>
+                {previewWorkouts.length === 0 ? (
+                  <p className="muted" style={{ margin: 0 }}>
+                    No planned workouts found in your current sync window on Intervals.icu.
+                  </p>
+                ) : (
+                  <div className="list">
+                    {previewWorkouts.map((pw) => (
+                      <div key={pw.external_event_id} className="step-row">
+                        <div className="step-bar active" />
+                        <div>
+                          <strong>{pw.name}</strong>
+                          <div className="muted">{pw.sport}</div>
+                        </div>
+                        <span className="tabular">{pw.date ?? "unscheduled"}</span>
+                        <span className="pill tabular">{pw.program.steps.length} steps</span>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -662,19 +720,48 @@ export default function App() {
                 <p>Permanent local archive of completed watch runs, splits, maps, and exports.</p>
               </div>
               <div className="row">
+                <select
+                  className="inline-input"
+                  value={backfillDays}
+                  onChange={(e) => setBackfillDays(Number(e.target.value))}
+                >
+                  <option value={30}>Past 30d</option>
+                  <option value={90}>Past 90d</option>
+                  <option value={365}>Past 1y</option>
+                  <option value={3650}>All history</option>
+                </select>
                 <button
                   className="btn"
                   disabled={!hasKey || pullingRemote}
-                  onClick={() => handlePullPastFromIntervals(30)}
+                  onClick={() => handlePullPastFromIntervals(backfillDays)}
                 >
                   <Download size={14} />
-                  {pullingRemote ? "Pulling..." : "Pull Past 30d"}
+                  {pullingRemote ? "Backfilling..." : "Backfill from Intervals.icu"}
                 </button>
                 <button className="btn" onClick={handleImportActivity}>
                   <Upload size={14} /> Import FIT / TCX
                 </button>
               </div>
             </div>
+
+            {backfillReport && (
+              <div className={`banner ${backfillReport.skipped_strava > 0 ? "" : "ok"} tabular`}>
+                Backfill complete: <strong>{backfillReport.imported_fit}</strong> FIT,{" "}
+                <strong>{backfillReport.imported_summary}</strong> summary,{" "}
+                <strong>{backfillReport.skipped_existing}</strong> already archived
+                {backfillReport.skipped_strava > 0 && (
+                  <>
+                    , <strong>{backfillReport.skipped_strava}</strong> Strava-restricted
+                  </>
+                )}
+                .
+                {backfillReport.warnings.length > 0 && (
+                  <div className="muted" style={{ marginTop: 4 }}>
+                    {backfillReport.warnings.join(" · ")}
+                  </div>
+                )}
+              </div>
+            )}
 
             {weeklyTotals.length > 0 && (
               <div className="card">

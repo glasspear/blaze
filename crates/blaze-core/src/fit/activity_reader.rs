@@ -422,7 +422,8 @@ fn fill_missing_trackpoint_distances(points: &mut [TrackPoint]) {
         if let (Some(lat), Some(lon)) = (p.lat, p.lon) {
             if let Some((plat, plon)) = prev_lat_lon {
                 let d = haversine_m(plat, plon, lat, lon);
-                if d.is_finite() && d < 200.0 {
+                let max_step_m = (dt * 25.0).max(200.0);
+                if d.is_finite() && d < max_step_m {
                     cum += d;
                 }
             }
