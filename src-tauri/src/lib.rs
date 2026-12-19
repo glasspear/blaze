@@ -15,7 +15,10 @@ use blaze_core::transport::usb_serial::{
     find_watch_serial_ports, install_uapp_to_drive, InstallResult, InstalledApp, WatchDevInfo,
     WatchMemoryReport, WatchSerial,
 };
-use blaze_core::transport::{detect_watch_volume, eject_volume, UsbMassStorageTransport, WatchTransport};
+use blaze_core::transport::{
+    detect_watch_volume, eject_volume, scan_ble_watches, BleFtsTransport, BleWatchDevice,
+    BleWatchInfo, UsbMassStorageTransport, WatchTransport,
+};
 use chrono::{Local, NaiveDate};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -32,10 +35,16 @@ pub struct WatchStatus {
     pub serial_port: Option<String>,
     pub firmware_version: Option<String>,
     pub developer_mode: Option<bool>,
+    pub ble_connected: bool,
+    pub ble_name: Option<String>,
+    pub ble_protocol_version: Option<u32>,
+    pub ble_battery_pct: Option<u8>,
+    pub ble_firmware: Option<String>,
 }
 
 struct AppState {
     store: Mutex<ArchiveStore>,
+    ble: Arc<Mutex<Option<Arc<BleFtsTransport>>>>,
     log_running: Arc<AtomicBool>,
     ejecting: Arc<AtomicBool>,
 }
@@ -58,17 +67,26 @@ fn load_intervals_key() -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-fn build_watch_status() -> WatchStatus {
+fn build_watch_status(ble_slot: &Arc<Mutex<Option<Arc<BleFtsTransport>>>>) -> WatchStatus {
     let vol = detect_watch_volume();
     let ports = find_watch_serial_ports();
     let serial_port = ports.first().cloned();
+    let ble_info = ble_slot
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|b| b.info().clone()));
     WatchStatus {
         usb_drive_mounted: vol.is_some(),
         usb_drive_path: vol.map(|p| p.display().to_string()),
         usb_serial_available: serial_port.is_some(),
         serial_port,
-        firmware_version: None,
+        firmware_version: ble_info.as_ref().and_then(|i| i.firmware.clone()),
         developer_mode: None,
+        ble_connected: ble_info.is_some(),
+        ble_name: ble_info.as_ref().map(|i| i.name.clone()),
+        ble_protocol_version: ble_info.as_ref().map(|i| i.protocol_version),
+        ble_battery_pct: ble_info.as_ref().and_then(|i| i.battery_pct),
+        ble_firmware: ble_info.as_ref().and_then(|i| i.firmware.clone()),
     }
 }
 
@@ -76,9 +94,65 @@ fn require_watch_root() -> Result<PathBuf, String> {
     detect_watch_volume().ok_or_else(|| "UNA Watch USB drive is not mounted.".to_string())
 }
 
+fn active_transport(state: &State<'_, AppState>) -> Result<Arc<dyn WatchTransport>, String> {
+    if let Some(root) = detect_watch_volume() {
+        return Ok(Arc::new(UsbMassStorageTransport::new(root)));
+    }
+    if let Ok(guard) = state.ble.lock() {
+        if let Some(ref ble) = *guard {
+            return Ok(ble.clone());
+        }
+    }
+    Err("No UNA Watch connected. Plug in via USB or connect over Bluetooth (BLE).".into())
+}
+
 #[tauri::command]
-fn get_watch_status() -> WatchStatus {
-    build_watch_status()
+fn get_watch_status(state: State<'_, AppState>) -> WatchStatus {
+    build_watch_status(&state.ble)
+}
+
+#[tauri::command]
+async fn ble_scan() -> Result<Vec<BleWatchDevice>, String> {
+    tauri::async_runtime::spawn_blocking(|| scan_ble_watches(Duration::from_secs(5)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ble_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: Option<String>,
+) -> Result<BleWatchInfo, String> {
+    let ble = tauri::async_runtime::spawn_blocking(move || {
+        BleFtsTransport::connect(device_id.as_deref(), Duration::from_secs(6))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    let info = ble.info().clone();
+    let arc = Arc::new(ble);
+    if let Ok(mut guard) = state.ble.lock() {
+        if let Some(old) = guard.replace(arc) {
+            old.disconnect();
+        }
+    }
+    let _ = app.emit("watch-status", build_watch_status(&state.ble));
+    Ok(info)
+}
+
+#[tauri::command]
+async fn ble_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let old = state.ble.lock().ok().and_then(|mut g| g.take());
+    if let Some(ble) = old {
+        tauri::async_runtime::spawn_blocking(move || ble.disconnect())
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    let _ = app.emit("watch-status", build_watch_status(&state.ble));
+    Ok(())
 }
 
 #[tauri::command]
@@ -92,13 +166,13 @@ async fn eject_watch(app: AppHandle, state: State<'_, AppState>) -> Result<Strin
         .map_err(|e| e.to_string())?;
     res.map_err(|e| e.to_string())?;
 
-    let _ = app.emit("watch-status", build_watch_status());
+    let _ = app.emit("watch-status", build_watch_status(&state.ble));
     Ok("Watch ejected safely. You can unplug USB now.".into())
 }
 
 #[tauri::command]
 async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
-    let root = require_watch_root()?;
+    let transport = active_transport(&state)?;
     let (data_dir, athlete_id) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let settings = store.get_settings().map_err(|e| e.to_string())?;
@@ -112,11 +186,10 @@ async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
-        let transport = UsbMassStorageTransport::new(root);
         let store = ArchiveStore::open_at(data_dir).map_err(|e| e.to_string())?;
         let provider = key.map(|k| IntervalsProvider::new(athlete_id, k));
         rt.block_on(sync_all(
-            &transport,
+            transport.as_ref(),
             &store,
             provider.as_ref().map(|p| p as &dyn TrainingProvider),
             today,
@@ -128,15 +201,21 @@ async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
 }
 
 #[tauri::command]
-fn list_watch_workouts_cmd() -> Result<Vec<WatchWorkoutItem>, String> {
-    let root = require_watch_root()?;
-    let transport = UsbMassStorageTransport::new(root);
-    list_watch_workouts(&transport).map_err(|e| e.to_string())
+async fn list_watch_workouts_cmd(state: State<'_, AppState>) -> Result<Vec<WatchWorkoutItem>, String> {
+    let transport = active_transport(&state)?;
+    tauri::async_runtime::spawn_blocking(move || list_watch_workouts(transport.as_ref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn push_local_workout(file_path: String, scheduled_date: Option<String>) -> Result<String, String> {
-    let root = require_watch_root()?;
+async fn push_local_workout(
+    state: State<'_, AppState>,
+    file_path: String,
+    scheduled_date: Option<String>,
+) -> Result<String, String> {
+    let transport = active_transport(&state)?;
     let bytes = std::fs::read(&file_path).map_err(|e| e.to_string())?;
     let fname = PathBuf::from(&file_path)
         .file_name()
@@ -147,15 +226,21 @@ fn push_local_workout(file_path: String, scheduled_date: Option<String>) -> Resu
         .as_deref()
         .filter(|s| !s.is_empty())
         .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
-    let transport = UsbMassStorageTransport::new(root);
-    push_local_workout_fit(&transport, &bytes, &fname, date).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        push_local_workout_fit(transport.as_ref(), &bytes, &fname, date)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn delete_watch_workout(watch_path: String) -> Result<(), String> {
-    let root = require_watch_root()?;
-    let transport = UsbMassStorageTransport::new(root);
-    transport.delete_file(&watch_path).map_err(|e| e.to_string())
+async fn delete_watch_workout(state: State<'_, AppState>, watch_path: String) -> Result<(), String> {
+    let transport = active_transport(&state)?;
+    tauri::async_runtime::spawn_blocking(move || transport.delete_file(&watch_path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -453,9 +538,11 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
+    let ble_slot: Arc<Mutex<Option<Arc<BleFtsTransport>>>> = Arc::new(Mutex::new(None));
     let ejecting = Arc::new(AtomicBool::new(false));
     let state = AppState {
         store: Mutex::new(store),
+        ble: ble_slot.clone(),
         log_running: Arc::new(AtomicBool::new(false)),
         ejecting: ejecting.clone(),
     };
@@ -470,7 +557,7 @@ pub fn run() {
                 let mut prev_mounted = false;
                 loop {
                     if !ejecting.load(Ordering::SeqCst) {
-                        let status = build_watch_status();
+                        let status = build_watch_status(&ble_slot);
                         if status.usb_drive_mounted && !prev_mounted {
                             let _ = handle.emit("watch-connected", status.clone());
                         }
@@ -484,6 +571,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_watch_status,
+            ble_scan,
+            ble_connect,
+            ble_disconnect,
             eject_watch,
             run_sync,
             list_watch_workouts_cmd,

@@ -1,4 +1,5 @@
 pub mod ble_fts;
+pub mod ble_protocol;
 pub mod usb_mass;
 pub mod usb_serial;
 
@@ -34,7 +35,7 @@ pub trait WatchTransport: Send + Sync {
     fn digest_crc32(&self, abs_path: &str) -> Result<(u64, u32)>;
 }
 
-pub use ble_fts::BleFtsTransport;
+pub use ble_fts::{scan_ble_watches, BleFtsTransport, BleWatchDevice, BleWatchInfo};
 pub use usb_mass::{detect_watch_volume, eject_volume, UsbMassStorageTransport};
 pub use usb_serial::{
     InstalledApp, MemorySegment, TaskStackInfo, WatchDevInfo, WatchMemoryReport, WatchSerial,

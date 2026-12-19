@@ -32,6 +32,8 @@ import type {
   AccentColor,
   ActivitySummary,
   AppSettings,
+  BleWatchDevice,
+  BleWatchInfo,
   InstalledApp,
   InstallResult,
   ParsedActivity,
@@ -101,7 +103,14 @@ export default function App() {
     serial_port: null,
     firmware_version: null,
     developer_mode: null,
+    ble_connected: false,
+    ble_name: null,
+    ble_protocol_version: null,
+    ble_battery_pct: null,
+    ble_firmware: null,
   });
+  const [bleBusy, setBleBusy] = useState(false);
+  const [bleChoices, setBleChoices] = useState<BleWatchDevice[] | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   settingsRef.current = settings;
@@ -248,12 +257,14 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const watchConnected = status.usb_drive_mounted || status.ble_connected;
+
   useEffect(() => {
-    if (status.usb_drive_mounted) {
+    if (watchConnected) {
       refreshWorkouts();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status.usb_drive_mounted]);
+  }, [watchConnected]);
 
   useEffect(() => {
     if (!selectedActivity) {
@@ -270,6 +281,49 @@ export default function App() {
       logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
     }
   }, [devLogText]);
+
+  const handleBleConnect = async (deviceId?: string) => {
+    setBleBusy(true);
+    setBleChoices(null);
+    try {
+      if (!deviceId) {
+        const devices = await invoke<BleWatchDevice[]>("ble_scan");
+        if (devices.length === 0) {
+          showToast("err", "No UNA Watch found over Bluetooth. Ensure it is awake and paired.");
+          return;
+        }
+        if (devices.length > 1) {
+          setBleChoices(devices);
+          return;
+        }
+        deviceId = devices[0].id;
+      }
+      const info = await invoke<BleWatchInfo>("ble_connect", { deviceId });
+      showToast(
+        "ok",
+        `Connected via BLE to ${info.name} (FTS v${info.protocol_version}${
+          info.battery_pct !== null ? ` · ${info.battery_pct}%` : ""
+        })`
+      );
+      await refreshWorkouts();
+    } catch (e) {
+      showToast("err", String(e));
+    } finally {
+      setBleBusy(false);
+    }
+  };
+
+  const handleBleDisconnect = async () => {
+    setBleBusy(true);
+    try {
+      await invoke("ble_disconnect");
+      showToast("ok", "Disconnected BLE.");
+    } catch (e) {
+      showToast("err", String(e));
+    } finally {
+      setBleBusy(false);
+    }
+  };
 
   const handleEject = async () => {
     setEjecting(true);
@@ -505,12 +559,53 @@ export default function App() {
             <span className="row">
               <Bluetooth size={13} /> BLE FTS
             </span>
-            <span className="pill">P1</span>
+            <span className={`pill ${status.ble_connected ? "ok" : ""}`}>
+              {status.ble_connected
+                ? `v${status.ble_protocol_version ?? 4}${
+                    status.ble_battery_pct !== null ? ` · ${status.ble_battery_pct}%` : ""
+                  }`
+                : "Offline"}
+            </span>
           </div>
+          {status.ble_connected && status.ble_firmware && (
+            <div className="muted" style={{ fontSize: 11, textAlign: "right" }}>
+              FW {status.ble_firmware}
+            </div>
+          )}
+          <button
+            className="btn sm"
+            style={{ width: "100%", justifyContent: "center" }}
+            disabled={bleBusy}
+            onClick={() => (status.ble_connected ? handleBleDisconnect() : handleBleConnect())}
+          >
+            <Bluetooth size={13} />
+            {bleBusy
+              ? status.ble_connected
+                ? "Disconnecting..."
+                : "Scanning..."
+              : status.ble_connected
+              ? "Disconnect BLE"
+              : "Connect BLE"}
+          </button>
+          {bleChoices && (
+            <div className="list" style={{ gap: 4 }}>
+              {bleChoices.map((d) => (
+                <button
+                  key={d.id}
+                  className="btn sm"
+                  style={{ justifyContent: "space-between" }}
+                  onClick={() => handleBleConnect(d.id)}
+                >
+                  <span>{d.name}</span>
+                  <span className="muted">{d.rssi !== null ? `${d.rssi} dBm` : ""}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <button
             className="btn primary"
             style={{ width: "100%", justifyContent: "center", marginTop: 4 }}
-            disabled={!status.usb_drive_mounted || syncing}
+            disabled={!watchConnected || syncing}
             onClick={handleSync}
           >
             <RefreshCw size={14} className={syncing ? "spin" : ""} />
@@ -575,14 +670,14 @@ export default function App() {
                 </button>
                 <button
                   className="btn"
-                  disabled={!status.usb_drive_mounted}
+                  disabled={!watchConnected}
                   onClick={handlePushLocalWorkout}
                 >
                   <Upload size={14} /> Push Local FIT
                 </button>
                 <button
                   className="btn"
-                  disabled={!status.usb_drive_mounted}
+                  disabled={!watchConnected}
                   onClick={refreshWorkouts}
                 >
                   <RefreshCw size={14} /> Refresh
@@ -653,10 +748,12 @@ export default function App() {
 
             <div className="split-grid">
               <div className="list">
-                {!status.usb_drive_mounted && (
-                  <div className="card muted">Plug in your UNA Watch over USB to view workouts.</div>
+                {!watchConnected && (
+                  <div className="card muted">
+                    Plug in over USB or connect via BLE to view workouts on your watch.
+                  </div>
                 )}
-                {status.usb_drive_mounted && filteredWorkouts.length === 0 && (
+                {watchConnected && filteredWorkouts.length === 0 && (
                   <div className="card muted">No workouts in this tab yet.</div>
                 )}
                 {filteredWorkouts.map((w) => (

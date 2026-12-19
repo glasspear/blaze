@@ -5,7 +5,9 @@ use blaze_core::archive::ArchiveStore;
 use blaze_core::providers::IntervalsProvider;
 use blaze_core::sync_engine::{list_watch_workouts, sync_all};
 use blaze_core::transport::usb_serial::{install_uapp_to_drive, WatchSerial};
-use blaze_core::transport::{detect_watch_volume, UsbMassStorageTransport};
+use blaze_core::transport::{
+    detect_watch_volume, scan_ble_watches, BleFtsTransport, UsbMassStorageTransport, WatchTransport,
+};
 use chrono::Local;
 use clap::{Parser, Subcommand};
 
@@ -28,11 +30,28 @@ enum Commands {
         /// Optional path to watch mount point
         #[arg(long)]
         drive: Option<PathBuf>,
+        /// Sync wirelessly over BLE FTS (0xFEBB)
+        #[arg(long)]
+        ble: bool,
+        /// Optional BLE device ID
+        #[arg(long)]
+        device: Option<String>,
     },
     /// List workouts currently on the watch
     Workouts {
         #[arg(long)]
         drive: Option<PathBuf>,
+        /// List wirelessly over BLE FTS (0xFEBB)
+        #[arg(long)]
+        ble: bool,
+        /// Optional BLE device ID
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Wireless Bluetooth LE commands (FTS 0xFEBB)
+    Ble {
+        #[command(subcommand)]
+        sub: BleCmd,
     },
     /// Archive operations
     Archive {
@@ -48,6 +67,20 @@ enum Commands {
     Dev {
         #[command(subcommand)]
         sub: DevCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum BleCmd {
+    /// Scan for nearby UNA Watches advertising BLE FTS (0xFEBB)
+    Scan {
+        #[arg(long, default_value_t = 5)]
+        seconds: u64,
+    },
+    /// Connect over BLE and show FTS version, battery, and firmware
+    Info {
+        #[arg(long)]
+        device: Option<String>,
     },
 }
 
@@ -137,31 +170,56 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 }
             }
         }
-        Commands::Sync { drive } => {
-            let root = drive.or_else(detect_watch_volume).ok_or_else(|| {
-                blaze_core::BlazeError::WatchNotConnected("UNA Watch USB drive not mounted".into())
-            })?;
-            let transport = UsbMassStorageTransport::new(root);
+        Commands::Sync { drive, ble, device } => {
             let store = ArchiveStore::open_default()?;
             let settings = store.get_settings()?;
             let provider = load_intervals_key()
                 .map(|key| IntervalsProvider::new(settings.intervals_athlete_id.clone(), key));
             let today = Local::now().date_naive();
-            let report = sync_all(
-                &transport,
-                &store,
-                provider.as_ref().map(|p| p as &dyn blaze_core::providers::TrainingProvider),
-                today,
-            )
-            .await?;
+
+            let report = if ble {
+                let transport = BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
+                let rep = sync_all(
+                    &transport,
+                    &store,
+                    provider.as_ref().map(|p| p as &dyn blaze_core::providers::TrainingProvider),
+                    today,
+                )
+                .await?;
+                transport.disconnect();
+                rep
+            } else {
+                let root = drive.or_else(detect_watch_volume).ok_or_else(|| {
+                    blaze_core::BlazeError::WatchNotConnected(
+                        "UNA Watch USB drive not mounted (try --ble for wireless sync)".into(),
+                    )
+                })?;
+                let transport = UsbMassStorageTransport::new(root);
+                sync_all(
+                    &transport,
+                    &store,
+                    provider.as_ref().map(|p| p as &dyn blaze_core::providers::TrainingProvider),
+                    today,
+                )
+                .await?
+            };
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        Commands::Workouts { drive } => {
-            let root = drive.or_else(detect_watch_volume).ok_or_else(|| {
-                blaze_core::BlazeError::WatchNotConnected("UNA Watch USB drive not mounted".into())
-            })?;
-            let transport = UsbMassStorageTransport::new(root);
-            let items = list_watch_workouts(&transport)?;
+        Commands::Workouts { drive, ble, device } => {
+            let items = if ble {
+                let transport = BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
+                let res = list_watch_workouts(&transport as &dyn WatchTransport)?;
+                transport.disconnect();
+                res
+            } else {
+                let root = drive.or_else(detect_watch_volume).ok_or_else(|| {
+                    blaze_core::BlazeError::WatchNotConnected(
+                        "UNA Watch USB drive not mounted (try --ble for wireless sync)".into(),
+                    )
+                })?;
+                let transport = UsbMassStorageTransport::new(root);
+                list_watch_workouts(&transport)?
+            };
             if items.is_empty() {
                 println!("No workouts on watch.");
             } else {
@@ -176,6 +234,28 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 }
             }
         }
+        Commands::Ble { sub } => match sub {
+            BleCmd::Scan { seconds } => {
+                let devs = scan_ble_watches(Duration::from_secs(seconds))?;
+                if devs.is_empty() {
+                    println!("No UNA Watches found over BLE.");
+                } else {
+                    for d in devs {
+                        println!(
+                            "{:<28} rssi={:<5} id={}",
+                            d.name,
+                            d.rssi.map(|r| r.to_string()).unwrap_or_else(|| "?".into()),
+                            d.id
+                        );
+                    }
+                }
+            }
+            BleCmd::Info { device } => {
+                let transport = BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
+                println!("{}", serde_json::to_string_pretty(transport.info())?);
+                transport.disconnect();
+            }
+        },
         Commands::Archive { sub } => {
             let store = ArchiveStore::open_default()?;
             match sub {

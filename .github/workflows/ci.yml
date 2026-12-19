@@ -27,6 +27,7 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             libudev-dev \
+            libdbus-1-dev \
             pkg-config \
             libssl-dev
 
