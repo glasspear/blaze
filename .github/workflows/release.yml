@@ -2,43 +2,95 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       prerelease:
-        description: "Mark release as beta/pre-release"
+        description: "Mark release as pre-release"
         required: false
         default: "true"
         type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: write
 
 jobs:
-  detect:
+  prepare:
     runs-on: ubuntu-22.04
     outputs:
-      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       tag: ${{ steps.meta.outputs.tag }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      release_body: ${{ steps.meta.outputs.release_body }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo "is_prerelease=${{ github.event.inputs.prerelease }}" >> "$GITHUB_OUTPUT"
-            echo "tag=v0.0.0-manual" >> "$GITHUB_OUTPUT"
-          else
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
-            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+            RELEASE_NAME="Blaze ${TAG}"
             if [[ "$TAG" == *"-beta"* || "$TAG" == *"-alpha"* || "$TAG" == *"-rc"* ]]; then
-              echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+              IS_PRE="true"
             else
-              echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+              IS_PRE="false"
+            fi
+            BODY="Release ${TAG} (commit ${SHORT_SHA}, built ${BUILD_DATE}). Unsigned macOS builds can be opened via right-click -> Open or \`xattr -cr /Applications/Blaze.app\`."
+          else
+            TAG="dev"
+            RELEASE_NAME="Blaze Dev Build (main)"
+            IS_PRE="${{ github.event.inputs.prerelease || 'true' }}"
+            BODY="Rolling development pre-release automatically built from \`main\` (commit \`${SHORT_SHA}\`, ${BUILD_DATE}). Unsigned macOS builds can be opened via right-click -> Open or \`xattr -cr /Applications/Blaze.app\`."
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f "$TAG" "$GITHUB_SHA"
+            git push -f origin "refs/tags/${TAG}"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [[ "$TAG" == "dev" ]]; then
+              gh release edit "$TAG" \
+                --title "$RELEASE_NAME" \
+                --notes "$BODY" \
+                --prerelease="$IS_PRE" \
+                --target "$GITHUB_SHA"
+            fi
+          else
+            if [[ "$IS_PRE" == "true" ]]; then
+              gh release create "$TAG" \
+                --title "$RELEASE_NAME" \
+                --notes "$BODY" \
+                --prerelease
+            else
+              gh release create "$TAG" \
+                --title "$RELEASE_NAME" \
+                --notes "$BODY"
             fi
           fi
 
+          {
+            echo "tag=${TAG}"
+            echo "release_name=${RELEASE_NAME}"
+            echo "is_prerelease=${IS_PRE}"
+            echo "release_body=${BODY}"
+          } >> "$GITHUB_OUTPUT"
+
   build-desktop:
-    needs: detect
+    needs: prepare
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -71,7 +123,9 @@ jobs:
             libudev-dev \
             libdbus-1-dev \
             pkg-config \
-            libssl-dev
+            libssl-dev \
+            patchelf \
+            libfuse2
 
       - uses: actions/setup-node@v4
         with:
@@ -87,10 +141,11 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build and release Tauri bundle
+      - name: Build and upload Tauri desktop bundle
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -98,21 +153,31 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
-          tagName: ${{ needs.detect.outputs.tag }}
-          releaseName: "Blaze ${{ needs.detect.outputs.tag }}"
-          releaseBody: "See CHANGELOG / commits for details. Unsigned macOS builds can be opened via right-click -> Open."
+          tagName: ${{ needs.prepare.outputs.tag }}
+          releaseName: ${{ needs.prepare.outputs.release_name }}
+          releaseBody: ${{ needs.prepare.outputs.release_body }}
           releaseDraft: false
-          prerelease: ${{ needs.detect.outputs.is_prerelease == 'true' }}
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
           args: ${{ matrix.args }}
 
       - name: Build blaze-cli release binary
         run: cargo build --release -p blaze-cli --target ${{ matrix.cli_target }}
 
-      - name: Upload blaze-cli artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: blaze-cli-${{ matrix.cli_target }}
-          path: |
-            target/${{ matrix.cli_target }}/release/blaze
-            target/${{ matrix.cli_target }}/release/blaze.exe
-          if-no-files-found: ignore
+      - name: Package and upload blaze-cli (Unix)
+        if: matrix.platform != 'windows-latest'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARCHIVE="blaze-cli-${{ matrix.cli_target }}.tar.gz"
+          tar -czf "$ARCHIVE" -C "target/${{ matrix.cli_target }}/release" blaze
+          gh release upload "${{ needs.prepare.outputs.tag }}" "$ARCHIVE" --clobber
+
+      - name: Package and upload blaze-cli (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $archive = "blaze-cli-${{ matrix.cli_target }}.zip"
+          Compress-Archive -Path "target/${{ matrix.cli_target }}/release/blaze.exe" -DestinationPath $archive -Force
+          gh release upload "${{ needs.prepare.outputs.tag }}" $archive --clobber

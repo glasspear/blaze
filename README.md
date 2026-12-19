@@ -55,16 +55,17 @@ cargo run -p blaze-cli -- archive pull-intervals --days 90
 - **Missing past activities from Intervals.icu (Strava restriction):** Strava's API Terms of Service prohibit third-party apps like Intervals.icu from redistributing Strava-sourced activities over the API. Those appear as `_note: "STRAVA activities are not available via the API"` stubs — Blaze detects and reports them instead of creating blank entries. Sync your watch directly over USB (or connect your watch ecosystem directly to Intervals.icu) to archive original `.fit` files.
 - **macOS Gatekeeper note:** Community GitHub releases built without an Apple Developer certificate are unsigned. On first launch, right-click `Blaze.app` → **Open**, or run `xattr -cr /Applications/Blaze.app`.
 
-## Releases (CI/CD)
+## Downloads & Release Channels
 
-- Push a **beta** tag (`v0.1.0-beta.1`, `v0.1.0-rc.1`) to publish a GitHub **pre-release**.
-- Push a **production** tag (`v0.1.0`) to publish a full GitHub **release** with macOS, Windows, and Linux bundles + `blaze-cli` binaries.
+- **`dev` (rolling pre-release):** Automatically rebuilt on every push to `main` for macOS (Apple Silicon & Intel), Linux (`.deb`/`.rpm`/`.AppImage`), Windows (`.msi`/`.exe`), and `blaze-cli` archives.
+- **`v*-beta.*` / `v*-rc.*` (beta pre-release):** Immutable pre-release published when a matching tag is pushed.
+- **`v*` (stable release):** Production release published when a version tag (e.g. `v0.1.0`) is pushed.
 
 ## Layout
 
 - `crates/blaze-core` — Pure Rust sync engine, transports, FIT reader/writer, exporters, archive store, Intervals.icu client
 - `crates/blaze-cli` — Headless CLI for scripting and testing
-- `src-tauri` — Tauri v2 desktop bridge + OS keychain (`keyring`) + autostart plugin
+- `src-tauri` — Tauri v2 desktop bridge + owner-only local `SecretStore` + autostart plugin
 - `src` — React + TypeScript + Vite frontend
 - `assets` — Master vector icon (`blaze-icon.svg`) & 1024px PNG
 
