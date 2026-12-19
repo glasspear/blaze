@@ -191,6 +191,10 @@ pub fn parse_activity_fit(bytes: &[u8], fallback_name: &str) -> Result<ParsedAct
         }
     }
 
+    // Populate cumulative distance via Haversine (or speed * dt) when per-second
+    // Record::Distance is absent (e.g. UNA Watch ActivityWriter.cpp).
+    fill_missing_trackpoint_distances(&mut trackpoints);
+
     // Fallback totals from trackpoints if session message was missing.
     if distance_m <= 0.0 {
         distance_m = trackpoints
@@ -396,6 +400,43 @@ fn compute_step_compliance(
     out
 }
 
+pub fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    const R: f64 = 6_371_000.0;
+    let dlat = (lat2 - lat1).to_radians();
+    let dlon = (lon2 - lon1).to_radians();
+    let a = (dlat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlon / 2.0).sin().powi(2);
+    let c = 2.0 * a.sqrt().atan2((1.0 - a).max(0.0).sqrt());
+    R * c
+}
+
+fn fill_missing_trackpoint_distances(points: &mut [TrackPoint]) {
+    if points.is_empty() || points.iter().any(|p| p.distance_m.is_some()) {
+        return;
+    }
+    let mut cum = 0.0;
+    let mut prev_lat_lon: Option<(f64, f64)> = None;
+    let mut prev_t: Option<f64> = None;
+    for p in points.iter_mut() {
+        let dt = prev_t.map(|pt| (p.elapsed_s - pt).max(0.0)).unwrap_or(0.0);
+        if let (Some(lat), Some(lon)) = (p.lat, p.lon) {
+            if let Some((plat, plon)) = prev_lat_lon {
+                let d = haversine_m(plat, plon, lat, lon);
+                if d.is_finite() && d < 200.0 {
+                    cum += d;
+                }
+            }
+            prev_lat_lon = Some((lat, lon));
+        } else if let Some(spd) = p.speed_mps {
+            if spd.is_finite() && spd > 0.0 {
+                cum += spd * dt;
+            }
+        }
+        p.distance_m = Some(cum);
+        prev_t = Some(p.elapsed_s);
+    }
+}
+
 pub fn compute_splits(points: &[TrackPoint], split_len_m: f64) -> Vec<Split> {
     let mut splits = Vec::new();
     let mut next_target = split_len_m;
@@ -423,11 +464,7 @@ pub fn compute_splits(points: &[TrackPoint], split_len_m: f64) -> Vec<Split> {
                 distance_m: seg_dist,
                 duration_s: seg_time,
                 avg_speed_mps: seg_dist / seg_time,
-                avg_hr: if hr_cnt > 0 {
-                    Some((hr_sum / hr_cnt) as u8)
-                } else {
-                    None
-                },
+                avg_hr: hr_sum.checked_div(hr_cnt).map(|v| v as u8),
                 elev_delta_m: elev_delta,
             });
             start_dist = next_target;
@@ -454,11 +491,7 @@ pub fn compute_splits(points: &[TrackPoint], split_len_m: f64) -> Vec<Split> {
                     distance_m: rem,
                     duration_s: seg_time,
                     avg_speed_mps: rem / seg_time,
-                    avg_hr: if hr_cnt > 0 {
-                        Some((hr_sum / hr_cnt) as u8)
-                    } else {
-                        None
-                    },
+                    avg_hr: hr_sum.checked_div(hr_cnt).map(|v| v as u8),
                     elev_delta_m: elev_delta,
                 });
             }

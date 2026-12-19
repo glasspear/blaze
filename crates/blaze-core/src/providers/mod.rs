@@ -53,5 +53,5 @@ pub trait TrainingProvider: Send + Sync {
     ) -> Result<UploadResult>;
 }
 
-pub use intervals::IntervalsProvider;
+pub use intervals::{IntervalsProvider, RemoteActivitySummary};
 pub use trainasone::TrainAsOneProvider;

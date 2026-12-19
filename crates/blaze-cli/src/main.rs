@@ -9,7 +9,7 @@ use blaze_core::transport::{detect_watch_volume, UsbMassStorageTransport};
 use chrono::Local;
 use clap::{Parser, Subcommand};
 
-const KEYRING_SERVICE: &str = "com.rory.blaze";
+const KEYRING_SERVICE: &str = "app.blaze.watch";
 const KEYRING_USER: &str = "intervals_api_key";
 
 #[derive(Parser)]
@@ -50,6 +50,11 @@ enum Commands {
 enum ArchiveCmd {
     List,
     Import { path: PathBuf },
+    /// Pull past completed activities from Intervals.icu
+    PullIntervals {
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+    },
 }
 
 #[derive(Subcommand)]
@@ -192,6 +197,22 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                         Some(a) => println!("Imported: {} ({:.2} km)", a.name, a.distance_m / 1000.0),
                         None => println!("Already in archive (duplicate SHA-256)."),
                     }
+                }
+                ArchiveCmd::PullIntervals { days } => {
+                    let key = load_intervals_key().ok_or_else(|| {
+                        blaze_core::BlazeError::Command(
+                            "Intervals.icu API key not configured in keyring.".into(),
+                        )
+                    })?;
+                    let settings = store.get_settings()?;
+                    let provider =
+                        IntervalsProvider::new(settings.intervals_athlete_id, key);
+                    let today = Local::now().date_naive();
+                    let rep = blaze_core::sync_engine::pull_intervals_activities(
+                        &store, &provider, days, today,
+                    )
+                    .await?;
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
                 }
             }
         }

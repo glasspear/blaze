@@ -19,6 +19,24 @@ pub struct AppSettings {
     pub prune_after_days: u32,
     pub auto_upload_intervals: bool,
     pub intervals_athlete_id: String,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default = "default_auto_sync")]
+    pub auto_sync_on_connect: bool,
+}
+
+fn default_theme_mode() -> String {
+    "system".into()
+}
+
+fn default_accent_color() -> String {
+    "pine".into()
+}
+
+fn default_auto_sync() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -29,6 +47,9 @@ impl Default for AppSettings {
             prune_after_days: 7,
             auto_upload_intervals: true,
             intervals_athlete_id: "0".into(),
+            theme_mode: default_theme_mode(),
+            accent_color: default_accent_color(),
+            auto_sync_on_connect: default_auto_sync(),
         }
     }
 }
@@ -83,7 +104,7 @@ pub struct ArchiveStore {
 
 impl ArchiveStore {
     pub fn open_default() -> Result<Self> {
-        let dir = ProjectDirs::from("com", "rory", "Blaze")
+        let dir = ProjectDirs::from("app", "blaze", "Blaze")
             .map(|p| p.data_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".blaze-data"));
         Self::open_at(dir)
@@ -330,18 +351,151 @@ impl ArchiveStore {
         Ok(out)
     }
 
+    pub fn has_remote_upload(&self, provider_id: &str, remote_id: &str) -> Result<bool> {
+        let found: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT activity_id FROM activity_uploads WHERE provider_id = ?1 AND remote_id = ?2",
+                params![provider_id, remote_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn ingest_remote_summary(
+        &self,
+        provider_id: &str,
+        remote_id: &str,
+        started_at: Option<&str>,
+        name: &str,
+        sport: &str,
+        duration_ms: u64,
+        elapsed_ms: u64,
+        distance_m: f64,
+        avg_hr: Option<u8>,
+        max_hr: Option<u8>,
+        avg_speed_mps: Option<f64>,
+        ascent_m: Option<f64>,
+        calories: Option<u32>,
+    ) -> Result<Option<ActivitySummary>> {
+        if self.has_remote_upload(provider_id, remote_id)? {
+            return Ok(None);
+        }
+        let sha = Self::sha256_hex(format!("remote:{provider_id}:{remote_id}").as_bytes());
+        let exists: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM activities WHERE sha256 = ?1",
+                params![sha],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Ok(None);
+        }
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let source_path = format!("{provider_id}://{remote_id}");
+        self.conn.execute(
+            "INSERT INTO activities (
+                id, sha256, source_path, started_at, name, sport, subsport,
+                duration_ms, elapsed_ms, distance_m, avg_hr, max_hr, avg_speed_mps,
+                ascent_m, descent_m, calories, has_gps, has_workout, imported_at, raw_format
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            params![
+                id,
+                sha,
+                source_path,
+                started_at,
+                name,
+                sport,
+                "generic",
+                duration_ms as i64,
+                elapsed_ms as i64,
+                distance_m,
+                avg_hr.map(|v| v as i64),
+                max_hr.map(|v| v as i64),
+                avg_speed_mps,
+                ascent_m,
+                Option::<f64>::None,
+                calories.map(|v| v as i64),
+                0i64,
+                0i64,
+                now,
+                "remote",
+            ],
+        )?;
+        self.mark_uploaded(&id, provider_id, remote_id)?;
+
+        Ok(Some(ActivitySummary {
+            id,
+            sha256: sha,
+            started_at: started_at.map(|s| s.to_string()),
+            name: name.to_string(),
+            sport: sport.to_string(),
+            subsport: "generic".into(),
+            duration_ms,
+            elapsed_ms,
+            distance_m,
+            avg_hr,
+            max_hr,
+            avg_speed_mps,
+            ascent_m,
+            descent_m: None,
+            calories,
+            has_gps: false,
+            has_workout: false,
+            raw_format: "remote".into(),
+            uploaded_intervals: provider_id == "intervals_icu",
+        }))
+    }
+
     pub fn load_activity_raw(&self, id: &str) -> Result<(ActivitySummary, Vec<u8>)> {
         let summary = self
             .list_activities()?
             .into_iter()
             .find(|a| a.id == id)
             .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
+        if summary.raw_format == "remote" {
+            return Ok((summary, Vec::new()));
+        }
         let bytes = fs::read(self.vault_path(&summary.sha256, &summary.raw_format))?;
         Ok((summary, bytes))
     }
 
     pub fn load_activity_detail(&self, id: &str) -> Result<ParsedActivity> {
         let (summary, bytes) = self.load_activity_raw(id)?;
+        if summary.raw_format == "remote" {
+            let started_at = summary
+                .started_at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&Utc));
+            return Ok(ParsedActivity {
+                started_at,
+                name: summary.name,
+                sport: summary.sport,
+                subsport: summary.subsport,
+                duration_ms: summary.duration_ms,
+                elapsed_ms: summary.elapsed_ms,
+                distance_m: summary.distance_m,
+                avg_hr: summary.avg_hr,
+                max_hr: summary.max_hr,
+                avg_speed_mps: summary.avg_speed_mps,
+                ascent_m: summary.ascent_m,
+                descent_m: summary.descent_m,
+                calories: summary.calories,
+                trackpoints: Vec::new(),
+                laps: Vec::new(),
+                splits_km: Vec::new(),
+                splits_mi: Vec::new(),
+                step_compliance: Vec::new(),
+                has_workout: false,
+            });
+        }
         if summary.raw_format == "tcx" {
             import_tcx(&String::from_utf8_lossy(&bytes), &summary.name)
         } else {
@@ -480,6 +634,9 @@ impl ArchiveStore {
                 }
                 "auto_upload_intervals" => s.auto_upload_intervals = v == "true",
                 "intervals_athlete_id" => s.intervals_athlete_id = v,
+                "theme_mode" => s.theme_mode = v,
+                "accent_color" => s.accent_color = v,
+                "auto_sync_on_connect" => s.auto_sync_on_connect = v == "true",
                 _ => {}
             }
         }
@@ -496,6 +653,12 @@ impl ArchiveStore {
                 if s.auto_upload_intervals { "true" } else { "false" }.to_string(),
             ),
             ("intervals_athlete_id", s.intervals_athlete_id.clone()),
+            ("theme_mode", s.theme_mode.clone()),
+            ("accent_color", s.accent_color.clone()),
+            (
+                "auto_sync_on_connect",
+                if s.auto_sync_on_connect { "true" } else { "false" }.to_string(),
+            ),
         ];
         for (k, v) in pairs {
             self.conn.execute(

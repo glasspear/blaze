@@ -7,7 +7,8 @@ use blaze_core::archive::{ActivitySummary, AppSettings, ArchiveStore, WeeklyTota
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{IntervalsProvider, ProviderAccount, TrainingProvider};
 use blaze_core::sync_engine::{
-    list_watch_workouts, push_local_workout_fit, sync_all, SyncReport, WatchWorkoutItem,
+    list_watch_workouts, pull_intervals_activities as core_pull_intervals, push_local_workout_fit,
+    sync_all, PullRemoteReport, SyncReport, WatchWorkoutItem,
 };
 use blaze_core::transport::usb_serial::{
     find_watch_serial_ports, install_uapp_to_drive, InstallResult, InstalledApp, WatchDevInfo,
@@ -17,8 +18,9 @@ use blaze_core::transport::{detect_watch_volume, eject_volume, UsbMassStorageTra
 use chrono::{Local, NaiveDate};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
-const KEYRING_SERVICE: &str = "com.rory.blaze";
+const KEYRING_SERVICE: &str = "app.blaze.watch";
 const KEYRING_USER: &str = "intervals_api_key";
 
 #[derive(Debug, Clone, Serialize)]
@@ -368,6 +370,48 @@ async fn test_intervals_connection(state: State<'_, AppState>) -> Result<Provide
     provider.test_connection().await.map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn pull_intervals_activities(
+    state: State<'_, AppState>,
+    days_back: u32,
+) -> Result<PullRemoteReport, String> {
+    let key = load_intervals_key().ok_or_else(|| "No Intervals.icu API key saved.".to_string())?;
+    let (data_dir, athlete_id) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let settings = store.get_settings().map_err(|e| e.to_string())?;
+        (store.data_dir().to_path_buf(), settings.intervals_athlete_id)
+    };
+    let today = Local::now().date_naive();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let store = ArchiveStore::open_at(data_dir).map_err(|e| e.to_string())?;
+        let provider = IntervalsProvider::new(athlete_id, key);
+        rt.block_on(core_pull_intervals(&store, &provider, days_back, today))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mgr = app.autolaunch();
+    if enabled {
+        mgr.enable().map_err(|e| e.to_string())
+    } else {
+        mgr.disable().map_err(|e| e.to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
@@ -378,13 +422,21 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .manage(state)
         .setup(|app| {
             let handle = app.handle().clone();
-            std::thread::spawn(move || loop {
-                let status = build_watch_status();
-                let _ = handle.emit("watch-status", status);
-                std::thread::sleep(Duration::from_secs(2));
+            std::thread::spawn(move || {
+                let mut prev_mounted = false;
+                loop {
+                    let status = build_watch_status();
+                    if status.usb_drive_mounted && !prev_mounted {
+                        let _ = handle.emit("watch-connected", status.clone());
+                    }
+                    prev_mounted = status.usb_drive_mounted;
+                    let _ = handle.emit("watch-status", status);
+                    std::thread::sleep(Duration::from_secs(2));
+                }
             });
             Ok(())
         })
@@ -401,6 +453,7 @@ pub fn run() {
             import_activity_file,
             export_activity_file,
             upload_activity_to_intervals,
+            pull_intervals_activities,
             dev_info,
             dev_apps,
             dev_launch,
@@ -415,6 +468,8 @@ pub fn run() {
             has_intervals_key,
             clear_intervals_key,
             test_intervals_connection,
+            get_autostart_enabled,
+            set_autostart_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

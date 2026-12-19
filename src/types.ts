@@ -7,12 +7,26 @@ export interface WatchStatus {
   developer_mode: boolean | null;
 }
 
+export type ThemeMode = "system" | "dark" | "light";
+export type AccentColor = "pine" | "alpine" | "violet" | "teal" | "orange" | "red";
+
 export interface AppSettings {
   units: "km" | "mi";
   sync_days_ahead: number;
   prune_after_days: number;
   auto_upload_intervals: boolean;
   intervals_athlete_id: string;
+  theme_mode: ThemeMode;
+  accent_color: AccentColor;
+  auto_sync_on_connect: boolean;
+}
+
+export interface PullRemoteReport {
+  fetched: number;
+  imported_fit: number;
+  imported_summary: number;
+  skipped_existing: number;
+  warnings: string[];
 }
 
 export interface SyncReport {

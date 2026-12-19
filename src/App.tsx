@@ -8,12 +8,11 @@ import {
   CalendarDays,
   Cpu,
   Download,
-  Unplug,
-  Flame,
   RefreshCw,
   Settings,
   Terminal,
   Trash2,
+  Unplug,
   Upload,
   Usb,
 } from "lucide-react";
@@ -27,15 +26,19 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { BlazeLogo } from "./components/BlazeLogo";
 import { RouteMap } from "./components/RouteMap";
 import type {
+  AccentColor,
   ActivitySummary,
   AppSettings,
   InstalledApp,
   InstallResult,
   ParsedActivity,
   ProviderAccount,
+  PullRemoteReport,
   SyncReport,
+  ThemeMode,
   WatchDevInfo,
   WatchMemoryReport,
   WatchStatus,
@@ -60,9 +63,35 @@ const DEFAULT_SETTINGS: AppSettings = {
   prune_after_days: 7,
   auto_upload_intervals: true,
   intervals_athlete_id: "0",
+  theme_mode: "system",
+  accent_color: "pine",
+  auto_sync_on_connect: true,
 };
 
+const ACCENTS: { id: AccentColor; label: string; dark: string; light: string }[] = [
+  { id: "pine", label: "Pine Green", dark: "#10B981", light: "#059669" },
+  { id: "alpine", label: "Alpine Blue", dark: "#3B82F6", light: "#2563EB" },
+  { id: "violet", label: "Deep Violet", dark: "#8B5CF6", light: "#7C3AED" },
+  { id: "teal", label: "Nordic Teal", dark: "#14B8A6", light: "#0D9488" },
+  { id: "orange", label: "Blaze Orange", dark: "#F97316", light: "#EA580C" },
+  { id: "red", label: "Crimson Red", dark: "#EF4444", light: "#DC2626" },
+];
+
+function useSystemTheme(): "dark" | "light" {
+  const [sys, setSys] = useState<"dark" | "light">(() =>
+    window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const handler = (e: MediaQueryListEvent) => setSys(e.matches ? "light" : "dark");
+    mq.addEventListener("change", handler);
+    return () => mq.removeEventListener("change", handler);
+  }, []);
+  return sys;
+}
+
 export default function App() {
+  const systemTheme = useSystemTheme();
   const [view, setView] = useState<View>("workouts");
   const [status, setStatus] = useState<WatchStatus>({
     usb_drive_mounted: false,
@@ -73,9 +102,14 @@ export default function App() {
     developer_mode: null,
   });
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  settingsRef.current = settings;
+
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [hasKey, setHasKey] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [pullingRemote, setPullingRemote] = useState(false);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -99,9 +133,31 @@ export default function App() {
   const [devLogActive, setDevLogActive] = useState(false);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
 
+  const effectiveTheme: "dark" | "light" =
+    settings.theme_mode === "system" ? systemTheme : settings.theme_mode;
+
+  const activeAccentMeta =
+    ACCENTS.find((a) => a.id === settings.accent_color) ?? ACCENTS[0];
+  const accentHex = effectiveTheme === "light" ? activeAccentMeta.light : activeAccentMeta.dark;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = effectiveTheme;
+    document.documentElement.dataset.accent = settings.accent_color;
+  }, [effectiveTheme, settings.accent_color]);
+
   const showToast = (kind: "ok" | "err", text: string) => {
     setToast({ kind, text });
     setTimeout(() => setToast(null), 5000);
+  };
+
+  const persistSettings = async (next: AppSettings, toastMsg?: string) => {
+    setSettings(next);
+    try {
+      await invoke("save_settings", { settings: next });
+      if (toastMsg) showToast("ok", toastMsg);
+    } catch (e) {
+      showToast("err", String(e));
+    }
   };
 
   const refreshArchive = async () => {
@@ -130,20 +186,48 @@ export default function App() {
     }
   };
 
+  const handleSync = async () => {
+    setSyncing(true);
+    try {
+      const rep = await invoke<SyncReport>("run_sync");
+      setSyncReport(rep);
+      await refreshWorkouts();
+      await refreshArchive();
+      showToast(
+        rep.errors.length ? "err" : "ok",
+        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}`
+      );
+    } catch (e) {
+      showToast("err", String(e));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   useEffect(() => {
     invoke<WatchStatus>("get_watch_status").then(setStatus).catch(() => {});
-    invoke<AppSettings>("get_settings").then(setSettings).catch(() => {});
+    invoke<AppSettings>("get_settings")
+      .then((s) => setSettings({ ...DEFAULT_SETTINGS, ...s }))
+      .catch(() => {});
     invoke<boolean>("has_intervals_key").then(setHasKey).catch(() => {});
+    invoke<boolean>("get_autostart_enabled").then(setAutostartEnabled).catch(() => {});
     refreshArchive();
 
     const unlistenStatus = listen<WatchStatus>("watch-status", (ev) => {
       setStatus(ev.payload);
+    });
+    const unlistenConnected = listen<WatchStatus>("watch-connected", () => {
+      if (settingsRef.current.auto_sync_on_connect) {
+        showToast("ok", "UNA Watch detected — starting automatic sync...");
+        handleSync();
+      }
     });
     const unlistenLog = listen<string>("watch-log", (ev) => {
       setDevLogText((prev) => (prev + ev.payload).slice(-40_000));
     });
     return () => {
       unlistenStatus.then((f) => f());
+      unlistenConnected.then((f) => f());
       unlistenLog.then((f) => f());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -172,30 +256,28 @@ export default function App() {
     }
   }, [devLogText]);
 
-  const handleSync = async () => {
-    setSyncing(true);
-    try {
-      const rep = await invoke<SyncReport>("run_sync");
-      setSyncReport(rep);
-      await refreshWorkouts();
-      await refreshArchive();
-      showToast(
-        rep.errors.length ? "err" : "ok",
-        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}`
-      );
-    } catch (e) {
-      showToast("err", String(e));
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const handleEject = async () => {
     try {
       const msg = await invoke<string>("eject_watch");
       showToast("ok", msg);
     } catch (e) {
       showToast("err", String(e));
+    }
+  };
+
+  const handlePullPastFromIntervals = async (daysBack: number) => {
+    setPullingRemote(true);
+    try {
+      const rep = await invoke<PullRemoteReport>("pull_intervals_activities", { daysBack });
+      await refreshArchive();
+      showToast(
+        "ok",
+        `Pulled ${rep.imported_fit} FIT + ${rep.imported_summary} summary activities (${rep.skipped_existing} already archived).`
+      );
+    } catch (e) {
+      showToast("err", String(e));
+    } finally {
+      setPullingRemote(false);
     }
   };
 
@@ -358,9 +440,7 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">
-            <Flame size={17} />
-          </div>
+          <BlazeLogo size={32} />
           <div>
             <h1>Blaze</h1>
             <span>UNA Watch Companion</span>
@@ -487,7 +567,7 @@ export default function App() {
                 className={`tab ${workoutTab === "upcoming" ? "active" : ""}`}
                 onClick={() => setWorkoutTab("upcoming")}
               >
-                Upcoming & Library
+                Upcoming &amp; Library
               </button>
               <button
                 className={`tab ${workoutTab === "past" ? "active" : ""}`}
@@ -581,9 +661,19 @@ export default function App() {
                 <h2>Activities</h2>
                 <p>Permanent local archive of completed watch runs, splits, maps, and exports.</p>
               </div>
-              <button className="btn" onClick={handleImportActivity}>
-                <Upload size={14} /> Import FIT / TCX
-              </button>
+              <div className="row">
+                <button
+                  className="btn"
+                  disabled={!hasKey || pullingRemote}
+                  onClick={() => handlePullPastFromIntervals(30)}
+                >
+                  <Download size={14} />
+                  {pullingRemote ? "Pulling..." : "Pull Past 30d"}
+                </button>
+                <button className="btn" onClick={handleImportActivity}>
+                  <Upload size={14} /> Import FIT / TCX
+                </button>
+              </div>
             </div>
 
             {weeklyTotals.length > 0 && (
@@ -605,16 +695,17 @@ export default function App() {
                         ),
                       }))}
                     >
-                      <XAxis dataKey="week" stroke="#8b95a7" fontSize={11} />
-                      <YAxis stroke="#8b95a7" fontSize={11} />
+                      <XAxis dataKey="week" stroke="var(--muted)" fontSize={11} />
+                      <YAxis stroke="var(--muted)" fontSize={11} />
                       <Tooltip
                         contentStyle={{
-                          background: "#191d24",
-                          border: "1px solid #2a313e",
+                          background: "var(--tooltip-bg)",
+                          border: "1px solid var(--border)",
                           borderRadius: 8,
+                          color: "var(--text)",
                         }}
                       />
-                      <Bar dataKey="dist" fill="#f97316" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="dist" fill={accentHex} radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -625,7 +716,7 @@ export default function App() {
               <div className="list">
                 {activities.length === 0 && (
                   <div className="card muted">
-                    No archived activities yet. Connect your watch and click Sync Now, or import a FIT/TCX file.
+                    No archived activities yet. Connect your watch and click Sync Now, pull past runs from Intervals.icu, or import a FIT/TCX file.
                   </div>
                 )}
                 {activities.map((a) => (
@@ -636,7 +727,10 @@ export default function App() {
                   >
                     <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
                       <strong>{a.name}</strong>
-                      {a.uploaded_intervals && <span className="pill ok">Intervals</span>}
+                      <div className="row" style={{ gap: 4 }}>
+                        {a.raw_format === "remote" && <span className="pill">Summary</span>}
+                        {a.uploaded_intervals && <span className="pill ok">Intervals</span>}
+                      </div>
                     </div>
                     <span className="muted tabular">
                       {formatDate(a.started_at)} · {formatDistance(a.distance_m, settings.units)} ·{" "}
@@ -662,24 +756,26 @@ export default function App() {
                           {formatDate(selectedActivity.started_at)} · {selectedActivity.sport}
                         </span>
                       </div>
-                      <div className="row">
-                        <button
-                          className="btn sm"
-                          disabled={!hasKey || selectedActivity.raw_format !== "fit"}
-                          onClick={handleUploadIntervals}
-                        >
-                          <Upload size={13} /> Intervals.icu
-                        </button>
-                        <button className="btn sm" onClick={() => handleExportActivity("fit")}>
-                          <Download size={13} /> FIT
-                        </button>
-                        <button className="btn sm" onClick={() => handleExportActivity("gpx")}>
-                          GPX
-                        </button>
-                        <button className="btn sm" onClick={() => handleExportActivity("tcx")}>
-                          TCX
-                        </button>
-                      </div>
+                      {selectedActivity.raw_format !== "remote" && (
+                        <div className="row">
+                          <button
+                            className="btn sm"
+                            disabled={!hasKey || selectedActivity.raw_format !== "fit"}
+                            onClick={handleUploadIntervals}
+                          >
+                            <Upload size={13} /> Intervals.icu
+                          </button>
+                          <button className="btn sm" onClick={() => handleExportActivity("fit")}>
+                            <Download size={13} /> FIT
+                          </button>
+                          <button className="btn sm" onClick={() => handleExportActivity("gpx")}>
+                            GPX
+                          </button>
+                          <button className="btn sm" onClick={() => handleExportActivity("tcx")}>
+                            TCX
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     <div className="kpi-grid tabular">
@@ -703,22 +799,42 @@ export default function App() {
                       </div>
                     </div>
 
-                    {selectedActivity.has_gps && <RouteMap points={activityDetail.trackpoints} />}
+                    {selectedActivity.raw_format === "remote" && (
+                      <div className="banner">
+                        Summary synced from Intervals.icu (original FIT file was not available from the API).
+                      </div>
+                    )}
+
+                    {selectedActivity.has_gps && (
+                      <RouteMap
+                        points={activityDetail.trackpoints}
+                        theme={effectiveTheme}
+                        accentHex={accentHex}
+                      />
+                    )}
 
                     {chartData.length > 1 && (
                       <div style={{ width: "100%", height: 180 }}>
                         <ResponsiveContainer>
                           <LineChart data={chartData}>
-                            <XAxis dataKey="min" stroke="#8b95a7" fontSize={11} unit="m" />
-                            <YAxis stroke="#8b95a7" fontSize={11} />
+                            <XAxis dataKey="min" stroke="var(--muted)" fontSize={11} unit="m" />
+                            <YAxis stroke="var(--muted)" fontSize={11} />
                             <Tooltip
                               contentStyle={{
-                                background: "#191d24",
-                                border: "1px solid #2a313e",
+                                background: "var(--tooltip-bg)",
+                                border: "1px solid var(--border)",
                                 borderRadius: 8,
+                                color: "var(--text)",
                               }}
                             />
-                            <Line type="monotone" dataKey="hr" stroke="#ef4444" dot={false} strokeWidth={2} name="HR (bpm)" />
+                            <Line
+                              type="monotone"
+                              dataKey="hr"
+                              stroke="#ef4444"
+                              dot={false}
+                              strokeWidth={2}
+                              name="HR (bpm)"
+                            />
                           </LineChart>
                         </ResponsiveContainer>
                       </div>
@@ -764,36 +880,41 @@ export default function App() {
                       </div>
                     )}
 
-                    <div>
-                      <h4 style={{ margin: "6px 0" }}>
-                        Splits ({settings.units === "mi" ? "Mile" : "Kilometre"})
-                      </h4>
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>#</th>
-                            <th>Distance</th>
-                            <th>Time</th>
-                            <th>Pace</th>
-                            <th>Avg HR</th>
-                          </tr>
-                        </thead>
-                        <tbody className="tabular">
-                          {(settings.units === "mi"
-                            ? activityDetail.splits_mi
-                            : activityDetail.splits_km
-                          ).map((sp) => (
-                            <tr key={sp.index}>
-                              <td>{sp.index}</td>
-                              <td>{formatDistance(sp.distance_m, settings.units)}</td>
-                              <td>{formatDurationMs(sp.duration_s * 1000)}</td>
-                              <td>{formatPace(sp.avg_speed_mps, settings.units)}</td>
-                              <td>{sp.avg_hr ?? "--"}</td>
+                    {(settings.units === "mi"
+                      ? activityDetail.splits_mi
+                      : activityDetail.splits_km
+                    ).length > 0 && (
+                      <div>
+                        <h4 style={{ margin: "6px 0" }}>
+                          Splits ({settings.units === "mi" ? "Mile" : "Kilometre"})
+                        </h4>
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>#</th>
+                              <th>Distance</th>
+                              <th>Time</th>
+                              <th>Pace</th>
+                              <th>Avg HR</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody className="tabular">
+                            {(settings.units === "mi"
+                              ? activityDetail.splits_mi
+                              : activityDetail.splits_km
+                            ).map((sp) => (
+                              <tr key={sp.index}>
+                                <td>{sp.index}</td>
+                                <td>{formatDistance(sp.distance_m, settings.units)}</td>
+                                <td>{formatDurationMs(sp.duration_s * 1000)}</td>
+                                <td>{formatPace(sp.avg_speed_mps, settings.units)}</td>
+                                <td>{sp.avg_hr ?? "--"}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -883,7 +1004,7 @@ export default function App() {
 
             {devMem && (
               <div className="card">
-                <h3 style={{ marginTop: 0 }}>Memory & Task Stacks</h3>
+                <h3 style={{ marginTop: 0 }}>Memory &amp; Task Stacks</h3>
                 <div className="kpi-grid tabular" style={{ marginBottom: 14 }}>
                   {devMem.sys_heap && (
                     <div className="kpi">
@@ -962,17 +1083,10 @@ export default function App() {
                 <h3 style={{ margin: 0 }}>Live Watch Log</h3>
                 <div className="row">
                   <input
+                    className="inline-input"
                     placeholder="Filter logs..."
                     value={devLogFilter}
                     onChange={(e) => setDevLogFilter(e.target.value)}
-                    style={{
-                      background: "#212630",
-                      border: "1px solid #2a313e",
-                      borderRadius: 8,
-                      padding: "5px 9px",
-                      color: "#eef1f6",
-                      fontSize: 12,
-                    }}
                   />
                   <button className="btn sm" onClick={() => setDevLogText("")}>
                     Clear
@@ -994,8 +1108,75 @@ export default function App() {
             <div className="page-header">
               <div>
                 <h2>Settings</h2>
-                <p>Configure training providers and display preferences.</p>
+                <p>Appearance, automation, training providers, and display preferences.</p>
               </div>
+            </div>
+
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <h3 style={{ margin: 0 }}>Appearance</h3>
+              <div className="field">
+                <label>Theme Mode</label>
+                <div className="tabs">
+                  {(["system", "dark", "light"] as ThemeMode[]).map((m) => (
+                    <button
+                      key={m}
+                      className={`tab ${settings.theme_mode === m ? "active" : ""}`}
+                      onClick={() => persistSettings({ ...settings, theme_mode: m })}
+                    >
+                      {m[0].toUpperCase() + m.slice(1)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="field">
+                <label>Accent Color</label>
+                <div className="swatch-grid">
+                  {ACCENTS.map((a) => (
+                    <button
+                      key={a.id}
+                      className={`swatch-btn ${settings.accent_color === a.id ? "active" : ""}`}
+                      onClick={() => persistSettings({ ...settings, accent_color: a.id })}
+                    >
+                      <span
+                        className="swatch-dot"
+                        style={{ background: effectiveTheme === "light" ? a.light : a.dark }}
+                      />
+                      {a.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <h3 style={{ margin: 0 }}>Automation</h3>
+              <label className="row" style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.auto_sync_on_connect}
+                  onChange={(e) =>
+                    persistSettings({ ...settings, auto_sync_on_connect: e.target.checked })
+                  }
+                />
+                Automatically sync when UNA Watch connects over USB
+              </label>
+              <label className="row" style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={autostartEnabled}
+                  onChange={async (e) => {
+                    const next = e.target.checked;
+                    try {
+                      await invoke("set_autostart_enabled", { enabled: next });
+                      setAutostartEnabled(next);
+                      showToast("ok", next ? "Launch at login enabled." : "Launch at login disabled.");
+                    } catch (err) {
+                      showToast("err", String(err));
+                    }
+                  }}
+                />
+                Launch Blaze automatically at login
+              </label>
             </div>
 
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -1015,7 +1196,7 @@ export default function App() {
                 />
               </div>
               <div className="field">
-                <label>API Key (stored securely in macOS Keychain)</label>
+                <label>API Key (stored securely in OS Keychain)</label>
                 <div className="row">
                   <input
                     type="password"
@@ -1069,7 +1250,7 @@ export default function App() {
                   />
                 </div>
                 <div className="field">
-                  <label>Auto-prune past workouts (days)</label>
+                  <label>Retention window (past days)</label>
                   <input
                     type="number"
                     min={1}
@@ -1112,10 +1293,7 @@ export default function App() {
               <div>
                 <button
                   className="btn primary"
-                  onClick={async () => {
-                    await invoke("save_settings", { settings });
-                    showToast("ok", "Settings saved.");
-                  }}
+                  onClick={() => persistSettings(settings, "Settings saved.")}
                 >
                   Save Settings
                 </button>

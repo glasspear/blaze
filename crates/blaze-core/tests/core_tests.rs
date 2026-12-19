@@ -564,3 +564,98 @@ async fn activity_fit_parse_and_pull_sync() {
     let rep2 = sync_all(&transport, &store, None, today).await.unwrap();
     assert_eq!(rep2.activities_pulled, 0);
 }
+
+#[test]
+fn settings_persist_theme_accent_and_autosync() {
+    let data_dir = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+    let defaults = store.get_settings().unwrap();
+    assert_eq!(defaults.theme_mode, "system");
+    assert_eq!(defaults.accent_color, "pine");
+    assert!(defaults.auto_sync_on_connect);
+
+    let mut updated = defaults;
+    updated.theme_mode = "light".into();
+    updated.accent_color = "violet".into();
+    updated.auto_sync_on_connect = false;
+    store.save_settings(&updated).unwrap();
+
+    let loaded = store.get_settings().unwrap();
+    assert_eq!(loaded.theme_mode, "light");
+    assert_eq!(loaded.accent_color, "violet");
+    assert!(!loaded.auto_sync_on_connect);
+}
+
+#[test]
+fn remote_summary_ingests_and_deduplicates() {
+    let data_dir = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+
+    let added = store
+        .ingest_remote_summary(
+            "intervals_icu",
+            "i999",
+            Some("2026-12-10T07:00:00Z"),
+            "Past Tempo Run",
+            "run",
+            1_800_000,
+            1_800_000,
+            6000.0,
+            Some(152),
+            Some(168),
+            Some(3.33),
+            Some(45.0),
+            Some(410),
+        )
+        .unwrap();
+    assert!(added.is_some());
+    assert!(store.has_remote_upload("intervals_icu", "i999").unwrap());
+
+    // Duplicate remote ID is ignored
+    let dup = store
+        .ingest_remote_summary(
+            "intervals_icu",
+            "i999",
+            Some("2026-12-10T07:00:00Z"),
+            "Past Tempo Run",
+            "run",
+            1_800_000,
+            1_800_000,
+            6000.0,
+            Some(152),
+            Some(168),
+            Some(3.33),
+            Some(45.0),
+            Some(410),
+        )
+        .unwrap();
+    assert!(dup.is_none());
+
+    let detail = store.load_activity_detail(&added.unwrap().id).unwrap();
+    assert_eq!(detail.name, "Past Tempo Run");
+    assert!((detail.distance_m - 6000.0).abs() < 0.1);
+}
+
+#[test]
+fn haversine_computes_splits_without_record_distance() {
+    use blaze_core::fit::activity_reader::haversine_m;
+    let d = haversine_m(45.0, -64.5, 45.01, -64.5);
+    assert!(d > 1050.0 && d < 1150.0, "expected ~1112m, got {d}");
+}
+
+#[tokio::test]
+async fn pull_activities_surfaces_corrupt_fit_warning() {
+    let watch_dir = TempDir::new().unwrap();
+    let data_dir = TempDir::new().unwrap();
+    let transport = UsbMassStorageTransport::new(watch_dir.path().to_path_buf());
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+    transport
+        .write_file("/Apps/Running/Activity/202612/bad.fit", b"not-a-fit-file")
+        .unwrap();
+
+    let today = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    let rep = sync_all(&transport, &store, None, today).await.unwrap();
+    assert_eq!(rep.activities_pulled, 0);
+    assert_eq!(rep.warnings.len(), 1);
+    assert!(rep.warnings[0].contains("bad.fit"));
+}

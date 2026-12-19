@@ -46,7 +46,7 @@ fn read_unsigned(bytes: &[u8], base_type: u8, big_endian: bool) -> Option<u32> {
         };
         v = (v << 8) | b as u32;
     }
-    let z_type = matches!(bt, 10 | 11 | 12);
+    let z_type = matches!(bt, 10..=12);
     let all_ones = if elem_size == 4 {
         u32::MAX
     } else {

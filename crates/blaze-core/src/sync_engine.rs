@@ -78,15 +78,36 @@ fn collect_fit_files_recursive(
     Ok(())
 }
 
-/// Pull completed `.fit` activities from `/Apps/*/Activity` into the local archive.
-pub fn pull_activities(transport: &dyn WatchTransport, store: &ArchiveStore) -> Result<usize> {
+/// Pull completed `.fit` activities from `/Apps/*/[Aa]ctivit(y|ies)` and `/Activity`
+/// into the local archive, returning `(pulled_count, warnings)`.
+pub fn pull_activities(
+    transport: &dyn WatchTransport,
+    store: &ArchiveStore,
+) -> Result<(usize, Vec<String>)> {
     let mut pulled = 0usize;
-    let apps = transport.list_dir("/Apps")?;
-    for app in apps {
-        if !app.is_dir {
-            continue;
+    let mut warnings = Vec::new();
+    let mut act_dirs = vec!["/Activity".to_string(), "/Activities".to_string()];
+
+    if let Ok(apps) = transport.list_dir("/Apps") {
+        for app in apps {
+            if !app.is_dir {
+                continue;
+            }
+            if let Ok(children) = transport.list_dir(&app.path) {
+                for child in children {
+                    if !child.is_dir {
+                        continue;
+                    }
+                    let lower = child.name.to_lowercase();
+                    if lower == "activity" || lower == "activities" {
+                        act_dirs.push(child.path);
+                    }
+                }
+            }
         }
-        let act_dir = format!("{}/Activity", app.path);
+    }
+
+    for act_dir in act_dirs {
         let mut files = Vec::new();
         if collect_fit_files_recursive(transport, &act_dir, &mut files).is_err() {
             continue;
@@ -94,7 +115,10 @@ pub fn pull_activities(transport: &dyn WatchTransport, store: &ArchiveStore) -> 
         for path in files {
             let bytes = match transport.read_file(&path) {
                 Ok(b) => b,
-                Err(_) => continue,
+                Err(e) => {
+                    warnings.push(format!("Read '{path}': {e}"));
+                    continue;
+                }
             };
             let fallback = path
                 .rsplit('/')
@@ -103,12 +127,96 @@ pub fn pull_activities(transport: &dyn WatchTransport, store: &ArchiveStore) -> 
                 .trim_end_matches(".fit")
                 .trim_end_matches(".FIT")
                 .to_string();
-            if let Ok(Some(_)) = store.ingest_fit_bytes(&bytes, &path, &fallback) {
-                pulled += 1;
+            match store.ingest_fit_bytes(&bytes, &path, &fallback) {
+                Ok(Some(_)) => pulled += 1,
+                Ok(None) => {}
+                Err(e) => warnings.push(format!("Parse '{path}': {e}")),
             }
         }
     }
-    Ok(pulled)
+    Ok((pulled, warnings))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PullRemoteReport {
+    pub fetched: usize,
+    pub imported_fit: usize,
+    pub imported_summary: usize,
+    pub skipped_existing: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Pull historical completed activities from Intervals.icu into the local archive.
+pub async fn pull_intervals_activities(
+    store: &ArchiveStore,
+    provider: &crate::providers::IntervalsProvider,
+    days_back: u32,
+    today: NaiveDate,
+) -> Result<PullRemoteReport> {
+    let oldest = today - Duration::days(days_back.max(1) as i64);
+    let remote_list = provider.fetch_past_activities(oldest, today).await?;
+    let mut report = PullRemoteReport {
+        fetched: remote_list.len(),
+        ..Default::default()
+    };
+
+    for item in remote_list {
+        if store.has_remote_upload("intervals_icu", &item.remote_id)? {
+            report.skipped_existing += 1;
+            continue;
+        }
+        match provider.download_activity_fit(&item.remote_id).await {
+            Ok(Some(bytes)) => {
+                let source = format!("intervals_icu://{}", item.remote_id);
+                match store.ingest_fit_bytes(&bytes, &source, &item.name) {
+                    Ok(Some(summary)) => {
+                        let _ = store.mark_uploaded(&summary.id, "intervals_icu", &item.remote_id);
+                        report.imported_fit += 1;
+                        continue;
+                    }
+                    Ok(None) => {
+                        report.skipped_existing += 1;
+                        continue;
+                    }
+                    Err(e) => {
+                        report
+                            .warnings
+                            .push(format!("FIT parse '{}': {e} (saving summary instead)", item.name));
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                report
+                    .warnings
+                    .push(format!("FIT download '{}': {e}", item.name));
+            }
+        }
+
+        match store.ingest_remote_summary(
+            "intervals_icu",
+            &item.remote_id,
+            item.started_at.as_deref(),
+            &item.name,
+            &item.sport,
+            item.duration_ms,
+            item.elapsed_ms,
+            item.distance_m,
+            item.avg_hr,
+            item.max_hr,
+            item.avg_speed_mps,
+            item.ascent_m,
+            item.calories,
+        ) {
+            Ok(Some(_)) => report.imported_summary += 1,
+            Ok(None) => report.skipped_existing += 1,
+            Err(e) => report
+                .warnings
+                .push(format!("Summary save '{}': {e}", item.name)),
+        }
+    }
+
+    Ok(report)
 }
 
 /// Scan `/Workouts` and `/Workouts/Schedule` on the watch and decode each FIT workout.
@@ -197,7 +305,9 @@ pub async fn sync_all(
     let mut report = SyncReport::default();
 
     // 1. Pull completed activities from watch
-    report.activities_pulled = pull_activities(transport, store)?;
+    let (pulled_count, pull_warnings) = pull_activities(transport, store)?;
+    report.activities_pulled = pulled_count;
+    report.warnings.extend(pull_warnings);
 
     // 2. Provider sync (upload new activities + push upcoming workouts)
     if let Some(prov) = provider {
@@ -228,8 +338,8 @@ pub async fn sync_all(
             }
         }
 
-        // 2b. Fetch upcoming workouts
-        let oldest = today - Duration::days(1);
+        // 2b. Fetch past (within retention window) + upcoming workouts
+        let oldest = today - Duration::days(settings.prune_after_days as i64);
         let newest = today + Duration::days(settings.sync_days_ahead as i64);
         match prov.fetch_planned_workouts(oldest, newest).await {
             Ok(planned) => {
@@ -314,11 +424,9 @@ pub async fn sync_all(
             continue;
         }
         if let Some(d) = parse_schedule_date_from_filename(&entry.name) {
-            if d < cutoff {
-                if transport.delete_file(&entry.path).is_ok() {
-                    let _ = store.delete_synced_workout(&entry.path);
-                    report.workouts_removed += 1;
-                }
+            if d < cutoff && transport.delete_file(&entry.path).is_ok() {
+                let _ = store.delete_synced_workout(&entry.path);
+                report.workouts_removed += 1;
             }
         }
     }

@@ -202,7 +202,7 @@ impl WatchTransport for UsbMassStorageTransport {
                 modified_ns,
             });
         }
-        entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        entries.sort_by_key(|a| a.name.to_lowercase());
         Ok(entries)
     }
 

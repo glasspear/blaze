@@ -10,6 +10,7 @@ chrono = { version = "0.4", features = ["serde"] }
 crc32fast = "1.4"
 directories = "6"
 fitparser = "0.10"
+flate2 = "1.0"
 quick-xml = "0.37"
 regex = "1.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }

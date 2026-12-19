@@ -1,9 +1,12 @@
 //! Intervals.icu REST API provider (Basic Auth: `API_KEY:<key>`).
 
+use std::io::Read;
+
 use async_trait::async_trait;
 use chrono::NaiveDate;
+use flate2::read::GzDecoder;
 use reqwest::multipart::{Form, Part};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{BlazeError, Result};
@@ -23,6 +26,22 @@ pub struct IntervalsProvider {
     api_key: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteActivitySummary {
+    pub remote_id: String,
+    pub started_at: Option<String>,
+    pub name: String,
+    pub sport: String,
+    pub duration_ms: u64,
+    pub elapsed_ms: u64,
+    pub distance_m: f64,
+    pub avg_hr: Option<u8>,
+    pub max_hr: Option<u8>,
+    pub avg_speed_mps: Option<f64>,
+    pub ascent_m: Option<f64>,
+    pub calories: Option<u32>,
+}
+
 impl IntervalsProvider {
     pub fn new(athlete_id: String, api_key: String) -> Self {
         Self::with_base_url(DEFAULT_INTERVALS_BASE_URL.to_string(), athlete_id, api_key)
@@ -39,6 +58,143 @@ impl IntervalsProvider {
             base_url: base_url.trim_end_matches('/').to_string(),
             athlete_id,
             api_key,
+        }
+    }
+
+    pub async fn fetch_past_activities(
+        &self,
+        oldest: NaiveDate,
+        newest: NaiveDate,
+    ) -> Result<Vec<RemoteActivitySummary>> {
+        let url = format!(
+            "{}/athlete/{}/activities?oldest={}&newest={}",
+            self.base_url,
+            self.athlete_id,
+            oldest.format("%Y-%m-%d"),
+            newest.format("%Y-%m-%d"),
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .basic_auth("API_KEY", Some(&self.api_key))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(BlazeError::Provider {
+                provider: self.display_name().into(),
+                message: format!("Failed to fetch past activities: HTTP {}", resp.status()),
+            });
+        }
+
+        let items: Vec<Value> = resp.json().await?;
+        let mut out = Vec::new();
+        for item in items {
+            let Some(id_val) = item.get("id") else {
+                continue;
+            };
+            let remote_id = value_id_to_string(id_val);
+            let started_at = item
+                .get("start_date_local")
+                .or_else(|| item.get("start_date"))
+                .and_then(|v| v.as_str())
+                .map(|s| {
+                    if s.ends_with('Z') || s.contains('+') {
+                        s.to_string()
+                    } else {
+                        format!("{s}Z")
+                    }
+                });
+            let name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Activity")
+                .to_string();
+            let sport = item
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("running")
+                .to_lowercase();
+            let moving_s = item.get("moving_time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let elapsed_s = item
+                .get("elapsed_time")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(moving_s);
+            let distance_m = item.get("distance").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let avg_hr = item
+                .get("average_heartrate")
+                .and_then(|v| v.as_f64())
+                .map(|v| v.round().clamp(0.0, 255.0) as u8);
+            let max_hr = item
+                .get("max_heartrate")
+                .and_then(|v| v.as_f64())
+                .map(|v| v.round().clamp(0.0, 255.0) as u8);
+            let avg_speed_mps = item
+                .get("average_speed")
+                .and_then(|v| v.as_f64())
+                .filter(|v| *v > 0.0)
+                .or_else(|| {
+                    if moving_s > 0.0 && distance_m > 0.0 {
+                        Some(distance_m / moving_s)
+                    } else {
+                        None
+                    }
+                });
+            let ascent_m = item.get("total_elevation_gain").and_then(|v| v.as_f64());
+            let calories = item
+                .get("calories")
+                .and_then(|v| v.as_f64())
+                .map(|v| v.round().max(0.0) as u32);
+
+            out.push(RemoteActivitySummary {
+                remote_id,
+                started_at,
+                name,
+                sport,
+                duration_ms: (moving_s * 1000.0).round() as u64,
+                elapsed_ms: (elapsed_s * 1000.0).round() as u64,
+                distance_m,
+                avg_hr,
+                max_hr,
+                avg_speed_mps,
+                ascent_m,
+                calories,
+            });
+        }
+        Ok(out)
+    }
+
+    pub async fn download_activity_fit(&self, remote_id: &str) -> Result<Option<Vec<u8>>> {
+        let url = format!("{}/activity/{}/file", self.base_url, remote_id);
+        let resp = self
+            .client
+            .get(&url)
+            .basic_auth("API_KEY", Some(&self.api_key))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Ok(None);
+        }
+        let raw = resp.bytes().await?.to_vec();
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        // Decompress gzip if Intervals.icu returned a .fit.gz payload
+        let bytes = if raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B {
+            let mut decoder = GzDecoder::new(&raw[..]);
+            let mut out = Vec::new();
+            if decoder.read_to_end(&mut out).is_err() {
+                return Ok(None);
+            }
+            out
+        } else {
+            raw
+        };
+        if bytes.len() >= 12 && &bytes[8..12] == b".FIT" {
+            Ok(Some(bytes))
+        } else {
+            Ok(None)
         }
     }
 
