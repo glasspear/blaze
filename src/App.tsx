@@ -110,12 +110,17 @@ export default function App() {
   const [hasKey, setHasKey] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [ejecting, setEjecting] = useState(false);
+  const [testingConn, setTestingConn] = useState(false);
+  const [connStatus, setConnStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [savedFeedback, setSavedFeedback] = useState(false);
   const [pullingRemote, setPullingRemote] = useState(false);
   const [backfillDays, setBackfillDays] = useState<number>(90);
   const [backfillReport, setBackfillReport] = useState<PullRemoteReport | null>(null);
   const [previewWorkouts, setPreviewWorkouts] = useState<PlannedWorkout[] | null>(null);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Workouts state
   const [workouts, setWorkouts] = useState<WatchWorkoutItem[]>([]);
@@ -151,7 +156,13 @@ export default function App() {
 
   const showToast = (kind: "ok" | "err", text: string) => {
     setToast({ kind, text });
-    setTimeout(() => setToast(null), 5000);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 6000);
   };
 
   const persistSettings = async (next: AppSettings, toastMsg?: string) => {
@@ -261,11 +272,14 @@ export default function App() {
   }, [devLogText]);
 
   const handleEject = async () => {
+    setEjecting(true);
     try {
       const msg = await invoke<string>("eject_watch");
       showToast("ok", msg);
     } catch (e) {
       showToast("err", String(e));
+    } finally {
+      setEjecting(false);
     }
   };
 
@@ -277,10 +291,14 @@ export default function App() {
       setBackfillReport(rep);
       await refreshArchive();
       showToast(
-        rep.warnings.length && rep.imported_fit === 0 && rep.imported_summary === 0
+        rep.warnings.length &&
+          rep.imported_fit === 0 &&
+          rep.imported_streams === 0 &&
+          rep.imported_summary === 0 &&
+          rep.upgraded === 0
           ? "err"
           : "ok",
-        `Pulled ${rep.imported_fit} FIT + ${rep.imported_summary} summary · ${rep.skipped_existing} existing` +
+        `Pulled ${rep.imported_fit} FIT, ${rep.imported_streams} streams, ${rep.imported_summary} summary · ${rep.upgraded} upgraded · ${rep.skipped_existing} existing` +
           (rep.skipped_strava > 0 ? ` · ${rep.skipped_strava} Strava-restricted` : "")
       );
     } catch (e) {
@@ -501,10 +519,10 @@ export default function App() {
           <button
             className="btn sm"
             style={{ width: "100%", justifyContent: "center" }}
-            disabled={!status.usb_drive_mounted}
+            disabled={!status.usb_drive_mounted || ejecting}
             onClick={handleEject}
           >
-            <Unplug size={13} /> Safe Eject
+            <Unplug size={13} /> {ejecting ? "Ejecting..." : "Safe Eject"}
           </button>
         </div>
 
@@ -540,8 +558,6 @@ export default function App() {
       </aside>
 
       <main className="main">
-        {toast && <div className={`banner ${toast.kind}`}>{toast.text}</div>}
-
         {view === "workouts" && (
           <>
             <div className="page-header">
@@ -747,7 +763,9 @@ export default function App() {
             {backfillReport && (
               <div className={`banner ${backfillReport.skipped_strava > 0 ? "" : "ok"} tabular`}>
                 Backfill complete: <strong>{backfillReport.imported_fit}</strong> FIT,{" "}
+                <strong>{backfillReport.imported_streams}</strong> streams,{" "}
                 <strong>{backfillReport.imported_summary}</strong> summary,{" "}
+                <strong>{backfillReport.upgraded}</strong> upgraded,{" "}
                 <strong>{backfillReport.skipped_existing}</strong> already archived
                 {backfillReport.skipped_strava > 0 && (
                   <>
@@ -816,6 +834,7 @@ export default function App() {
                       <strong>{a.name}</strong>
                       <div className="row" style={{ gap: 4 }}>
                         {a.raw_format === "remote" && <span className="pill">Summary</span>}
+                        {a.raw_format === "streams" && <span className="pill accent">Streams</span>}
                         {a.uploaded_intervals && <span className="pill ok">Intervals</span>}
                       </div>
                     </div>
@@ -852,9 +871,11 @@ export default function App() {
                           >
                             <Upload size={13} /> Intervals.icu
                           </button>
-                          <button className="btn sm" onClick={() => handleExportActivity("fit")}>
-                            <Download size={13} /> FIT
-                          </button>
+                          {selectedActivity.raw_format === "fit" && (
+                            <button className="btn sm" onClick={() => handleExportActivity("fit")}>
+                              <Download size={13} /> FIT
+                            </button>
+                          )}
                           <button className="btn sm" onClick={() => handleExportActivity("gpx")}>
                             GPX
                           </button>
@@ -888,7 +909,7 @@ export default function App() {
 
                     {selectedActivity.raw_format === "remote" && (
                       <div className="banner">
-                        Summary synced from Intervals.icu (original FIT file was not available from the API).
+                        Summary only from Intervals.icu. Re-run <strong>Backfill from Intervals.icu</strong> to upgrade this activity with GPS route, HR chart, and splits.
                       </div>
                     )}
 
@@ -1306,19 +1327,43 @@ export default function App() {
                   </button>
                   <button
                     className="btn"
-                    disabled={!hasKey}
+                    disabled={(!hasKey && !apiKeyInput.trim()) || testingConn}
                     onClick={async () => {
+                      setTestingConn(true);
+                      setConnStatus(null);
                       try {
+                        // Auto-save edited API key and Athlete ID before testing
+                        if (apiKeyInput.trim()) {
+                          await invoke("save_intervals_key", { apiKey: apiKeyInput.trim() });
+                          setApiKeyInput("");
+                          setHasKey(true);
+                        }
+                        await invoke("save_settings", { settings });
                         const acc = await invoke<ProviderAccount>("test_intervals_connection");
-                        showToast("ok", `Connected as ${acc.name} (${acc.id})`);
+                        const msg = `Connected as ${acc.name} (${acc.id})`;
+                        setConnStatus({ kind: "ok", text: msg });
+                        showToast("ok", msg);
                       } catch (e) {
-                        showToast("err", String(e));
+                        const msg = String(e);
+                        setConnStatus({ kind: "err", text: msg });
+                        showToast("err", msg);
+                      } finally {
+                        setTestingConn(false);
                       }
                     }}
                   >
-                    Test Connection
+                    {testingConn ? "Testing..." : "Test Connection"}
                   </button>
                 </div>
+                {connStatus && (
+                  <span
+                    className={`pill ${connStatus.kind === "ok" ? "ok" : "err"}`}
+                    style={{ alignSelf: "flex-start", marginTop: 4 }}
+                  >
+                    {connStatus.kind === "ok" ? "✓ " : "✗ "}
+                    {connStatus.text}
+                  </span>
+                )}
               </div>
               <div className="row" style={{ gap: 18 }}>
                 <div className="field">
@@ -1377,13 +1422,18 @@ export default function App() {
                 />
                 Automatically upload new watch activities to Intervals.icu during sync
               </label>
-              <div>
+              <div className="row">
                 <button
                   className="btn primary"
-                  onClick={() => persistSettings(settings, "Settings saved.")}
+                  onClick={async () => {
+                    await persistSettings(settings, "Settings saved.");
+                    setSavedFeedback(true);
+                    window.setTimeout(() => setSavedFeedback(false), 3000);
+                  }}
                 >
                   Save Settings
                 </button>
+                {savedFeedback && <span className="pill ok">Saved ✓</span>}
               </div>
             </div>
 
@@ -1399,6 +1449,18 @@ export default function App() {
           </>
         )}
       </main>
+      {toast && (
+        <div className={`banner toast-floating ${toast.kind}`} role="status">
+          <span>{toast.text}</span>
+          <button
+            className="toast-close"
+            onClick={() => setToast(null)}
+            aria-label="Dismiss notification"
+          >
+            ×
+          </button>
+        </div>
+      )}
     </div>
   );
 }

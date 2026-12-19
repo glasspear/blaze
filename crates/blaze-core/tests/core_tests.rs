@@ -828,3 +828,104 @@ fn synthesizes_fallback_workout_when_no_steps() {
     assert_eq!(w.steps[0].end, StepEnd::TimeMs { ms: 1_800_000 });
     assert!(encode_workout(&w).is_ok());
 }
+
+#[test]
+fn parses_intervals_streams_json() {
+    use blaze_core::providers::intervals::{parse_intervals_streams_json, RemoteActivitySummary};
+    let summary = RemoteActivitySummary {
+        remote_id: "i500".into(),
+        started_at: Some("2026-12-18T08:00:00Z".into()),
+        name: "Streamed Run".into(),
+        sport: "run".into(),
+        duration_ms: 600_000,
+        elapsed_ms: 600_000,
+        distance_m: 2000.0,
+        avg_hr: Some(150),
+        max_hr: Some(165),
+        avg_speed_mps: Some(3.33),
+        ascent_m: Some(18.0),
+        calories: Some(210),
+    };
+    let streams = json!([
+        { "type": "time", "data": [0, 300, 600] },
+        { "type": "latlng", "data": [[45.10, -64.50], [45.105, -64.505], [45.11, -64.51]] },
+        { "type": "distance", "data": [0.0, 1000.0, 2000.0] },
+        { "type": "heartrate", "data": [140, 152, 160] },
+        { "type": "altitude", "data": [40.0, 52.0, 46.0] },
+        { "type": "velocity_smooth", "data": [3.2, 3.35, 3.4] }
+    ]);
+    let parsed = parse_intervals_streams_json(&streams, &summary).expect("should parse streams");
+    assert_eq!(parsed.trackpoints.len(), 3);
+    assert_eq!(parsed.trackpoints[0].lat, Some(45.10));
+    assert_eq!(parsed.trackpoints[1].hr, Some(152));
+    assert_eq!(parsed.splits_km.len(), 2);
+}
+
+#[test]
+fn upgrades_remote_summary_to_fit_and_streams() {
+    use blaze_core::providers::intervals::{parse_intervals_streams_json, RemoteActivitySummary};
+    let data_dir = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+
+    let added = store
+        .ingest_remote_summary(
+            "intervals_icu",
+            "i777",
+            Some("2026-12-18T08:00:00Z"),
+            "Upgrade Test",
+            "run",
+            600_000,
+            600_000,
+            2000.0,
+            Some(150),
+            Some(160),
+            Some(3.33),
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+    let found = store.find_remote_only_activity("intervals_icu", "i777").unwrap();
+    assert_eq!(found.as_deref(), Some(added.id.as_str()));
+
+    let summary = RemoteActivitySummary {
+        remote_id: "i777".into(),
+        started_at: Some("2026-12-18T08:00:00Z".into()),
+        name: "Upgrade Test".into(),
+        sport: "run".into(),
+        duration_ms: 600_000,
+        elapsed_ms: 600_000,
+        distance_m: 2000.0,
+        avg_hr: Some(150),
+        max_hr: Some(160),
+        avg_speed_mps: Some(3.33),
+        ascent_m: None,
+        calories: None,
+    };
+    let streams = json!([
+        { "type": "time", "data": [0, 300, 600] },
+        { "type": "latlng", "data": [45.10, 45.105, 45.11], "data2": [-64.50, -64.505, -64.51] },
+        { "type": "distance", "data": [0.0, 1000.0, 2000.0] },
+        { "type": "heartrate", "data": [145, 150, 155] }
+    ]);
+    let parsed = parse_intervals_streams_json(&streams, &summary).unwrap();
+    store
+        .ingest_or_upgrade_streams("intervals_icu", "i777", Some(&added.id), &parsed)
+        .unwrap();
+
+    // No longer remote-only
+    assert!(store.find_remote_only_activity("intervals_icu", "i777").unwrap().is_none());
+    let detail = store.load_activity_detail(&added.id).unwrap();
+    assert_eq!(detail.trackpoints.len(), 3);
+    assert_eq!(detail.splits_km.len(), 2);
+
+    // Also upgrade to full FIT
+    let fit_bytes = build_sample_activity_fit();
+    store
+        .upgrade_activity_to_fit(&added.id, &fit_bytes, "Upgrade Test")
+        .unwrap();
+    let (raw_summary, _) = store.load_activity_raw(&added.id).unwrap();
+    assert_eq!(raw_summary.raw_format, "fit");
+    assert!(raw_summary.has_gps);
+}

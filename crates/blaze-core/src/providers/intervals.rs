@@ -3,16 +3,17 @@
 use std::io::Read;
 
 use async_trait::async_trait;
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use flate2::read::GzDecoder;
 use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{BlazeError, Result};
+use crate::fit::activity_reader::compute_splits;
 use crate::fit::model::{
-    FitSport, FitSubSport, StepEnd, StepIntensity, StepTarget, WorkoutProgram, WorkoutStep,
-    MAX_REPEAT_COUNT,
+    FitSport, FitSubSport, ParsedActivity, StepEnd, StepIntensity, StepTarget, TrackPoint,
+    WorkoutProgram, WorkoutStep, MAX_REPEAT_COUNT,
 };
 use crate::fit::workout_reader::decode_workout;
 use crate::providers::{PlannedWorkout, ProviderAccount, TrainingProvider, UploadResult};
@@ -133,6 +134,28 @@ impl IntervalsProvider {
         Ok(None)
     }
 
+    pub async fn download_activity_streams(
+        &self,
+        summary: &RemoteActivitySummary,
+    ) -> Result<Option<ParsedActivity>> {
+        let url = format!(
+            "{}/activity/{}/streams.json?types=time,latlng,heartrate,altitude,distance,velocity_smooth,cadence",
+            self.base_url, summary.remote_id
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .basic_auth("API_KEY", Some(&self.api_key))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Ok(None);
+        }
+        let val: Value = resp.json().await?;
+        Ok(parse_intervals_streams_json(&val, summary))
+    }
+
     fn is_supported_sport(sport_str: &str) -> bool {
         let s = sport_str.to_lowercase();
         s.is_empty()
@@ -249,6 +272,151 @@ pub fn parse_past_activities_json(items: &[Value]) -> PastActivitiesBatch {
         activities: out,
         skipped_strava,
     }
+}
+
+/// Build a full `ParsedActivity` (trackpoints, HR, pace, elevation, splits) from
+/// Intervals.icu's `/activity/{id}/streams.json` payload.
+pub fn parse_intervals_streams_json(
+    val: &Value,
+    summary: &RemoteActivitySummary,
+) -> Option<ParsedActivity> {
+    let arr = val.as_array()?;
+    let mut time: Vec<f64> = Vec::new();
+    let mut latlng: Vec<(Option<f64>, Option<f64>)> = Vec::new();
+    let mut hr: Vec<Option<u8>> = Vec::new();
+    let mut alt: Vec<Option<f64>> = Vec::new();
+    let mut dist: Vec<Option<f64>> = Vec::new();
+    let mut vel: Vec<Option<f64>> = Vec::new();
+    let mut cad: Vec<Option<u8>> = Vec::new();
+
+    for stream in arr {
+        let stype = stream.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(data) = stream.get("data").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        match stype {
+            "time" => {
+                time = data.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
+            }
+            "latlng" => {
+                // Intervals.icu returns either [[lat, lon], ...] OR { data: [lat...], data2: [lon...] }
+                if let Some(data2) = stream.get("data2").and_then(|v| v.as_array()) {
+                    latlng = data
+                        .iter()
+                        .zip(data2.iter())
+                        .map(|(a, b)| (a.as_f64(), b.as_f64()))
+                        .collect();
+                } else {
+                    latlng = data
+                        .iter()
+                        .map(|pair| {
+                            if let Some(p) = pair.as_array() {
+                                (
+                                    p.first().and_then(|v| v.as_f64()),
+                                    p.get(1).and_then(|v| v.as_f64()),
+                                )
+                            } else {
+                                (None, None)
+                            }
+                        })
+                        .collect();
+                }
+            }
+            "heartrate" => {
+                hr = data
+                    .iter()
+                    .map(|v| v.as_f64().map(|n| n.round().clamp(0.0, 255.0) as u8))
+                    .collect();
+            }
+            "altitude" => {
+                alt = data.iter().map(|v| v.as_f64()).collect();
+            }
+            "distance" => {
+                dist = data.iter().map(|v| v.as_f64()).collect();
+            }
+            "velocity_smooth" => {
+                vel = data.iter().map(|v| v.as_f64()).collect();
+            }
+            "cadence" => {
+                cad = data
+                    .iter()
+                    .map(|v| v.as_f64().map(|n| n.round().clamp(0.0, 255.0) as u8))
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+
+    let n = [time.len(), latlng.len(), hr.len(), alt.len(), dist.len(), vel.len()]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+    if n == 0 {
+        return None;
+    }
+
+    let started_at = summary
+        .started_at
+        .as_deref()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.with_timezone(&Utc));
+
+    let mut trackpoints = Vec::with_capacity(n);
+    for i in 0..n {
+        let elapsed_s = time.get(i).copied().unwrap_or(i as f64);
+        let timestamp = started_at.map(|s| s + chrono::Duration::milliseconds((elapsed_s * 1000.0).round() as i64));
+        let (lat, lon) = latlng.get(i).copied().unwrap_or((None, None));
+        trackpoints.push(TrackPoint {
+            timestamp,
+            elapsed_s,
+            lat,
+            lon,
+            distance_m: dist.get(i).copied().flatten(),
+            speed_mps: vel.get(i).copied().flatten(),
+            altitude_m: alt.get(i).copied().flatten(),
+            hr: hr.get(i).copied().flatten(),
+            cadence: cad.get(i).copied().flatten(),
+        });
+    }
+
+    let splits_km = compute_splits(&trackpoints, 1000.0);
+    let splits_mi = compute_splits(&trackpoints, 1609.344);
+
+    let distance_m = if summary.distance_m > 0.0 {
+        summary.distance_m
+    } else {
+        trackpoints
+            .iter()
+            .filter_map(|p| p.distance_m)
+            .fold(0.0, f64::max)
+    };
+    let duration_ms = if summary.duration_ms > 0 {
+        summary.duration_ms
+    } else {
+        (trackpoints.last().map(|p| p.elapsed_s).unwrap_or(0.0) * 1000.0).round() as u64
+    };
+
+    Some(ParsedActivity {
+        started_at,
+        name: summary.name.clone(),
+        sport: summary.sport.clone(),
+        subsport: "generic".into(),
+        duration_ms,
+        elapsed_ms: summary.elapsed_ms.max(duration_ms),
+        distance_m,
+        avg_hr: summary.avg_hr,
+        max_hr: summary.max_hr,
+        avg_speed_mps: summary.avg_speed_mps,
+        ascent_m: summary.ascent_m,
+        descent_m: None,
+        calories: summary.calories,
+        trackpoints,
+        laps: Vec::new(),
+        splits_km,
+        splits_mi,
+        step_compliance: Vec::new(),
+        has_workout: false,
+    })
 }
 
 #[derive(Debug, Deserialize)]

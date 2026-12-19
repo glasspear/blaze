@@ -140,7 +140,9 @@ pub fn pull_activities(
 pub struct PullRemoteReport {
     pub fetched: usize,
     pub imported_fit: usize,
+    pub imported_streams: usize,
     pub imported_summary: usize,
+    pub upgraded: usize,
     pub skipped_existing: usize,
     pub skipped_strava: usize,
     pub warnings: Vec<String>,
@@ -159,6 +161,8 @@ pub async fn preview_intervals_workouts(
 }
 
 /// Pull historical completed activities from Intervals.icu into the local archive.
+/// Tries `/fit-file`, `/file`, then `/streams.json` (map + HR + splits), then summary fallback.
+/// Automatically upgrades existing summary-only `remote` rows when richer data is available.
 pub async fn pull_intervals_activities(
     store: &ArchiveStore,
     provider: &crate::providers::IntervalsProvider,
@@ -181,12 +185,29 @@ pub async fn pull_intervals_activities(
     }
 
     for item in batch.activities {
-        if store.has_remote_upload("intervals_icu", &item.remote_id)? {
-            report.skipped_existing += 1;
-            continue;
-        }
-        match provider.download_activity_fit(&item.remote_id).await {
-            Ok(Some(bytes)) => {
+        let existing_remote_only_id = if store.has_remote_upload("intervals_icu", &item.remote_id)? {
+            match store.find_remote_only_activity("intervals_icu", &item.remote_id)? {
+                Some(id) => Some(id),
+                None => {
+                    report.skipped_existing += 1;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+
+        // 1. Try FIT download (/fit-file then /file)
+        if let Ok(Some(bytes)) = provider.download_activity_fit(&item.remote_id).await {
+            if let Some(ref existing_id) = existing_remote_only_id {
+                if store
+                    .upgrade_activity_to_fit(existing_id, &bytes, &item.name)
+                    .is_ok()
+                {
+                    report.upgraded += 1;
+                    continue;
+                }
+            } else {
                 let source = format!("intervals_icu://{}", item.remote_id);
                 match store.ingest_fit_bytes(&bytes, &source, &item.name) {
                     Ok(Some(summary)) => {
@@ -199,20 +220,42 @@ pub async fn pull_intervals_activities(
                         continue;
                     }
                     Err(e) => {
-                        report
-                            .warnings
-                            .push(format!("FIT parse '{}': {e} (saving summary instead)", item.name));
+                        report.warnings.push(format!(
+                            "FIT parse '{}': {e} (falling back to streams)",
+                            item.name
+                        ));
                     }
                 }
             }
-            Ok(None) => {}
-            Err(e) => {
-                report
-                    .warnings
-                    .push(format!("FIT download '{}': {e}", item.name));
+        }
+
+        // 2. Try streams.json (GPS route, HR, pace, elevation, splits)
+        if let Ok(Some(parsed)) = provider.download_activity_streams(&item).await {
+            if store
+                .ingest_or_upgrade_streams(
+                    "intervals_icu",
+                    &item.remote_id,
+                    existing_remote_only_id.as_deref(),
+                    &parsed,
+                )
+                .is_ok()
+            {
+                if existing_remote_only_id.is_some() {
+                    report.upgraded += 1;
+                } else {
+                    report.imported_streams += 1;
+                }
+                continue;
             }
         }
 
+        // If already stored as a summary and neither FIT nor streams were available, skip.
+        if existing_remote_only_id.is_some() {
+            report.skipped_existing += 1;
+            continue;
+        }
+
+        // 3. Fallback to summary-only record
         match store.ingest_remote_summary(
             "intervals_icu",
             &item.remote_id,

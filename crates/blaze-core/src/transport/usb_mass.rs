@@ -67,24 +67,50 @@ pub fn detect_watch_volume() -> Option<PathBuf> {
 pub fn eject_volume(root: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        let _ = Command::new("sync").status();
+        let sync_bin = if Path::new("/bin/sync").exists() {
+            "/bin/sync"
+        } else {
+            "sync"
+        };
+        let _ = Command::new(sync_bin).status();
     }
 
     #[cfg(target_os = "macos")]
     {
-        let status = Command::new("diskutil")
-            .arg("eject")
-            .arg(root)
-            .output()
-            .map_err(|e| BlazeError::Command(format!("Failed to run diskutil eject: {e}")))?;
-        if !status.status.success() {
-            let stderr = String::from_utf8_lossy(&status.stderr);
-            return Err(BlazeError::Command(format!(
-                "diskutil eject failed: {}",
-                stderr.trim()
-            )));
+        let diskutil = if Path::new("/usr/sbin/diskutil").exists() {
+            "/usr/sbin/diskutil"
+        } else {
+            "diskutil"
+        };
+
+        let run_diskutil = |sub: &str| -> std::result::Result<(), String> {
+            let out = Command::new(diskutil)
+                .arg(sub)
+                .arg(root)
+                .output()
+                .map_err(|e| format!("Failed to run diskutil {sub}: {e}"))?;
+            if out.status.success() || !root.exists() {
+                return Ok(());
+            }
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let msg = match (stdout.is_empty(), stderr.is_empty()) {
+                (false, false) => format!("{stdout} ({stderr})"),
+                (false, true) => stdout,
+                (true, false) => stderr,
+                (true, true) => format!("exit status {}", out.status),
+            };
+            Err(format!("diskutil {sub} failed: {msg}"))
+        };
+
+        if run_diskutil("eject").is_ok() {
+            return Ok(());
         }
-        Ok(())
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        match run_diskutil("unmount") {
+            Ok(()) => Ok(()),
+            Err(e) => Err(BlazeError::Command(e)),
+        }
     }
 
     #[cfg(target_os = "linux")]

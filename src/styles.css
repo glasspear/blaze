@@ -371,6 +371,34 @@ html, body, #root {
   border-left-color: var(--ok);
 }
 
+.toast-floating {
+  position: fixed;
+  bottom: 20px;
+  right: 24px;
+  z-index: 9999;
+  max-width: 460px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.toast-close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.toast-close:hover {
+  color: var(--text);
+}
+
 .split-grid {
   display: grid;
   grid-template-columns: 360px 1fr;

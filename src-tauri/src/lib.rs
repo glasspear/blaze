@@ -37,6 +37,14 @@ pub struct WatchStatus {
 struct AppState {
     store: Mutex<ArchiveStore>,
     log_running: Arc<AtomicBool>,
+    ejecting: Arc<AtomicBool>,
+}
+
+struct ResetBoolGuard(Arc<AtomicBool>);
+impl Drop for ResetBoolGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 fn keyring_entry() -> Result<keyring::Entry, String> {
@@ -74,9 +82,17 @@ fn get_watch_status() -> WatchStatus {
 }
 
 #[tauri::command]
-fn eject_watch() -> Result<String, String> {
+async fn eject_watch(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let root = require_watch_root()?;
-    eject_volume(&root).map_err(|e| e.to_string())?;
+    state.ejecting.store(true, Ordering::SeqCst);
+    let _guard = ResetBoolGuard(state.ejecting.clone());
+
+    let res = tauri::async_runtime::spawn_blocking(move || eject_volume(&root))
+        .await
+        .map_err(|e| e.to_string())?;
+    res.map_err(|e| e.to_string())?;
+
+    let _ = app.emit("watch-status", build_watch_status());
     Ok("Watch ejected safely. You can unplug USB now.".into())
 }
 
@@ -437,9 +453,11 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
+    let ejecting = Arc::new(AtomicBool::new(false));
     let state = AppState {
         store: Mutex::new(store),
         log_running: Arc::new(AtomicBool::new(false)),
+        ejecting: ejecting.clone(),
     };
 
     tauri::Builder::default()
@@ -451,12 +469,14 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut prev_mounted = false;
                 loop {
-                    let status = build_watch_status();
-                    if status.usb_drive_mounted && !prev_mounted {
-                        let _ = handle.emit("watch-connected", status.clone());
+                    if !ejecting.load(Ordering::SeqCst) {
+                        let status = build_watch_status();
+                        if status.usb_drive_mounted && !prev_mounted {
+                            let _ = handle.emit("watch-connected", status.clone());
+                        }
+                        prev_mounted = status.usb_drive_mounted;
+                        let _ = handle.emit("watch-status", status);
                     }
-                    prev_mounted = status.usb_drive_mounted;
-                    let _ = handle.emit("watch-status", status);
                     std::thread::sleep(Duration::from_secs(2));
                 }
             });

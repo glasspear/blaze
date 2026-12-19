@@ -363,6 +363,142 @@ impl ArchiveStore {
         Ok(found.is_some())
     }
 
+    /// Return `Some(activity_id)` if this remote activity is currently stored only as a summary.
+    pub fn find_remote_only_activity(
+        &self,
+        provider_id: &str,
+        remote_id: &str,
+    ) -> Result<Option<String>> {
+        let found: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT a.id FROM activities a
+                 JOIN activity_uploads u ON u.activity_id = a.id
+                 WHERE u.provider_id = ?1 AND u.remote_id = ?2 AND a.raw_format = 'remote'",
+                params![provider_id, remote_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Upgrade an existing summary-only `remote` row to a full FIT file stored in the vault.
+    pub fn upgrade_activity_to_fit(
+        &self,
+        activity_id: &str,
+        bytes: &[u8],
+        fallback_name: &str,
+    ) -> Result<bool> {
+        let parsed = parse_activity_fit(bytes, fallback_name)?;
+        let sha = Self::sha256_hex(bytes);
+        let vpath = self.vault_path(&sha, "fit");
+        if !vpath.exists() {
+            fs::write(&vpath, bytes)?;
+        }
+        let has_gps = parsed.trackpoints.iter().any(|p| p.lat.is_some() && p.lon.is_some());
+        self.conn.execute(
+            "UPDATE activities SET
+                sha256 = ?2, raw_format = 'fit', has_gps = ?3, has_workout = ?4,
+                duration_ms = ?5, elapsed_ms = ?6, distance_m = ?7,
+                avg_hr = ?8, max_hr = ?9, avg_speed_mps = ?10,
+                ascent_m = ?11, descent_m = ?12, calories = ?13
+             WHERE id = ?1",
+            params![
+                activity_id,
+                sha,
+                if has_gps { 1 } else { 0 },
+                if parsed.has_workout { 1 } else { 0 },
+                parsed.duration_ms as i64,
+                parsed.elapsed_ms as i64,
+                parsed.distance_m,
+                parsed.avg_hr.map(|v| v as i64),
+                parsed.max_hr.map(|v| v as i64),
+                parsed.avg_speed_mps,
+                parsed.ascent_m,
+                parsed.descent_m,
+                parsed.calories.map(|v| v as i64),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Store parsed Intervals.icu `streams.json` activity data, upgrading an existing summary row
+    /// if `existing_id` is `Some`.
+    pub fn ingest_or_upgrade_streams(
+        &self,
+        provider_id: &str,
+        remote_id: &str,
+        existing_id: Option<&str>,
+        parsed: &ParsedActivity,
+    ) -> Result<bool> {
+        let json_bytes = serde_json::to_vec(parsed)?;
+        let sha = Self::sha256_hex(format!("streams:{provider_id}:{remote_id}").as_bytes());
+        let vpath = self.vault_path(&sha, "streams.json");
+        fs::write(&vpath, &json_bytes)?;
+        let has_gps = parsed.trackpoints.iter().any(|p| p.lat.is_some() && p.lon.is_some());
+
+        if let Some(id) = existing_id {
+            self.conn.execute(
+                "UPDATE activities SET
+                    sha256 = ?2, raw_format = 'streams', has_gps = ?3,
+                    duration_ms = ?4, elapsed_ms = ?5, distance_m = ?6,
+                    avg_hr = ?7, max_hr = ?8, avg_speed_mps = ?9,
+                    ascent_m = ?10, calories = ?11
+                 WHERE id = ?1",
+                params![
+                    id,
+                    sha,
+                    if has_gps { 1 } else { 0 },
+                    parsed.duration_ms as i64,
+                    parsed.elapsed_ms as i64,
+                    parsed.distance_m,
+                    parsed.avg_hr.map(|v| v as i64),
+                    parsed.max_hr.map(|v| v as i64),
+                    parsed.avg_speed_mps,
+                    parsed.ascent_m,
+                    parsed.calories.map(|v| v as i64),
+                ],
+            )?;
+            return Ok(true);
+        }
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let started_at = parsed.started_at.map(|d| d.to_rfc3339());
+        let now = Utc::now().to_rfc3339();
+        let source_path = format!("{provider_id}://{remote_id}");
+        self.conn.execute(
+            "INSERT OR IGNORE INTO activities (
+                id, sha256, source_path, started_at, name, sport, subsport,
+                duration_ms, elapsed_ms, distance_m, avg_hr, max_hr, avg_speed_mps,
+                ascent_m, descent_m, calories, has_gps, has_workout, imported_at, raw_format
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            params![
+                id,
+                sha,
+                source_path,
+                started_at,
+                parsed.name,
+                parsed.sport,
+                parsed.subsport,
+                parsed.duration_ms as i64,
+                parsed.elapsed_ms as i64,
+                parsed.distance_m,
+                parsed.avg_hr.map(|v| v as i64),
+                parsed.max_hr.map(|v| v as i64),
+                parsed.avg_speed_mps,
+                parsed.ascent_m,
+                parsed.descent_m,
+                parsed.calories.map(|v| v as i64),
+                if has_gps { 1 } else { 0 },
+                0i64,
+                now,
+                "streams",
+            ],
+        )?;
+        self.mark_uploaded(&id, provider_id, remote_id)?;
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn ingest_remote_summary(
         &self,
@@ -462,12 +598,20 @@ impl ArchiveStore {
         if summary.raw_format == "remote" {
             return Ok((summary, Vec::new()));
         }
-        let bytes = fs::read(self.vault_path(&summary.sha256, &summary.raw_format))?;
+        let ext = if summary.raw_format == "streams" {
+            "streams.json"
+        } else {
+            &summary.raw_format
+        };
+        let bytes = fs::read(self.vault_path(&summary.sha256, ext))?;
         Ok((summary, bytes))
     }
 
     pub fn load_activity_detail(&self, id: &str) -> Result<ParsedActivity> {
         let (summary, bytes) = self.load_activity_raw(id)?;
+        if summary.raw_format == "streams" {
+            return Ok(serde_json::from_slice(&bytes)?);
+        }
         if summary.raw_format == "remote" {
             let started_at = summary
                 .started_at

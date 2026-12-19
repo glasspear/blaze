@@ -24,7 +24,9 @@ export interface AppSettings {
 export interface PullRemoteReport {
   fetched: number;
   imported_fit: number;
+  imported_streams: number;
   imported_summary: number;
+  upgraded: number;
   skipped_existing: number;
   skipped_strava: number;
   warnings: string[];
