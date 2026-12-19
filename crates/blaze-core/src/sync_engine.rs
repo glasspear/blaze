@@ -11,7 +11,7 @@ use crate::error::Result;
 use crate::fit::model::WorkoutProgram;
 use crate::fit::workout_reader::decode_workout;
 use crate::fit::workout_writer::{encode_workout, encode_workout_with_timestamp};
-use crate::providers::{PlannedWorkout, TrainingProvider};
+use crate::providers::{PlannedWorkout, SmashrunProvider, TrainingProvider};
 use crate::transport::WatchTransport;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +35,7 @@ pub struct SyncReport {
     pub activities_pulled: usize,
     pub activities_already_archived: usize,
     pub activities_uploaded: usize,
+    pub activities_uploaded_smashrun: usize,
     pub workouts_pushed: usize,
     pub workouts_unchanged: usize,
     pub workouts_removed: usize,
@@ -364,11 +365,22 @@ pub fn push_local_workout_fit(
     Ok(dest)
 }
 
-/// Full sync: pull activities, upload new activities, push planned workouts, prune old ones.
+/// Full sync: pull activities, upload new activities (Intervals.icu & optional Smashrun),
+/// push planned workouts, and prune old ones.
 pub async fn sync_all(
     transport: &dyn WatchTransport,
     store: &ArchiveStore,
     provider: Option<&dyn TrainingProvider>,
+    today: NaiveDate,
+) -> Result<SyncReport> {
+    sync_all_with_smashrun(transport, store, provider, None, today).await
+}
+
+pub async fn sync_all_with_smashrun(
+    transport: &dyn WatchTransport,
+    store: &ArchiveStore,
+    provider: Option<&dyn TrainingProvider>,
+    smashrun: Option<&SmashrunProvider>,
     today: NaiveDate,
 ) -> Result<SyncReport> {
     let settings = store.get_settings()?;
@@ -514,6 +526,36 @@ pub async fn sync_all(
                 }
             }
             Err(e) => report.errors.push(format!("Fetch workouts: {e}")),
+        }
+    }
+
+    // 2c. Optional Smashrun auto-upload for new watch .fit activities
+    if settings.auto_upload_smashrun {
+        if let Some(sr) = smashrun {
+            let pending = store.pending_uploads("smashrun")?;
+            let mut upload_queue = Vec::new();
+            for act in pending {
+                match store.load_activity_raw(&act.id) {
+                    Ok((_, bytes)) => upload_queue.push((act, bytes)),
+                    Err(e) => report
+                        .errors
+                        .push(format!("Load '{}' for Smashrun: {e}", act.name)),
+                }
+            }
+            for (act, bytes) in upload_queue {
+                let fname = format!("{}.fit", act.sha256);
+                match sr.upload_activity_fit(&bytes, &fname).await {
+                    Ok(res) => {
+                        let _ = store.mark_uploaded(&act.id, "smashrun", &res.remote_id);
+                        if !res.already_existed {
+                            report.activities_uploaded_smashrun += 1;
+                        }
+                    }
+                    Err(e) => report
+                        .errors
+                        .push(format!("Smashrun upload '{}': {e}", act.name)),
+                }
+            }
         }
     }
 

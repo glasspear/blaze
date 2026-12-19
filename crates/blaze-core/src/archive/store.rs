@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{Datelike, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::Result;
 use crate::fit::activity_reader::parse_activity_fit;
-use crate::fit::exporters::import_tcx;
+use crate::fit::exporters::{import_gpx, import_tcx};
 use crate::fit::model::ParsedActivity;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,6 +19,10 @@ pub struct AppSettings {
     pub prune_after_days: u32,
     pub auto_upload_intervals: bool,
     pub intervals_athlete_id: String,
+    #[serde(default)]
+    pub smashrun_client_id: String,
+    #[serde(default)]
+    pub auto_upload_smashrun: bool,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
     #[serde(default = "default_accent_color")]
@@ -47,6 +51,8 @@ impl Default for AppSettings {
             prune_after_days: 7,
             auto_upload_intervals: true,
             intervals_athlete_id: "0".into(),
+            smashrun_client_id: String::new(),
+            auto_upload_smashrun: false,
             theme_mode: default_theme_mode(),
             accent_color: default_accent_color(),
             auto_sync_on_connect: default_auto_sync(),
@@ -75,6 +81,15 @@ pub struct ActivitySummary {
     pub has_workout: bool,
     pub raw_format: String,
     pub uploaded_intervals: bool,
+    #[serde(default)]
+    pub uploaded_smashrun: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum IngestOutcome {
+    Added(ActivitySummary),
+    Upgraded(ActivitySummary),
+    Duplicate,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -349,6 +364,7 @@ impl ArchiveStore {
             has_workout: parsed.has_workout,
             raw_format: raw_format.to_string(),
             uploaded_intervals: false,
+            uploaded_smashrun: false,
         })
     }
 
@@ -358,7 +374,8 @@ impl ArchiveStore {
                     a.duration_ms, a.elapsed_ms, a.distance_m, a.avg_hr, a.max_hr,
                     a.avg_speed_mps, a.ascent_m, a.descent_m, a.calories,
                     a.has_gps, a.has_workout, a.raw_format,
-                    EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'intervals_icu')
+                    EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'intervals_icu'),
+                    EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'smashrun')
              FROM activities a
              ORDER BY COALESCE(a.started_at, a.imported_at) DESC",
         )?;
@@ -383,6 +400,7 @@ impl ArchiveStore {
                 has_workout: r.get::<_, i64>(16)? != 0,
                 raw_format: r.get(17)?,
                 uploaded_intervals: r.get::<_, i64>(18)? != 0,
+                uploaded_smashrun: r.get::<_, i64>(19)? != 0,
             })
         })?;
         let mut out = Vec::new();
@@ -633,7 +651,264 @@ impl ArchiveStore {
             has_workout: false,
             raw_format: "remote".into(),
             uploaded_intervals: provider_id == "intervals_icu",
+            uploaded_smashrun: provider_id == "smashrun",
         }))
+    }
+
+    /// Match an existing activity within ±2 minutes of `started_at` and ±5% distance (min 100 m).
+    pub fn find_matching_activity(
+        &self,
+        started_at: Option<DateTime<Utc>>,
+        distance_m: f64,
+        remote_only: bool,
+    ) -> Result<Option<(String, String)>> {
+        let Some(target_dt) = started_at else {
+            return Ok(None);
+        };
+        let sql = if remote_only {
+            "SELECT id, raw_format, started_at, distance_m FROM activities
+             WHERE raw_format = 'remote' AND started_at IS NOT NULL"
+        } else {
+            "SELECT id, raw_format, started_at, distance_m FROM activities
+             WHERE raw_format != 'remote' AND started_at IS NOT NULL"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, f64>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, fmt, started_str, row_dist) = row?;
+            let Ok(row_dt) = DateTime::parse_from_rfc3339(&started_str) else {
+                continue;
+            };
+            let dt_diff = (row_dt.with_timezone(&Utc) - target_dt).num_seconds().abs();
+            if dt_diff > 120 {
+                continue;
+            }
+            let dist_ok = distance_m <= 1.0
+                || row_dist <= 1.0
+                || (row_dist - distance_m).abs() <= (distance_m * 0.05).max(100.0);
+            if dist_ok {
+                return Ok(Some((id, fmt)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn upgrade_activity_file(
+        &self,
+        existing_id: &str,
+        sha: &str,
+        raw_format: &str,
+        bytes: &[u8],
+        parsed: &ParsedActivity,
+    ) -> Result<ActivitySummary> {
+        let vpath = self.vault_path(sha, raw_format);
+        if !vpath.exists() {
+            fs::write(&vpath, bytes)?;
+        }
+        let has_gps = parsed
+            .trackpoints
+            .iter()
+            .any(|p| p.lat.is_some() && p.lon.is_some());
+        self.conn.execute(
+            "UPDATE activities SET
+                sha256 = ?2, raw_format = ?3, has_gps = ?4, has_workout = ?5,
+                duration_ms = ?6, elapsed_ms = ?7, distance_m = ?8,
+                avg_hr = ?9, max_hr = ?10, avg_speed_mps = ?11,
+                ascent_m = ?12, descent_m = ?13, calories = ?14
+             WHERE id = ?1",
+            params![
+                existing_id,
+                sha,
+                raw_format,
+                if has_gps { 1 } else { 0 },
+                if parsed.has_workout { 1 } else { 0 },
+                parsed.duration_ms as i64,
+                parsed.elapsed_ms as i64,
+                parsed.distance_m,
+                parsed.avg_hr.map(|v| v as i64),
+                parsed.max_hr.map(|v| v as i64),
+                parsed.avg_speed_mps,
+                parsed.ascent_m,
+                parsed.descent_m,
+                parsed.calories.map(|v| v as i64),
+            ],
+        )?;
+        self.list_activities()?
+            .into_iter()
+            .find(|a| a.id == existing_id)
+            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+    }
+
+    /// Smart ingest for `.fit`, `.tcx`, or `.gpx` bytes: deduplicates by SHA-256 and
+    /// start-time/distance, and automatically upgrades matching summary-only stubs in place.
+    pub fn ingest_activity_smart(
+        &self,
+        raw_format: &str,
+        bytes: &[u8],
+        source_path: &str,
+        fallback_name: &str,
+    ) -> Result<IngestOutcome> {
+        let sha = Self::sha256_hex(bytes);
+        let exists: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM activities WHERE sha256 = ?1",
+                params![sha],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Ok(IngestOutcome::Duplicate);
+        }
+
+        let parsed = match raw_format {
+            "fit" => parse_activity_fit(bytes, fallback_name)?,
+            "tcx" => import_tcx(&String::from_utf8_lossy(bytes), fallback_name)?,
+            "gpx" => import_gpx(&String::from_utf8_lossy(bytes), fallback_name)?,
+            other => {
+                return Err(crate::error::BlazeError::Command(format!(
+                    "Unsupported activity format: {other}"
+                )));
+            }
+        };
+
+        if let Some((existing_id, _)) =
+            self.find_matching_activity(parsed.started_at, parsed.distance_m, true)?
+        {
+            let upgraded =
+                self.upgrade_activity_file(&existing_id, &sha, raw_format, bytes, &parsed)?;
+            return Ok(IngestOutcome::Upgraded(upgraded));
+        }
+
+        if self
+            .find_matching_activity(parsed.started_at, parsed.distance_m, false)?
+            .is_some()
+        {
+            return Ok(IngestOutcome::Duplicate);
+        }
+
+        let vpath = self.vault_path(&sha, raw_format);
+        if !vpath.exists() {
+            fs::write(&vpath, bytes)?;
+        }
+        let added = self.insert_parsed_activity(&sha, source_path, raw_format, &parsed)?;
+        Ok(IngestOutcome::Added(added))
+    }
+
+    /// Smart ingest for remote stream payloads (e.g. Smashrun or Intervals.icu).
+    /// Upgrades matching `remote` stubs in place without overwriting higher-fidelity FIT/GPX/TCX files.
+    pub fn ingest_or_upgrade_streams_smart(
+        &self,
+        provider_id: &str,
+        remote_id: &str,
+        parsed: &ParsedActivity,
+    ) -> Result<IngestOutcome> {
+        let remote_only_id = self.find_remote_only_activity(provider_id, remote_id)?;
+        if self.has_remote_upload(provider_id, remote_id)? && remote_only_id.is_none() {
+            return Ok(IngestOutcome::Duplicate);
+        }
+
+        let match_remote = match remote_only_id {
+            Some(id) => Some(id),
+            None => self
+                .find_matching_activity(parsed.started_at, parsed.distance_m, true)?
+                .map(|(id, _)| id),
+        };
+
+        if let Some(existing_id) = match_remote {
+            self.ingest_or_upgrade_streams(provider_id, remote_id, Some(&existing_id), parsed)?;
+            let _ = self.mark_uploaded(&existing_id, provider_id, remote_id);
+            let upgraded = self
+                .list_activities()?
+                .into_iter()
+                .find(|a| a.id == existing_id)
+                .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
+            return Ok(IngestOutcome::Upgraded(upgraded));
+        }
+
+        if let Some((existing_id, _)) =
+            self.find_matching_activity(parsed.started_at, parsed.distance_m, false)?
+        {
+            let _ = self.mark_uploaded(&existing_id, provider_id, remote_id);
+            return Ok(IngestOutcome::Duplicate);
+        }
+
+        self.ingest_or_upgrade_streams(provider_id, remote_id, None, parsed)?;
+        let sha = Self::sha256_hex(format!("streams:{provider_id}:{remote_id}").as_bytes());
+        let added = self
+            .list_activities()?
+            .into_iter()
+            .find(|a| a.sha256 == sha)
+            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
+        Ok(IngestOutcome::Added(added))
+    }
+
+    pub fn delete_activity(&self, id: &str) -> Result<bool> {
+        let row: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT sha256, raw_format FROM activities WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((sha, raw_format)) = row else {
+            return Ok(false);
+        };
+        self.conn.execute(
+            "DELETE FROM activity_uploads WHERE activity_id = ?1",
+            params![id],
+        )?;
+        self.conn
+            .execute("DELETE FROM activities WHERE id = ?1", params![id])?;
+
+        if raw_format != "remote" {
+            let remaining: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM activities WHERE sha256 = ?1",
+                params![sha],
+                |r| r.get(0),
+            )?;
+            if remaining == 0 {
+                let ext = if raw_format == "streams" {
+                    "streams.json"
+                } else {
+                    raw_format.as_str()
+                };
+                let p = self.vault_path(&sha, ext);
+                if p.exists() {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn count_summary_only_activities(&self) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM activities WHERE raw_format = 'remote'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    pub fn delete_summary_only_activities(&self) -> Result<usize> {
+        self.conn.execute(
+            "DELETE FROM activity_uploads
+             WHERE activity_id IN (SELECT id FROM activities WHERE raw_format = 'remote')",
+            [],
+        )?;
+        let deleted = self
+            .conn
+            .execute("DELETE FROM activities WHERE raw_format = 'remote'", [])?;
+        Ok(deleted)
     }
 
     pub fn load_activity_raw(&self, id: &str) -> Result<(ActivitySummary, Vec<u8>)> {
@@ -689,6 +964,8 @@ impl ArchiveStore {
         }
         if summary.raw_format == "tcx" {
             import_tcx(&String::from_utf8_lossy(&bytes), &summary.name)
+        } else if summary.raw_format == "gpx" {
+            import_gpx(&String::from_utf8_lossy(&bytes), &summary.name)
         } else {
             parse_activity_fit(&bytes, &summary.name)
         }
@@ -828,6 +1105,8 @@ impl ArchiveStore {
                 }
                 "auto_upload_intervals" => s.auto_upload_intervals = v == "true",
                 "intervals_athlete_id" => s.intervals_athlete_id = v,
+                "smashrun_client_id" => s.smashrun_client_id = v,
+                "auto_upload_smashrun" => s.auto_upload_smashrun = v == "true",
                 "theme_mode" => s.theme_mode = v,
                 "accent_color" => s.accent_color = v,
                 "auto_sync_on_connect" => s.auto_sync_on_connect = v == "true",
@@ -852,6 +1131,16 @@ impl ArchiveStore {
                 .to_string(),
             ),
             ("intervals_athlete_id", s.intervals_athlete_id.clone()),
+            ("smashrun_client_id", s.smashrun_client_id.clone()),
+            (
+                "auto_upload_smashrun",
+                if s.auto_upload_smashrun {
+                    "true"
+                } else {
+                    "false"
+                }
+                .to_string(),
+            ),
             ("theme_mode", s.theme_mode.clone()),
             ("accent_color", s.accent_color.clone()),
             (

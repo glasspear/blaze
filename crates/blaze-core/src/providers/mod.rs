@@ -1,4 +1,5 @@
 pub mod intervals;
+pub mod smashrun;
 pub mod trainasone;
 
 use async_trait::async_trait;
@@ -54,4 +55,10 @@ pub trait TrainingProvider: Send + Sync {
 }
 
 pub use intervals::{IntervalsProvider, PastActivitiesBatch, RemoteActivitySummary};
+pub use smashrun::{
+    build_authorize_url, exchange_code_for_tokens, parse_oauth_callback_request,
+    parse_smashrun_activity_detail, pull_smashrun_activities, refresh_smashrun_tokens,
+    run_browser_oauth_flow, smashrun_redirect_uri, SmashrunProvider, SmashrunPullReport,
+    SmashrunTokens, DEFAULT_REDIRECT_PORT,
+};
 pub use trainasone::TrainAsOneProvider;

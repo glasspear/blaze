@@ -2,8 +2,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use blaze_core::apps::{export_stream_csv, export_stream_json, get_app_dashboard, list_watch_apps};
-use blaze_core::archive::ArchiveStore;
-use blaze_core::providers::IntervalsProvider;
+use blaze_core::archive::{import_from_path, ArchiveStore};
+use blaze_core::providers::{
+    pull_smashrun_activities, refresh_smashrun_tokens, run_browser_oauth_flow, IntervalsProvider,
+    SmashrunProvider, SmashrunTokens, DEFAULT_REDIRECT_PORT,
+};
 use blaze_core::sync_engine::{list_watch_workouts, sync_all};
 use blaze_core::transport::usb_serial::{install_uapp_to_drive, WatchSerial};
 use blaze_core::transport::{
@@ -14,6 +17,8 @@ use clap::{Parser, Subcommand};
 
 const KEYRING_SERVICE: &str = "app.blaze.watch";
 const KEYRING_USER: &str = "intervals_api_key";
+const SMASHRUN_SECRET_USER: &str = "smashrun_client_secret";
+const SMASHRUN_TOKENS_USER: &str = "smashrun_oauth_tokens";
 
 #[derive(Parser)]
 #[command(name = "blaze", about = "Companion CLI for UNA Watch (stock firmware)")]
@@ -69,6 +74,11 @@ enum Commands {
         #[command(subcommand)]
         sub: AppsCmd,
     },
+    /// Smashrun OAuth 2.0 integration (auth, pull history, upload)
+    Smashrun {
+        #[command(subcommand)]
+        sub: SmashrunCmd,
+    },
     /// USB serial developer tools (requires Developer = On)
     Dev {
         #[command(subcommand)]
@@ -93,14 +103,37 @@ enum BleCmd {
 #[derive(Subcommand)]
 enum ArchiveCmd {
     List,
+    /// Import a single file (.fit/.tcx/.gpx/.gz), a .zip archive, or a folder
     Import {
         path: PathBuf,
     },
+    /// Delete summary-only remote stub rows that have no GPS/FIT/stream data
+    CleanSummaries,
     /// Pull past completed activities from Intervals.icu
     PullIntervals {
         #[arg(long, default_value_t = 30)]
         days: u32,
     },
+}
+
+#[derive(Subcommand)]
+enum SmashrunCmd {
+    /// Authenticate with Smashrun via browser OAuth 2.0
+    Auth {
+        #[arg(long)]
+        client_id: String,
+        #[arg(long)]
+        client_secret: String,
+    },
+    /// Show Smashrun connection status
+    Status,
+    /// Pull full historical activities from Smashrun (upgrading summary stubs)
+    Pull {
+        #[arg(long, default_value_t = 90)]
+        days: u32,
+    },
+    /// Upload an archived FIT activity to Smashrun
+    Upload { activity_id: String },
 }
 
 #[derive(Subcommand)]
@@ -314,27 +347,12 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                     }
                 }
                 ArchiveCmd::Import { path } => {
-                    let bytes = std::fs::read(&path)?;
-                    let name = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Imported");
-                    let ext = path
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_lowercase();
-                    let res = if ext == "tcx" {
-                        store.ingest_tcx_bytes(&bytes, &path.display().to_string(), name)?
-                    } else {
-                        store.ingest_fit_bytes(&bytes, &path.display().to_string(), name)?
-                    };
-                    match res {
-                        Some(a) => {
-                            println!("Imported: {} ({:.2} km)", a.name, a.distance_m / 1000.0)
-                        }
-                        None => println!("Already in archive (duplicate SHA-256)."),
-                    }
+                    let rep = import_from_path(&store, &path)?;
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                }
+                ArchiveCmd::CleanSummaries => {
+                    let deleted = store.delete_summary_only_activities()?;
+                    println!("Deleted {deleted} summary-only activity stub(s).");
                 }
                 ArchiveCmd::PullIntervals { days } => {
                     let key = load_intervals_key().ok_or_else(|| {
@@ -468,6 +486,101 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                     };
                     std::fs::write(&out, body)?;
                     println!("Exported {} records to {}", records.len(), out.display());
+                }
+            }
+        }
+        Commands::Smashrun { sub } => {
+            let store = ArchiveStore::open_default()?;
+            let load_secret = || {
+                keyring::Entry::new(KEYRING_SERVICE, SMASHRUN_SECRET_USER)
+                    .ok()
+                    .and_then(|e| e.get_password().ok())
+            };
+            let load_tokens = || {
+                keyring::Entry::new(KEYRING_SERVICE, SMASHRUN_TOKENS_USER)
+                    .ok()
+                    .and_then(|e| e.get_password().ok())
+                    .and_then(|raw| serde_json::from_str::<SmashrunTokens>(&raw).ok())
+            };
+            match sub {
+                SmashrunCmd::Auth {
+                    client_id,
+                    client_secret,
+                } => {
+                    let mut s = store.get_settings()?;
+                    s.smashrun_client_id = client_id.clone();
+                    store.save_settings(&s)?;
+                    let _ = keyring::Entry::new(KEYRING_SERVICE, SMASHRUN_SECRET_USER)
+                        .and_then(|e| e.set_password(&client_secret));
+                    let tokens =
+                        run_browser_oauth_flow(&client_id, &client_secret, DEFAULT_REDIRECT_PORT)
+                            .await?;
+                    let raw = serde_json::to_string(&tokens)?;
+                    keyring::Entry::new(KEYRING_SERVICE, SMASHRUN_TOKENS_USER)
+                        .and_then(|e| e.set_password(&raw))
+                        .map_err(|e| blaze_core::BlazeError::Command(e.to_string()))?;
+                    let acc = SmashrunProvider::new(tokens.access_token)
+                        .test_connection()
+                        .await?;
+                    println!("Connected to Smashrun as {} ({}).", acc.name, acc.id);
+                }
+                SmashrunCmd::Status => {
+                    let Some(tokens) = load_tokens() else {
+                        println!("Smashrun not connected.");
+                        return Ok(());
+                    };
+                    let acc = SmashrunProvider::new(tokens.access_token)
+                        .test_connection()
+                        .await?;
+                    println!("Connected as {} ({})", acc.name, acc.id);
+                }
+                SmashrunCmd::Pull { days } => {
+                    let mut tokens = load_tokens().ok_or_else(|| {
+                        blaze_core::BlazeError::Command(
+                            "Smashrun not connected. Run `blaze smashrun auth` first.".into(),
+                        )
+                    })?;
+                    if tokens.is_expired() {
+                        if let (Some(rt), Some(secret)) =
+                            (tokens.refresh_token.clone(), load_secret())
+                        {
+                            let s = store.get_settings()?;
+                            tokens = refresh_smashrun_tokens(&s.smashrun_client_id, &secret, &rt)
+                                .await?;
+                            if let Ok(raw) = serde_json::to_string(&tokens) {
+                                let _ = keyring::Entry::new(KEYRING_SERVICE, SMASHRUN_TOKENS_USER)
+                                    .and_then(|e| e.set_password(&raw));
+                            }
+                        }
+                    }
+                    let provider = SmashrunProvider::new(tokens.access_token);
+                    let rep = pull_smashrun_activities(
+                        &store,
+                        &provider,
+                        days,
+                        Local::now().date_naive(),
+                    )
+                    .await?;
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                }
+                SmashrunCmd::Upload { activity_id } => {
+                    let tokens = load_tokens().ok_or_else(|| {
+                        blaze_core::BlazeError::Command("Smashrun not connected.".into())
+                    })?;
+                    let (summary, bytes) = store.load_activity_raw(&activity_id)?;
+                    let provider = SmashrunProvider::new(tokens.access_token);
+                    let res = provider
+                        .upload_activity_fit(&bytes, &format!("{}.fit", summary.sha256))
+                        .await?;
+                    store.mark_uploaded(&summary.id, "smashrun", &res.remote_id)?;
+                    println!(
+                        "{}",
+                        if res.already_existed {
+                            "Already present on Smashrun.".to_string()
+                        } else {
+                            format!("Uploaded to Smashrun (ID {}).", res.remote_id)
+                        }
+                    );
                 }
             }
         }

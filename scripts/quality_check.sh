@@ -20,9 +20,9 @@ if grep -rnE "/Users/|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY" src/ crates/ src-ta
     exit 1
 fi
 
-# Block .unwrap() in production Blaze Companion Protocol code
-if grep -rnE "\.unwrap\(\)" crates/blaze-core/src/apps/; then
-    echo "ERROR: Forbidden .unwrap() found in crates/blaze-core/src/apps/." >&2
+# Block .unwrap() in production security-critical modules
+if grep -rnE "\.unwrap\(\)" crates/blaze-core/src/apps/ crates/blaze-core/src/providers/smashrun.rs crates/blaze-core/src/archive/bulk_import.rs; then
+    echo "ERROR: Forbidden .unwrap() found in production modules." >&2
     exit 1
 fi
 

@@ -35,6 +35,8 @@ export interface AppSettings {
   prune_after_days: number;
   auto_upload_intervals: boolean;
   intervals_athlete_id: string;
+  smashrun_client_id: string;
+  auto_upload_smashrun: boolean;
   theme_mode: ThemeMode;
   accent_color: AccentColor;
   auto_sync_on_connect: boolean;
@@ -51,11 +53,35 @@ export interface PullRemoteReport {
   warnings: string[];
 }
 
+export interface BulkImportReport {
+  scanned: number;
+  imported: number;
+  upgraded: number;
+  skipped_duplicates: number;
+  skipped_unsupported: number;
+  errors: string[];
+}
+
+export interface SmashrunStatus {
+  has_client_secret: boolean;
+  connected: boolean;
+  redirect_uri: string;
+}
+
+export interface SmashrunPullReport {
+  fetched: number;
+  imported: number;
+  upgraded: number;
+  skipped_existing: number;
+  warnings: string[];
+}
+
 export interface SyncReport {
   activities_found_on_watch: number;
   activities_pulled: number;
   activities_already_archived: number;
   activities_uploaded: number;
+  activities_uploaded_smashrun: number;
   workouts_pushed: number;
   workouts_unchanged: number;
   workouts_removed: number;
@@ -277,6 +303,7 @@ export interface ActivitySummary {
   has_workout: boolean;
   raw_format: string;
   uploaded_intervals: boolean;
+  uploaded_smashrun: boolean;
 }
 
 export interface WeeklyTotal {

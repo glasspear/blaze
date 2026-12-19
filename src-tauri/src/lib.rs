@@ -7,13 +7,21 @@ use blaze_core::apps::{
     export_stream_csv, export_stream_json, get_app_dashboard as core_get_app_dashboard,
     list_watch_apps as core_list_watch_apps, AppDashboardData, WatchAppSummary,
 };
-use blaze_core::archive::{ActivitySummary, AppSettings, ArchiveStore, WeeklyTotal};
+use blaze_core::archive::{
+    import_from_path, ActivitySummary, AppSettings, ArchiveStore, BulkImportReport, IngestOutcome,
+    WeeklyTotal,
+};
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
-use blaze_core::providers::{IntervalsProvider, PlannedWorkout, ProviderAccount, TrainingProvider};
+use blaze_core::providers::{
+    pull_smashrun_activities as core_pull_smashrun, refresh_smashrun_tokens,
+    run_browser_oauth_flow, smashrun_redirect_uri, IntervalsProvider, PlannedWorkout,
+    ProviderAccount, SmashrunProvider, SmashrunPullReport, SmashrunTokens, TrainingProvider,
+    DEFAULT_REDIRECT_PORT,
+};
 use blaze_core::sync_engine::{
     list_watch_workouts, preview_intervals_workouts as core_preview_intervals,
-    pull_intervals_activities as core_pull_intervals, push_local_workout_fit, sync_all,
-    PullRemoteReport, SyncReport, WatchWorkoutItem,
+    pull_intervals_activities as core_pull_intervals, push_local_workout_fit,
+    sync_all_with_smashrun, PullRemoteReport, SyncReport, WatchWorkoutItem,
 };
 use blaze_core::transport::usb_serial::{
     find_watch_serial_ports, install_uapp_to_drive, InstallResult, InstalledApp, WatchDevInfo,
@@ -30,6 +38,15 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 const KEYRING_SERVICE: &str = "app.blaze.watch";
 const KEYRING_USER: &str = "intervals_api_key";
+const SMASHRUN_SECRET_USER: &str = "smashrun_client_secret";
+const SMASHRUN_TOKENS_USER: &str = "smashrun_oauth_tokens";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SmashrunStatus {
+    pub has_client_secret: bool,
+    pub connected: bool,
+    pub redirect_uri: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WatchStatus {
@@ -69,6 +86,45 @@ fn load_intervals_key() -> Option<String> {
         .ok()
         .and_then(|e| e.get_password().ok())
         .filter(|s| !s.trim().is_empty())
+}
+
+fn smashrun_entry(user: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, user).map_err(|e| e.to_string())
+}
+
+fn load_smashrun_secret() -> Option<String> {
+    smashrun_entry(SMASHRUN_SECRET_USER)
+        .ok()
+        .and_then(|e| e.get_password().ok())
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn load_smashrun_tokens() -> Option<SmashrunTokens> {
+    smashrun_entry(SMASHRUN_TOKENS_USER)
+        .ok()
+        .and_then(|e| e.get_password().ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+}
+
+fn save_smashrun_tokens(tokens: &SmashrunTokens) -> Result<(), String> {
+    let raw = serde_json::to_string(tokens).map_err(|e| e.to_string())?;
+    smashrun_entry(SMASHRUN_TOKENS_USER)?
+        .set_password(&raw)
+        .map_err(|e| e.to_string())
+}
+
+async fn resolve_smashrun_provider(client_id: &str) -> Result<SmashrunProvider, String> {
+    let mut tokens =
+        load_smashrun_tokens().ok_or_else(|| "Smashrun is not connected.".to_string())?;
+    if tokens.is_expired() {
+        if let (Some(rt), Some(secret)) = (tokens.refresh_token.clone(), load_smashrun_secret()) {
+            tokens = refresh_smashrun_tokens(client_id, &secret, &rt)
+                .await
+                .map_err(|e| e.to_string())?;
+            let _ = save_smashrun_tokens(&tokens);
+        }
+    }
+    Ok(SmashrunProvider::new(tokens.access_token))
 }
 
 fn build_watch_status(ble_slot: &Arc<Mutex<Option<Arc<BleFtsTransport>>>>) -> WatchStatus {
@@ -177,15 +233,18 @@ async fn eject_watch(app: AppHandle, state: State<'_, AppState>) -> Result<Strin
 #[tauri::command]
 async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
     let transport = active_transport(&state)?;
-    let (data_dir, athlete_id) = {
+    let (data_dir, athlete_id, smashrun_client_id, auto_upload_smashrun) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let settings = store.get_settings().map_err(|e| e.to_string())?;
         (
             store.data_dir().to_path_buf(),
             settings.intervals_athlete_id,
+            settings.smashrun_client_id,
+            settings.auto_upload_smashrun,
         )
     };
     let key = load_intervals_key();
+    let has_smashrun = auto_upload_smashrun && load_smashrun_tokens().is_some();
     let today = Local::now().date_naive();
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -195,10 +254,17 @@ async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
             .map_err(|e| e.to_string())?;
         let store = ArchiveStore::open_at(data_dir).map_err(|e| e.to_string())?;
         let provider = key.map(|k| IntervalsProvider::new(athlete_id, k));
-        rt.block_on(sync_all(
+        let sr = if has_smashrun {
+            rt.block_on(resolve_smashrun_provider(&smashrun_client_id))
+                .ok()
+        } else {
+            None
+        };
+        rt.block_on(sync_all_with_smashrun(
             transport.as_ref(),
             &store,
             provider.as_ref().map(|p| p as &dyn TrainingProvider),
+            sr.as_ref(),
             today,
         ))
         .map_err(|e| e.to_string())
@@ -287,14 +353,179 @@ fn import_activity_file(
         .unwrap_or("")
         .to_lowercase();
     let store = state.store.lock().map_err(|e| e.to_string())?;
-    if ext == "tcx" {
+    let fmt = match ext.as_str() {
+        "tcx" => "tcx",
+        "gpx" => "gpx",
+        _ => "fit",
+    };
+    match store
+        .ingest_activity_smart(fmt, &bytes, &file_path, name)
+        .map_err(|e| e.to_string())?
+    {
+        IngestOutcome::Added(a) | IngestOutcome::Upgraded(a) => Ok(Some(a)),
+        IngestOutcome::Duplicate => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn import_activity_bulk(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<BulkImportReport, String> {
+    let data_dir = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.data_dir().to_path_buf()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = ArchiveStore::open_at(data_dir).map_err(|e| e.to_string())?;
+        import_from_path(&store, PathBuf::from(path).as_path()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn delete_activity(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.delete_activity(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn count_summary_activities(state: State<'_, AppState>) -> Result<usize, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .count_summary_only_activities()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_summary_activities(state: State<'_, AppState>) -> Result<usize, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .delete_summary_only_activities()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn smashrun_get_status() -> SmashrunStatus {
+    SmashrunStatus {
+        has_client_secret: load_smashrun_secret().is_some(),
+        connected: load_smashrun_tokens().is_some(),
+        redirect_uri: smashrun_redirect_uri(DEFAULT_REDIRECT_PORT),
+    }
+}
+
+#[tauri::command]
+fn smashrun_save_client_secret(client_secret: String) -> Result<(), String> {
+    smashrun_entry(SMASHRUN_SECRET_USER)?
+        .set_password(client_secret.trim())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn smashrun_oauth_connect(
+    state: State<'_, AppState>,
+    client_id: String,
+    client_secret: Option<String>,
+) -> Result<ProviderAccount, String> {
+    let secret = match client_secret.filter(|s| !s.trim().is_empty()) {
+        Some(s) => {
+            smashrun_entry(SMASHRUN_SECRET_USER)?
+                .set_password(s.trim())
+                .map_err(|e| e.to_string())?;
+            s.trim().to_string()
+        }
+        None => load_smashrun_secret()
+            .ok_or_else(|| "Enter your Smashrun Client Secret first.".to_string())?,
+    };
+    {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let mut settings = store.get_settings().map_err(|e| e.to_string())?;
+        settings.smashrun_client_id = client_id.trim().to_string();
+        store.save_settings(&settings).map_err(|e| e.to_string())?;
+    }
+    let tokens = run_browser_oauth_flow(client_id.trim(), &secret, DEFAULT_REDIRECT_PORT)
+        .await
+        .map_err(|e| e.to_string())?;
+    save_smashrun_tokens(&tokens)?;
+    SmashrunProvider::new(tokens.access_token)
+        .test_connection()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn smashrun_test_connection(state: State<'_, AppState>) -> Result<ProviderAccount, String> {
+    let client_id = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
         store
-            .ingest_tcx_bytes(&bytes, &file_path, name)
+            .get_settings()
+            .map_err(|e| e.to_string())?
+            .smashrun_client_id
+    };
+    let provider = resolve_smashrun_provider(&client_id).await?;
+    provider.test_connection().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn smashrun_disconnect() -> Result<(), String> {
+    let _ = smashrun_entry(SMASHRUN_TOKENS_USER)
+        .and_then(|e| e.delete_credential().map_err(|er| er.to_string()));
+    Ok(())
+}
+
+#[tauri::command]
+async fn pull_smashrun_activities(
+    state: State<'_, AppState>,
+    days_back: u32,
+) -> Result<SmashrunPullReport, String> {
+    let (data_dir, client_id) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let s = store.get_settings().map_err(|e| e.to_string())?;
+        (store.data_dir().to_path_buf(), s.smashrun_client_id)
+    };
+    let today = Local::now().date_naive();
+    tauri::async_runtime::spawn_blocking(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let store = ArchiveStore::open_at(data_dir).map_err(|e| e.to_string())?;
+        let provider = rt.block_on(resolve_smashrun_provider(&client_id))?;
+        rt.block_on(core_pull_smashrun(&store, &provider, days_back, today))
             .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn upload_activity_to_smashrun(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
+    let (client_id, summary, bytes) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let s = store.get_settings().map_err(|e| e.to_string())?;
+        let (summary, bytes) = store.load_activity_raw(&id).map_err(|e| e.to_string())?;
+        (s.smashrun_client_id, summary, bytes)
+    };
+    if summary.raw_format != "fit" {
+        return Err("Only FIT activities can be uploaded to Smashrun.".into());
+    }
+    let provider = resolve_smashrun_provider(&client_id).await?;
+    let res = provider
+        .upload_activity_fit(&bytes, &format!("{}.fit", summary.sha256))
+        .await
+        .map_err(|e| e.to_string())?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .mark_uploaded(&summary.id, "smashrun", &res.remote_id)
+        .map_err(|e| e.to_string())?;
+    if res.already_existed {
+        Ok("Already present on Smashrun.".into())
     } else {
-        store
-            .ingest_fit_bytes(&bytes, &file_path, name)
-            .map_err(|e| e.to_string())
+        Ok(format!("Uploaded to Smashrun (ID {}).", res.remote_id))
     }
 }
 
@@ -665,6 +896,17 @@ pub fn run() {
             list_watch_apps,
             get_app_dashboard,
             export_app_data,
+            import_activity_bulk,
+            delete_activity,
+            count_summary_activities,
+            delete_summary_activities,
+            smashrun_get_status,
+            smashrun_save_client_secret,
+            smashrun_oauth_connect,
+            smashrun_test_connection,
+            smashrun_disconnect,
+            pull_smashrun_activities,
+            upload_activity_to_smashrun,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

@@ -39,12 +39,15 @@ import type {
   AppSettings,
   BleWatchDevice,
   BleWatchInfo,
+  BulkImportReport,
   InstalledApp,
   InstallResult,
   ParsedActivity,
   PlannedWorkout,
   ProviderAccount,
   PullRemoteReport,
+  SmashrunPullReport,
+  SmashrunStatus,
   SyncReport,
   ThemeMode,
   WatchAppSummary,
@@ -73,6 +76,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   prune_after_days: 7,
   auto_upload_intervals: true,
   intervals_athlete_id: "0",
+  smashrun_client_id: "",
+  auto_upload_smashrun: false,
   theme_mode: "system",
   accent_color: "pine",
   auto_sync_on_connect: true,
@@ -135,8 +140,25 @@ export default function App() {
   const [connStatus, setConnStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [pullingRemote, setPullingRemote] = useState(false);
+  const [pullSource, setPullSource] = useState<"intervals" | "smashrun">("intervals");
   const [backfillDays, setBackfillDays] = useState<number>(90);
   const [backfillReport, setBackfillReport] = useState<PullRemoteReport | null>(null);
+  const [bulkReport, setBulkReport] = useState<BulkImportReport | null>(null);
+  const [smashrunPullReport, setSmashrunPullReport] = useState<SmashrunPullReport | null>(null);
+  const [smashrunStatus, setSmashrunStatus] = useState<SmashrunStatus>({
+    has_client_secret: false,
+    connected: false,
+    redirect_uri: "http://127.0.0.1:18423/callback",
+  });
+  const [smashrunSecretInput, setSmashrunSecretInput] = useState("");
+  const [smashrunBusy, setSmashrunBusy] = useState(false);
+  const [smashrunConnStatus, setSmashrunConnStatus] = useState<{
+    kind: "ok" | "err";
+    text: string;
+  } | null>(null);
+  const [summaryStubCount, setSummaryStubCount] = useState(0);
+  const [confirmCleanSummaries, setConfirmCleanSummaries] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [previewWorkouts, setPreviewWorkouts] = useState<PlannedWorkout[] | null>(null);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -220,17 +242,30 @@ export default function App() {
 
   const refreshArchive = async () => {
     try {
-      const [acts, weekly] = await Promise.all([
+      const [acts, weekly, stubCount] = await Promise.all([
         invoke<ActivitySummary[]>("list_activities"),
         invoke<WeeklyTotal[]>("get_weekly_totals"),
+        invoke<number>("count_summary_activities"),
       ]);
       setActivities(acts);
       setWeeklyTotals(weekly);
-      if (!selectedActivity && acts.length > 0) {
+      setSummaryStubCount(stubCount);
+      if (selectedActivity && !acts.some((a) => a.id === selectedActivity.id)) {
+        setSelectedActivity(acts[0] ?? null);
+      } else if (!selectedActivity && acts.length > 0) {
         setSelectedActivity(acts[0]);
       }
     } catch (e) {
       showToast("err", String(e));
+    }
+  };
+
+  const refreshSmashrunStatus = async () => {
+    try {
+      const st = await invoke<SmashrunStatus>("smashrun_get_status");
+      setSmashrunStatus(st);
+    } catch {
+      // ignore on initial load
     }
   };
 
@@ -284,6 +319,7 @@ export default function App() {
       .catch(() => {});
     invoke<boolean>("has_intervals_key").then(setHasKey).catch(() => {});
     invoke<boolean>("get_autostart_enabled").then(setAutostartEnabled).catch(() => {});
+    refreshSmashrunStatus();
     refreshArchive();
     refreshWatchApps();
 
@@ -490,15 +526,96 @@ export default function App() {
   const handleImportActivity = async () => {
     const file = await open({
       multiple: false,
-      filters: [{ name: "Activity File", extensions: ["fit", "FIT", "tcx", "TCX"] }],
+      filters: [
+        {
+          name: "Activity / Archive",
+          extensions: ["fit", "FIT", "tcx", "TCX", "gpx", "GPX", "gz", "GZ", "zip", "ZIP"],
+        },
+      ],
     });
     if (typeof file !== "string") return;
     try {
-      const added = await invoke<ActivitySummary | null>("import_activity_file", {
-        filePath: file,
+      setBulkReport(null);
+      const rep = await invoke<BulkImportReport>("import_activity_bulk", { path: file });
+      setBulkReport(rep);
+      await refreshArchive();
+      showToast(
+        rep.errors.length > 0 && rep.imported === 0 && rep.upgraded === 0 ? "err" : "ok",
+        `Imported ${rep.imported} · Upgraded ${rep.upgraded} · ${rep.skipped_duplicates} duplicate(s)`
+      );
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handleImportFolder = async () => {
+    const dir = await open({ directory: true, multiple: false });
+    if (typeof dir !== "string") return;
+    try {
+      setBulkReport(null);
+      const rep = await invoke<BulkImportReport>("import_activity_bulk", { path: dir });
+      setBulkReport(rep);
+      await refreshArchive();
+      showToast(
+        rep.errors.length > 0 && rep.imported === 0 && rep.upgraded === 0 ? "err" : "ok",
+        `Imported ${rep.imported} · Upgraded ${rep.upgraded} · ${rep.skipped_duplicates} duplicate(s)`
+      );
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handlePullSmashrun = async (daysBack: number) => {
+    setPullingRemote(true);
+    setSmashrunPullReport(null);
+    try {
+      const rep = await invoke<SmashrunPullReport>("pull_smashrun_activities", { daysBack });
+      setSmashrunPullReport(rep);
+      await refreshArchive();
+      showToast(
+        "ok",
+        `Smashrun: ${rep.imported} imported · ${rep.upgraded} upgraded · ${rep.skipped_existing} existing`
+      );
+    } catch (e) {
+      showToast("err", String(e));
+    } finally {
+      setPullingRemote(false);
+    }
+  };
+
+  const handleUploadSmashrun = async () => {
+    if (!selectedActivity) return;
+    try {
+      const msg = await invoke<string>("upload_activity_to_smashrun", {
+        id: selectedActivity.id,
       });
       await refreshArchive();
-      showToast("ok", added ? `Imported ${added.name}` : "Already in archive (duplicate).");
+      showToast("ok", msg);
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handleDeleteActivity = async (id: string) => {
+    try {
+      await invoke("delete_activity", { id });
+      setConfirmDeleteId(null);
+      if (selectedActivity?.id === id) {
+        setSelectedActivity(null);
+      }
+      await refreshArchive();
+      showToast("ok", "Activity deleted from archive.");
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handleCleanSummaries = async () => {
+    try {
+      const deleted = await invoke<number>("delete_summary_activities");
+      setConfirmCleanSummaries(false);
+      await refreshArchive();
+      showToast("ok", `Deleted ${deleted} summary-only activity stub(s).`);
     } catch (e) {
       showToast("err", String(e));
     }
@@ -986,6 +1103,16 @@ export default function App() {
               <div className="row">
                 <select
                   className="inline-input"
+                  aria-label="History source"
+                  value={pullSource}
+                  onChange={(e) => setPullSource(e.target.value as "intervals" | "smashrun")}
+                >
+                  <option value="intervals">Intervals.icu</option>
+                  <option value="smashrun">Smashrun</option>
+                </select>
+                <select
+                  className="inline-input"
+                  aria-label="History date range"
                   value={backfillDays}
                   onChange={(e) => setBackfillDays(Number(e.target.value))}
                 >
@@ -996,17 +1123,78 @@ export default function App() {
                 </select>
                 <button
                   className="btn"
-                  disabled={!hasKey || pullingRemote}
-                  onClick={() => handlePullPastFromIntervals(backfillDays)}
+                  disabled={
+                    pullingRemote ||
+                    (pullSource === "intervals" ? !hasKey : !smashrunStatus.connected)
+                  }
+                  onClick={() =>
+                    pullSource === "intervals"
+                      ? handlePullPastFromIntervals(backfillDays)
+                      : handlePullSmashrun(backfillDays)
+                  }
                 >
                   <Download size={14} />
-                  {pullingRemote ? "Backfilling..." : "Backfill from Intervals.icu"}
+                  {pullingRemote ? "Pulling..." : "Pull History"}
                 </button>
                 <button className="btn" onClick={handleImportActivity}>
-                  <Upload size={14} /> Import FIT / TCX
+                  <Upload size={14} /> Import File / ZIP
                 </button>
+                <button className="btn" onClick={handleImportFolder}>
+                  <Upload size={14} /> Import Folder
+                </button>
+                {summaryStubCount > 0 &&
+                  (confirmCleanSummaries ? (
+                    <>
+                      <button
+                        className="btn sm"
+                        style={{ borderColor: "var(--err)", color: "var(--err-text)" }}
+                        onClick={handleCleanSummaries}
+                      >
+                        Confirm Delete {summaryStubCount}
+                      </button>
+                      <button className="btn sm" onClick={() => setConfirmCleanSummaries(false)}>
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      className="btn sm"
+                      onClick={() => setConfirmCleanSummaries(true)}
+                    >
+                      <Trash2 size={13} /> Clean Summaries ({summaryStubCount})
+                    </button>
+                  ))}
               </div>
             </div>
+
+            {bulkReport && (
+              <div className={`banner ${bulkReport.errors.length > 0 ? "" : "ok"} tabular`}>
+                Bulk import complete: <strong>{bulkReport.imported}</strong> imported,{" "}
+                <strong>{bulkReport.upgraded}</strong> upgraded,{" "}
+                <strong>{bulkReport.skipped_duplicates}</strong> duplicates,{" "}
+                <strong>{bulkReport.skipped_unsupported}</strong> skipped.
+                {bulkReport.errors.length > 0 && (
+                  <div className="muted" style={{ marginTop: 4 }}>
+                    {bulkReport.errors.slice(0, 3).join(" · ")}
+                    {bulkReport.errors.length > 3 ? ` (+${bulkReport.errors.length - 3} more)` : ""}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {smashrunPullReport && (
+              <div className="banner ok tabular">
+                Smashrun pull complete: <strong>{smashrunPullReport.imported}</strong> imported,{" "}
+                <strong>{smashrunPullReport.upgraded}</strong> upgraded,{" "}
+                <strong>{smashrunPullReport.skipped_existing}</strong> already archived (from{" "}
+                <strong>{smashrunPullReport.fetched}</strong>).
+                {smashrunPullReport.warnings.length > 0 && (
+                  <div className="muted" style={{ marginTop: 4 }}>
+                    {smashrunPullReport.warnings.slice(0, 3).join(" · ")}
+                  </div>
+                )}
+              </div>
+            )}
 
             {backfillReport && (
               <div className={`banner ${backfillReport.skipped_strava > 0 ? "" : "ok"} tabular`}>
@@ -1105,6 +1293,7 @@ export default function App() {
                         {a.raw_format === "remote" && <span className="pill">Summary</span>}
                         {a.raw_format === "streams" && <span className="pill accent">Streams</span>}
                         {a.uploaded_intervals && <span className="pill ok">Intervals</span>}
+                        {a.uploaded_smashrun && <span className="pill ok">Smashrun</span>}
                       </div>
                     </div>
                     <span className="muted tabular">
@@ -1133,28 +1322,61 @@ export default function App() {
                           {formatDate(selectedActivity.started_at)} · {selectedActivity.sport}
                         </span>
                       </div>
-                      {selectedActivity.raw_format !== "remote" && (
-                        <div className="row">
+                      <div className="row">
+                        {selectedActivity.raw_format !== "remote" && (
+                          <>
+                            <button
+                              className="btn sm"
+                              disabled={!hasKey || selectedActivity.raw_format !== "fit"}
+                              onClick={handleUploadIntervals}
+                            >
+                              <Upload size={13} /> Intervals.icu
+                            </button>
+                            <button
+                              className="btn sm"
+                              disabled={
+                                !smashrunStatus.connected || selectedActivity.raw_format !== "fit"
+                              }
+                              onClick={handleUploadSmashrun}
+                            >
+                              <Upload size={13} /> Smashrun
+                            </button>
+                            {selectedActivity.raw_format === "fit" && (
+                              <button className="btn sm" onClick={() => handleExportActivity("fit")}>
+                                <Download size={13} /> FIT
+                              </button>
+                            )}
+                            <button className="btn sm" onClick={() => handleExportActivity("gpx")}>
+                              GPX
+                            </button>
+                            <button className="btn sm" onClick={() => handleExportActivity("tcx")}>
+                              TCX
+                            </button>
+                          </>
+                        )}
+                        {confirmDeleteId === selectedActivity.id ? (
+                          <>
+                            <button
+                              className="btn sm"
+                              style={{ borderColor: "var(--err)", color: "var(--err-text)" }}
+                              onClick={() => handleDeleteActivity(selectedActivity.id)}
+                            >
+                              Confirm Delete
+                            </button>
+                            <button className="btn sm" onClick={() => setConfirmDeleteId(null)}>
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
                           <button
                             className="btn sm"
-                            disabled={!hasKey || selectedActivity.raw_format !== "fit"}
-                            onClick={handleUploadIntervals}
+                            aria-label="Delete activity"
+                            onClick={() => setConfirmDeleteId(selectedActivity.id)}
                           >
-                            <Upload size={13} /> Intervals.icu
+                            <Trash2 size={13} /> Delete
                           </button>
-                          {selectedActivity.raw_format === "fit" && (
-                            <button className="btn sm" onClick={() => handleExportActivity("fit")}>
-                              <Download size={13} /> FIT
-                            </button>
-                          )}
-                          <button className="btn sm" onClick={() => handleExportActivity("gpx")}>
-                            GPX
-                          </button>
-                          <button className="btn sm" onClick={() => handleExportActivity("tcx")}>
-                            TCX
-                          </button>
-                        </div>
-                      )}
+                        )}
+                      </div>
                     </div>
 
                     <div className="kpi-grid tabular">
@@ -1775,6 +1997,145 @@ export default function App() {
                 )}
                 {savedFeedback && <span className="pill ok">Saved ✓</span>}
               </div>
+            </div>
+
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <h3 style={{ margin: 0 }}>Smashrun</h3>
+                <span className={`pill ${smashrunStatus.connected ? "ok" : ""}`}>
+                  {smashrunStatus.connected ? "OAuth Connected" : "Not Connected"}
+                </span>
+              </div>
+              <p className="muted" style={{ margin: 0 }}>
+                Pull full historical runs (GPS, HR, elevation, splits) to upgrade Strava-redacted
+                Intervals.icu summaries, and optionally auto-upload new watch runs.
+              </p>
+              <div className="field">
+                <label>OAuth Redirect URI (register in your Smashrun developer app)</label>
+                <div className="row">
+                  <input readOnly value={smashrunStatus.redirect_uri} style={{ flex: 1 }} />
+                  <button
+                    className="btn sm"
+                    onClick={() => {
+                      navigator.clipboard
+                        .writeText(smashrunStatus.redirect_uri)
+                        .then(() => showToast("ok", "Copied redirect URI."))
+                        .catch(() => showToast("err", "Could not copy URI."));
+                    }}
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
+              <div className="field">
+                <label>Client ID</label>
+                <input
+                  placeholder="Your Smashrun OAuth Client ID"
+                  value={settings.smashrun_client_id}
+                  onChange={(e) =>
+                    setSettings({ ...settings, smashrun_client_id: e.target.value })
+                  }
+                />
+              </div>
+              <div className="field">
+                <label>Client Secret (stored securely in OS Keychain)</label>
+                <input
+                  type="password"
+                  placeholder={
+                    smashrunStatus.has_client_secret
+                      ? "••••••••••••••••"
+                      : "Paste Smashrun OAuth Client Secret"
+                  }
+                  value={smashrunSecretInput}
+                  onChange={(e) => setSmashrunSecretInput(e.target.value)}
+                />
+              </div>
+              <label className="row" style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.auto_upload_smashrun}
+                  onChange={(e) =>
+                    persistSettings({ ...settings, auto_upload_smashrun: e.target.checked })
+                  }
+                />
+                Automatically upload new watch activities to Smashrun during sync
+              </label>
+              <div className="row">
+                <button
+                  className="btn primary"
+                  disabled={
+                    smashrunBusy ||
+                    !settings.smashrun_client_id.trim() ||
+                    (!smashrunStatus.has_client_secret && !smashrunSecretInput.trim())
+                  }
+                  onClick={async () => {
+                    setSmashrunBusy(true);
+                    setSmashrunConnStatus(null);
+                    try {
+                      const acc = await invoke<ProviderAccount>("smashrun_oauth_connect", {
+                        clientId: settings.smashrun_client_id.trim(),
+                        clientSecret: smashrunSecretInput.trim() || null,
+                      });
+                      setSmashrunSecretInput("");
+                      await refreshSmashrunStatus();
+                      const msg = `Connected as ${acc.name} (${acc.id})`;
+                      setSmashrunConnStatus({ kind: "ok", text: msg });
+                      showToast("ok", msg);
+                    } catch (e) {
+                      const msg = String(e);
+                      setSmashrunConnStatus({ kind: "err", text: msg });
+                      showToast("err", msg);
+                    } finally {
+                      setSmashrunBusy(false);
+                    }
+                  }}
+                >
+                  {smashrunBusy ? "Waiting for browser sign-in..." : "Connect in Browser"}
+                </button>
+                <button
+                  className="btn"
+                  disabled={!smashrunStatus.connected || smashrunBusy}
+                  onClick={async () => {
+                    setSmashrunBusy(true);
+                    try {
+                      const acc = await invoke<ProviderAccount>("smashrun_test_connection");
+                      const msg = `Connected as ${acc.name} (${acc.id})`;
+                      setSmashrunConnStatus({ kind: "ok", text: msg });
+                      showToast("ok", msg);
+                    } catch (e) {
+                      const msg = String(e);
+                      setSmashrunConnStatus({ kind: "err", text: msg });
+                      showToast("err", msg);
+                    } finally {
+                      setSmashrunBusy(false);
+                    }
+                  }}
+                >
+                  Test Connection
+                </button>
+                {smashrunStatus.connected && (
+                  <button
+                    className="btn"
+                    onClick={async () => {
+                      await invoke("smashrun_disconnect");
+                      await refreshSmashrunStatus();
+                      setSmashrunConnStatus(null);
+                      showToast("ok", "Disconnected Smashrun.");
+                    }}
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
+              {smashrunConnStatus && (
+                <span
+                  className={`pill ${smashrunConnStatus.kind === "ok" ? "ok" : "err"}`}
+                  style={{ alignSelf: "flex-start" }}
+                >
+                  {smashrunConnStatus.kind === "ok" ? "✓ " : "✗ "}
+                  {smashrunConnStatus.text}
+                </span>
+              )}
             </div>
 
             <div className="card">
