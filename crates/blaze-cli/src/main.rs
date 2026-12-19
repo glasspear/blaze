@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use blaze_core::apps::{export_stream_csv, export_stream_json, get_app_dashboard, list_watch_apps};
 use blaze_core::archive::ArchiveStore;
 use blaze_core::providers::IntervalsProvider;
 use blaze_core::sync_engine::{list_watch_workouts, sync_all};
@@ -63,6 +64,11 @@ enum Commands {
         #[command(subcommand)]
         sub: IntervalsCmd,
     },
+    /// Inspect and export archived Blaze Companion Protocol watch apps
+    Apps {
+        #[command(subcommand)]
+        sub: AppsCmd,
+    },
     /// USB serial developer tools (requires Developer = On)
     Dev {
         #[command(subcommand)]
@@ -87,7 +93,9 @@ enum BleCmd {
 #[derive(Subcommand)]
 enum ArchiveCmd {
     List,
-    Import { path: PathBuf },
+    Import {
+        path: PathBuf,
+    },
     /// Pull past completed activities from Intervals.icu
     PullIntervals {
         #[arg(long, default_value_t = 30)]
@@ -105,12 +113,39 @@ enum IntervalsCmd {
 }
 
 #[derive(Subcommand)]
+enum AppsCmd {
+    /// List discovered watch apps in the local archive
+    List,
+    /// Show manifest summary and record counts for a watch app
+    Show {
+        app_id: String,
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+    },
+    /// Export an app stream as formula-safe CSV or JSON
+    Export {
+        app_id: String,
+        stream: String,
+        #[arg(long, default_value = "csv")]
+        format: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        days: Option<u32>,
+    },
+}
+
+#[derive(Subcommand)]
 enum DevCmd {
     Info,
     Apps,
     Mem,
-    Launch { pid: String },
-    Stop { pid: String },
+    Launch {
+        pid: String,
+    },
+    Stop {
+        pid: String,
+    },
     Log {
         #[arg(long, default_value_t = 30)]
         seconds: u64,
@@ -178,11 +213,14 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
             let today = Local::now().date_naive();
 
             let report = if ble {
-                let transport = BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
+                let transport =
+                    BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
                 let rep = sync_all(
                     &transport,
                     &store,
-                    provider.as_ref().map(|p| p as &dyn blaze_core::providers::TrainingProvider),
+                    provider
+                        .as_ref()
+                        .map(|p| p as &dyn blaze_core::providers::TrainingProvider),
                     today,
                 )
                 .await?;
@@ -198,7 +236,9 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 sync_all(
                     &transport,
                     &store,
-                    provider.as_ref().map(|p| p as &dyn blaze_core::providers::TrainingProvider),
+                    provider
+                        .as_ref()
+                        .map(|p| p as &dyn blaze_core::providers::TrainingProvider),
                     today,
                 )
                 .await?
@@ -207,7 +247,8 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
         }
         Commands::Workouts { drive, ble, device } => {
             let items = if ble {
-                let transport = BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
+                let transport =
+                    BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
                 let res = list_watch_workouts(&transport as &dyn WatchTransport)?;
                 transport.disconnect();
                 res
@@ -251,7 +292,8 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 }
             }
             BleCmd::Info { device } => {
-                let transport = BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
+                let transport =
+                    BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
                 println!("{}", serde_json::to_string_pretty(transport.info())?);
                 transport.disconnect();
             }
@@ -288,7 +330,9 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                         store.ingest_fit_bytes(&bytes, &path.display().to_string(), name)?
                     };
                     match res {
-                        Some(a) => println!("Imported: {} ({:.2} km)", a.name, a.distance_m / 1000.0),
+                        Some(a) => {
+                            println!("Imported: {} ({:.2} km)", a.name, a.distance_m / 1000.0)
+                        }
                         None => println!("Already in archive (duplicate SHA-256)."),
                     }
                 }
@@ -299,8 +343,7 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                         )
                     })?;
                     let settings = store.get_settings()?;
-                    let provider =
-                        IntervalsProvider::new(settings.intervals_athlete_id, key);
+                    let provider = IntervalsProvider::new(settings.intervals_athlete_id, key);
                     let today = Local::now().date_naive();
                     let rep = blaze_core::sync_engine::pull_intervals_activities(
                         &store, &provider, days, today,
@@ -340,7 +383,9 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 for w in &planned {
                     println!(
                         "  {:<12} {:<28} {} steps",
-                        w.date.map(|d| d.to_string()).unwrap_or_else(|| "unsched".into()),
+                        w.date
+                            .map(|d| d.to_string())
+                            .unwrap_or_else(|| "unsched".into()),
                         w.name,
                         w.program.steps.len()
                     );
@@ -361,6 +406,71 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 }
             }
         },
+        Commands::Apps { sub } => {
+            let store = ArchiveStore::open_default()?;
+            match sub {
+                AppsCmd::List => {
+                    let apps = list_watch_apps(&store)?;
+                    if apps.is_empty() {
+                        println!("No Blaze Companion Protocol apps archived yet.");
+                    } else {
+                        for a in apps {
+                            println!(
+                                "{:<18} {:<16} {:<10} {:>6} records  latest={}",
+                                a.app_id,
+                                a.name,
+                                a.category,
+                                a.total_records,
+                                a.latest_day.as_deref().unwrap_or("--")
+                            );
+                        }
+                    }
+                }
+                AppsCmd::Show { app_id, days } => {
+                    let dash = get_app_dashboard(&store, &app_id, Some(days))?;
+                    println!(
+                        "{} ({}) — {} records, latest day: {}",
+                        dash.summary.name,
+                        dash.summary.app_id,
+                        dash.summary.total_records,
+                        dash.summary.latest_day.as_deref().unwrap_or("--")
+                    );
+                    for st in &dash.manifest.streams {
+                        let total = dash.stream_counts.get(&st.id).copied().unwrap_or(0);
+                        let shown = dash.streams.get(&st.id).map(|v| v.len()).unwrap_or(0);
+                        println!(
+                            "  stream {:<12} ({:?}): {} shown / {} total",
+                            st.id, st.kind, shown, total
+                        );
+                    }
+                }
+                AppsCmd::Export {
+                    app_id,
+                    stream,
+                    format,
+                    out,
+                    days,
+                } => {
+                    let dash = get_app_dashboard(&store, &app_id, days)?;
+                    let records = dash.streams.get(&stream).ok_or_else(|| {
+                        blaze_core::BlazeError::NotFound(format!(
+                            "Stream '{stream}' not found for {app_id}"
+                        ))
+                    })?;
+                    let body = match format.to_lowercase().as_str() {
+                        "json" => export_stream_json(records)?,
+                        "csv" => export_stream_csv(records, None),
+                        other => {
+                            return Err(blaze_core::BlazeError::Command(format!(
+                                "Unsupported format '{other}' (use csv or json)"
+                            )))
+                        }
+                    };
+                    std::fs::write(&out, body)?;
+                    println!("Exported {} records to {}", records.len(), out.display());
+                }
+            }
+        }
         Commands::Dev { sub } => match sub {
             DevCmd::Info => {
                 let mut s = WatchSerial::open_default(Duration::from_secs(3))?;
@@ -370,7 +480,10 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 let mut s = WatchSerial::open_default(Duration::from_secs(3))?;
                 s.require_developer_mode()?;
                 for a in s.dev_apps()? {
-                    println!("{:<6} {:<10} {:<18} {:<20} {}", a.pid, a.app_type, a.name, a.app_id, a.path);
+                    println!(
+                        "{:<6} {:<10} {:<18} {:<20} {}",
+                        a.pid, a.app_type, a.name, a.app_id, a.path
+                    );
                 }
             }
             DevCmd::Mem => {

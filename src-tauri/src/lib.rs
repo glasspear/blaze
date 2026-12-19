@@ -3,6 +3,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use blaze_core::apps::{
+    export_stream_csv, export_stream_json, get_app_dashboard as core_get_app_dashboard,
+    list_watch_apps as core_list_watch_apps, AppDashboardData, WatchAppSummary,
+};
 use blaze_core::archive::{ActivitySummary, AppSettings, ArchiveStore, WeeklyTotal};
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{IntervalsProvider, PlannedWorkout, ProviderAccount, TrainingProvider};
@@ -176,7 +180,10 @@ async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
     let (data_dir, athlete_id) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let settings = store.get_settings().map_err(|e| e.to_string())?;
-        (store.data_dir().to_path_buf(), settings.intervals_athlete_id)
+        (
+            store.data_dir().to_path_buf(),
+            settings.intervals_athlete_id,
+        )
     };
     let key = load_intervals_key();
     let today = Local::now().date_naive();
@@ -201,7 +208,9 @@ async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
 }
 
 #[tauri::command]
-async fn list_watch_workouts_cmd(state: State<'_, AppState>) -> Result<Vec<WatchWorkoutItem>, String> {
+async fn list_watch_workouts_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<WatchWorkoutItem>, String> {
     let transport = active_transport(&state)?;
     tauri::async_runtime::spawn_blocking(move || list_watch_workouts(transport.as_ref()))
         .await
@@ -235,7 +244,10 @@ async fn push_local_workout(
 }
 
 #[tauri::command]
-async fn delete_watch_workout(state: State<'_, AppState>, watch_path: String) -> Result<(), String> {
+async fn delete_watch_workout(
+    state: State<'_, AppState>,
+    watch_path: String,
+) -> Result<(), String> {
     let transport = active_transport(&state)?;
     tauri::async_runtime::spawn_blocking(move || transport.delete_file(&watch_path))
         .await
@@ -268,10 +280,7 @@ fn import_activity_file(
 ) -> Result<Option<ActivitySummary>, String> {
     let bytes = std::fs::read(&file_path).map_err(|e| e.to_string())?;
     let p = PathBuf::from(&file_path);
-    let name = p
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Imported");
+    let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported");
     let ext = p
         .extension()
         .and_then(|s| s.to_str())
@@ -319,7 +328,8 @@ async fn upload_activity_to_intervals(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<String, String> {
-    let key = load_intervals_key().ok_or_else(|| "Intervals.icu API key not configured.".to_string())?;
+    let key =
+        load_intervals_key().ok_or_else(|| "Intervals.icu API key not configured.".to_string())?;
     let (athlete_id, summary, bytes) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let settings = store.get_settings().map_err(|e| e.to_string())?;
@@ -466,7 +476,10 @@ async fn test_intervals_connection(state: State<'_, AppState>) -> Result<Provide
     let key = load_intervals_key().ok_or_else(|| "No Intervals.icu API key saved.".to_string())?;
     let athlete_id = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
-        store.get_settings().map_err(|e| e.to_string())?.intervals_athlete_id
+        store
+            .get_settings()
+            .map_err(|e| e.to_string())?
+            .intervals_athlete_id
     };
     let provider = IntervalsProvider::new(athlete_id, key);
     provider.test_connection().await.map_err(|e| e.to_string())
@@ -481,7 +494,10 @@ async fn pull_intervals_activities(
     let (data_dir, athlete_id) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let settings = store.get_settings().map_err(|e| e.to_string())?;
-        (store.data_dir().to_path_buf(), settings.intervals_athlete_id)
+        (
+            store.data_dir().to_path_buf(),
+            settings.intervals_athlete_id,
+        )
     };
     let today = Local::now().date_naive();
 
@@ -521,6 +537,46 @@ async fn preview_intervals_workouts(
 }
 
 #[tauri::command]
+fn list_watch_apps(state: State<'_, AppState>) -> Result<Vec<WatchAppSummary>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    core_list_watch_apps(&store).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_app_dashboard(
+    state: State<'_, AppState>,
+    app_id: String,
+    days_back: Option<u32>,
+) -> Result<AppDashboardData, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    core_get_app_dashboard(&store, &app_id, days_back).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_app_data(
+    state: State<'_, AppState>,
+    app_id: String,
+    stream_id: String,
+    format: String,
+    dest_path: String,
+    days_back: Option<u32>,
+) -> Result<usize, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let dash = core_get_app_dashboard(&store, &app_id, days_back).map_err(|e| e.to_string())?;
+    let records = dash
+        .streams
+        .get(&stream_id)
+        .ok_or_else(|| format!("Stream '{stream_id}' not found for app '{app_id}'"))?;
+    let body = match format.to_lowercase().as_str() {
+        "json" => export_stream_json(records).map_err(|e| e.to_string())?,
+        "csv" => export_stream_csv(records, None),
+        other => return Err(format!("Unsupported export format '{other}'")),
+    };
+    std::fs::write(&dest_path, body).map_err(|e| e.to_string())?;
+    Ok(records.len())
+}
+
+#[tauri::command]
 fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
     app.autolaunch().is_enabled().map_err(|e| e.to_string())
 }
@@ -549,7 +605,10 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .manage(state)
         .setup(|app| {
             let handle = app.handle().clone();
@@ -603,6 +662,9 @@ pub fn run() {
             test_intervals_connection,
             get_autostart_enabled,
             set_autostart_enabled,
+            list_watch_apps,
+            get_app_dashboard,
+            export_app_data,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

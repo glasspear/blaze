@@ -63,3 +63,47 @@ export function formatBytes(bytes: number): string {
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${bytes} B`;
 }
+
+/** Local civil date in `YYYY-MM-DD` format (avoids UTC offset rollover bugs). */
+export function localTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function formatMetricValue(
+  raw: unknown,
+  format?: string | null,
+  unit?: string | null,
+  labels?: Record<string, string>
+): string {
+  if (raw === null || raw === undefined || raw === "") return "--";
+  if (format === "enum_label" && labels) {
+    const mapped = labels[String(raw)];
+    return mapped ?? String(raw);
+  }
+  const num = typeof raw === "number" ? raw : Number(raw);
+  if (format === "duration_min" && Number.isFinite(num)) {
+    const total = Math.round(num);
+    const h = Math.floor(total / 60);
+    const m = total % 60;
+    return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  }
+  if (format === "percent" && Number.isFinite(num)) {
+    return `${Math.round(num)}%`;
+  }
+  if (format === "integer" && Number.isFinite(num)) {
+    return `${Math.round(num).toLocaleString()}${unit ? ` ${unit}` : ""}`;
+  }
+  if (format === "number" && Number.isFinite(num)) {
+    const rounded = Number.isInteger(num) ? String(num) : num.toFixed(1);
+    return `${rounded}${unit ? ` ${unit}` : ""}`;
+  }
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const rounded = Number.isInteger(raw) ? String(raw) : raw.toFixed(1);
+    return `${rounded}${unit ? ` ${unit}` : ""}`;
+  }
+  return `${String(raw)}${unit ? ` ${unit}` : ""}`;
+}

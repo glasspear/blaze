@@ -31,7 +31,9 @@ impl TrainingProvider for TrainAsOneProvider {
     }
 
     async fn test_connection(&self) -> Result<ProviderAccount> {
-        Err(BlazeError::NotImplemented("TrainAsONE sync is planned for P1".into()))
+        Err(BlazeError::NotImplemented(
+            "TrainAsONE sync is planned for P1".into(),
+        ))
     }
 
     async fn fetch_planned_workouts(
@@ -39,7 +41,9 @@ impl TrainingProvider for TrainAsOneProvider {
         _oldest: NaiveDate,
         _newest: NaiveDate,
     ) -> Result<Vec<PlannedWorkout>> {
-        Err(BlazeError::NotImplemented("TrainAsONE sync is planned for P1".into()))
+        Err(BlazeError::NotImplemented(
+            "TrainAsONE sync is planned for P1".into(),
+        ))
     }
 
     async fn upload_activity(
@@ -49,6 +53,8 @@ impl TrainingProvider for TrainAsOneProvider {
         _external_id: &str,
         _name: &str,
     ) -> Result<UploadResult> {
-        Err(BlazeError::NotImplemented("TrainAsONE sync is planned for P1".into()))
+        Err(BlazeError::NotImplemented(
+            "TrainAsONE sync is planned for P1".into(),
+        ))
     }
 }

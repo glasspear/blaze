@@ -53,7 +53,10 @@ fn sample_interval_workout() -> WorkoutProgram {
                 name: "Recovery".into(),
                 notes: "Easy float".into(),
                 end: StepEnd::TimeMs { ms: 120_000 },
-                target: StepTarget::HeartRateBpm { low: 125, high: 145 },
+                target: StepTarget::HeartRateBpm {
+                    low: 125,
+                    high: 145,
+                },
                 intensity: StepIntensity::Recovery,
                 degraded: false,
             },
@@ -92,7 +95,10 @@ fn workout_fit_roundtrip() {
     assert_eq!(decoded.sport, orig.sport);
     assert_eq!(decoded.sub_sport, orig.sub_sport);
     assert_eq!(decoded.steps.len(), orig.steps.len());
-    assert_eq!(decoded.steps[0].target, StepTarget::HeartRateZone { zone: 2 });
+    assert_eq!(
+        decoded.steps[0].target,
+        StepTarget::HeartRateZone { zone: 2 }
+    );
     assert_eq!(
         decoded.steps[1].target,
         StepTarget::SpeedMmps {
@@ -102,7 +108,10 @@ fn workout_fit_roundtrip() {
     );
     assert_eq!(
         decoded.steps[2].target,
-        StepTarget::HeartRateBpm { low: 125, high: 145 }
+        StepTarget::HeartRateBpm {
+            low: 125,
+            high: 145
+        }
     );
     assert_eq!(
         decoded.steps[3].end,
@@ -312,13 +321,17 @@ async fn sync_pushes_updates_removes_and_prunes() {
             degraded_notes: Vec::new(),
         }],
     };
-    let rep1 = sync_all(&transport, &store, Some(&prov), today).await.unwrap();
+    let rep1 = sync_all(&transport, &store, Some(&prov), today)
+        .await
+        .unwrap();
     assert_eq!(rep1.workouts_pushed, 1);
     assert_eq!(rep1.workouts_removed, 1); // pruned 2026-12-01
     assert_eq!(list_watch_workouts(&transport).unwrap().len(), 1);
 
     // Second sync with same workout reports unchanged
-    let rep2 = sync_all(&transport, &store, Some(&prov), today).await.unwrap();
+    let rep2 = sync_all(&transport, &store, Some(&prov), today)
+        .await
+        .unwrap();
     assert_eq!(rep2.workouts_pushed, 0);
     assert_eq!(rep2.workouts_unchanged, 1);
 
@@ -387,7 +400,12 @@ fn build_sample_activity_fit() -> Vec<u8> {
     let t0: u32 = 1_166_500_000; // FIT timestamp
 
     // FileId (0): type=4 (activity), manufacturer=351, product=1, time_created
-    write_fit_def(&mut data, 0, 0, &[(0, 1, 0x00), (1, 2, 0x84), (2, 2, 0x84), (4, 4, 0x86)]);
+    write_fit_def(
+        &mut data,
+        0,
+        0,
+        &[(0, 1, 0x00), (1, 2, 0x84), (2, 2, 0x84), (4, 4, 0x86)],
+    );
     data.push(0);
     data.push(4);
     data.extend_from_slice(&351u16.to_le_bytes());
@@ -395,7 +413,12 @@ fn build_sample_activity_fit() -> Vec<u8> {
     data.extend_from_slice(&t0.to_le_bytes());
 
     // Workout (26): sport=1, num_valid_steps=1, wkt_name (16B)
-    write_fit_def(&mut data, 1, 26, &[(4, 1, 0x00), (6, 2, 0x84), (8, 16, 0x07)]);
+    write_fit_def(
+        &mut data,
+        1,
+        26,
+        &[(4, 1, 0x00), (6, 2, 0x84), (8, 16, 0x07)],
+    );
     data.push(1);
     data.push(1);
     data.extend_from_slice(&1u16.to_le_bytes());
@@ -697,7 +720,13 @@ fn parses_una_activity_writer_fit_with_dev_fields() {
         &mut data,
         2,
         206,
-        &[(0, 1, 0x02), (1, 1, 0x02), (2, 1, 0x02), (3, 10, 0x07), (8, 1, 0x07)],
+        &[
+            (0, 1, 0x02),
+            (1, 1, 0x02),
+            (2, 1, 0x02),
+            (3, 10, 0x07),
+            (8, 1, 0x07),
+        ],
     );
     data.push(2);
     data.push(0);
@@ -785,7 +814,8 @@ fn parses_una_activity_writer_fit_with_dev_fields() {
     let file_crc = fit_crc(&file);
     file.extend_from_slice(&file_crc.to_le_bytes());
 
-    let parsed = parse_activity_fit(&file, "una_watch_run").expect("UNA ActivityWriter FIT should parse");
+    let parsed =
+        parse_activity_fit(&file, "una_watch_run").expect("UNA ActivityWriter FIT should parse");
     assert_eq!(parsed.trackpoints.len(), 5);
     assert!((parsed.trackpoints[0].lat.unwrap() - 45.1).abs() < 0.001);
     assert!((parsed.distance_m - 2700.0).abs() < 1.0);
@@ -823,7 +853,13 @@ fn skips_strava_redacted_stubs_in_intervals_history() {
 #[test]
 fn synthesizes_fallback_workout_when_no_steps() {
     use blaze_core::providers::intervals::synthesize_fallback_workout;
-    let w = synthesize_fallback_workout("Easy Shakeout", "Keep it relaxed", "Run", Some(1800.0), None);
+    let w = synthesize_fallback_workout(
+        "Easy Shakeout",
+        "Keep it relaxed",
+        "Run",
+        Some(1800.0),
+        None,
+    );
     assert_eq!(w.steps.len(), 1);
     assert_eq!(w.steps[0].end, StepEnd::TimeMs { ms: 1_800_000 });
     assert!(encode_workout(&w).is_ok());
@@ -886,7 +922,9 @@ fn upgrades_remote_summary_to_fit_and_streams() {
         .unwrap()
         .unwrap();
 
-    let found = store.find_remote_only_activity("intervals_icu", "i777").unwrap();
+    let found = store
+        .find_remote_only_activity("intervals_icu", "i777")
+        .unwrap();
     assert_eq!(found.as_deref(), Some(added.id.as_str()));
 
     let summary = RemoteActivitySummary {
@@ -915,7 +953,10 @@ fn upgrades_remote_summary_to_fit_and_streams() {
         .unwrap();
 
     // No longer remote-only
-    assert!(store.find_remote_only_activity("intervals_icu", "i777").unwrap().is_none());
+    assert!(store
+        .find_remote_only_activity("intervals_icu", "i777")
+        .unwrap()
+        .is_none());
     let detail = store.load_activity_detail(&added.id).unwrap();
     assert_eq!(detail.trackpoints.len(), 3);
     assert_eq!(detail.splits_km.len(), 2);

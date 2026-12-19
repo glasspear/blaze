@@ -194,11 +194,7 @@ impl WatchSerial {
         &self.port_name
     }
 
-    pub fn pump(
-        &mut self,
-        duration: Duration,
-        mut on_log: impl FnMut(&[u8]),
-    ) -> Result<()> {
+    pub fn pump(&mut self, duration: Duration, mut on_log: impl FnMut(&[u8])) -> Result<()> {
         let end = Instant::now() + duration;
         let mut buf = [0u8; 4096];
         loop {
@@ -245,7 +241,9 @@ impl WatchSerial {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-        Err(BlazeError::Serial("Watch did not return after leaving test mode".into()))
+        Err(BlazeError::Serial(
+            "Watch did not return after leaving test mode".into(),
+        ))
     }
 
     pub fn cmd(&mut self, line: &str, timeout: Duration) -> Result<(String, Vec<String>)> {
@@ -266,7 +264,9 @@ impl WatchSerial {
                 }
             }
             if Instant::now() >= deadline {
-                return Err(BlazeError::Serial(format!("Timed out waiting for '{line}'")));
+                return Err(BlazeError::Serial(format!(
+                    "Timed out waiting for '{line}'"
+                )));
             }
             match self.port.read(&mut buf) {
                 Ok(n) if n > 0 => self.parser.push(&buf[..n], |_| {}),
@@ -323,7 +323,9 @@ impl WatchSerial {
         let (payload, _) = self.cmd(&format!("dev crc {watch_path}"), Duration::from_secs(10))?;
         let parts: Vec<&str> = payload.split_whitespace().collect();
         if parts.len() < 2 {
-            return Err(BlazeError::Serial(format!("Unexpected dev crc reply: {payload}")));
+            return Err(BlazeError::Serial(format!(
+                "Unexpected dev crc reply: {payload}"
+            )));
         }
         let size = parts[0]
             .parse::<u64>()

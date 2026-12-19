@@ -4,6 +4,11 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
+if [[ "${1:-}" != "--skip-checks" ]]; then
+    echo "Running readability & security quality gate..."
+    "$REPO_ROOT/scripts/quality_check.sh"
+fi
+
 echo "Building Blaze.app (release)..."
 npm run tauri build -- --bundles app
 

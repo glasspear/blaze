@@ -439,8 +439,12 @@ impl WriteWindowTracker {
         if !self.can_send() {
             return None;
         }
-        let room_in_window = self.window_size.saturating_sub(self.bytes_sent - self.bytes_acked);
-        let max_len = room_in_window.min(chunk_cap).min(self.total_size - self.bytes_sent);
+        let room_in_window = self
+            .window_size
+            .saturating_sub(self.bytes_sent - self.bytes_acked);
+        let max_len = room_in_window
+            .min(chunk_cap)
+            .min(self.total_size - self.bytes_sent);
         if max_len == 0 {
             return None;
         }

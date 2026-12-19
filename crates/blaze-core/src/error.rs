@@ -44,6 +44,9 @@ pub enum BlazeError {
 
     #[error("Not implemented: {0}")]
     NotImplemented(String),
+
+    #[error("Not found: {0}")]
+    NotFound(String),
 }
 
 pub type Result<T> = std::result::Result<T, BlazeError>;

@@ -1,3 +1,4 @@
+pub mod apps;
 pub mod archive;
 pub mod error;
 pub mod fit;

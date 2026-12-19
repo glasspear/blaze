@@ -37,7 +37,10 @@ fn main() {
                 name: "Recovery".into(),
                 notes: "Float".into(),
                 end: StepEnd::TimeMs { ms: 120_000 },
-                target: StepTarget::HeartRateBpm { low: 125, high: 145 },
+                target: StepTarget::HeartRateBpm {
+                    low: 125,
+                    high: 145,
+                },
                 intensity: StepIntensity::Recovery,
                 degraded: false,
             },

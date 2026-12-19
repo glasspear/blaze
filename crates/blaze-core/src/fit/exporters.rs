@@ -20,12 +20,14 @@ fn xml_escape(s: &str) -> String {
 
 pub fn export_gpx(activity: &ParsedActivity) -> String {
     let mut xml = String::with_capacity(activity.trackpoints.len() * 140 + 512);
-    xml.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>
+    xml.push_str(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="Blaze"
   xmlns="http://www.topografix.com/GPX/1/1"
   xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
   <trk>
-"#);
+"#,
+    );
     let _ = writeln!(xml, "    <name>{}</name>", xml_escape(&activity.name));
     let _ = writeln!(xml, "    <type>{}</type>", xml_escape(&activity.sport));
     xml.push_str("    <trkseg>\n");
@@ -65,10 +67,7 @@ pub fn export_tcx(activity: &ParsedActivity) -> String {
         "running" | "trail" | "treadmill" | "track" => "Running",
         _ => "Other",
     };
-    let start_iso = activity
-        .started_at
-        .unwrap_or_else(Utc::now)
-        .to_rfc3339();
+    let start_iso = activity.started_at.unwrap_or_else(Utc::now).to_rfc3339();
 
     xml.push_str(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -123,7 +122,10 @@ pub fn export_tcx(activity: &ParsedActivity) -> String {
             let _ = writeln!(xml, "            <AltitudeMeters>{alt:.1}</AltitudeMeters>");
         }
         if let Some(dist) = tp.distance_m {
-            let _ = writeln!(xml, "            <DistanceMeters>{dist:.1}</DistanceMeters>");
+            let _ = writeln!(
+                xml,
+                "            <DistanceMeters>{dist:.1}</DistanceMeters>"
+            );
         }
         if let Some(hr) = tp.hr {
             let _ = writeln!(
@@ -239,7 +241,10 @@ pub fn import_tcx(xml: &str, fallback_name: &str) -> Result<ParsedActivity> {
         .fold(0.0, f64::max);
     let duration_s = trackpoints.last().map(|p| p.elapsed_s).unwrap_or(0.0);
     let duration_ms = (duration_s * 1000.0).round() as u64;
-    let hrs: Vec<u64> = trackpoints.iter().filter_map(|p| p.hr.map(|h| h as u64)).collect();
+    let hrs: Vec<u64> = trackpoints
+        .iter()
+        .filter_map(|p| p.hr.map(|h| h as u64))
+        .collect();
     let avg_hr = if hrs.is_empty() {
         None
     } else {

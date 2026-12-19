@@ -111,10 +111,11 @@ pub fn decode_workout(data: &[u8]) -> Result<WorkoutProgram> {
         if (hdr & 0x80) != 0 {
             // Compressed timestamp data message — not used for workouts, skip if def known
             let local_id = ((hdr >> 5) & 0x03) as usize;
-            let def = defs[local_id]
-                .as_ref()
-                .ok_or_else(|| BlazeError::Fit("Compressed record with undefined local id".into()))?;
-            let skip: usize = def.fields.iter().map(|f| f.size as usize).sum::<usize>() + def.dev_bytes;
+            let def = defs[local_id].as_ref().ok_or_else(|| {
+                BlazeError::Fit("Compressed record with undefined local id".into())
+            })?;
+            let skip: usize =
+                def.fields.iter().map(|f| f.size as usize).sum::<usize>() + def.dev_bytes;
             if pos + skip > data_end {
                 return Err(BlazeError::Fit("Truncated compressed record".into()));
             }
@@ -201,7 +202,8 @@ pub fn decode_workout(data: &[u8]) -> Result<WorkoutProgram> {
                 match def.global_mesg {
                     0 => {
                         if f.num == 0 {
-                            file_type = read_unsigned(slice, f.base_type, def.big_endian).map(|v| v as u8);
+                            file_type =
+                                read_unsigned(slice, f.base_type, def.big_endian).map(|v| v as u8);
                         }
                     }
                     26 => match f.num {
@@ -220,11 +222,20 @@ pub fn decode_workout(data: &[u8]) -> Result<WorkoutProgram> {
                         _ => {}
                     },
                     27 => match f.num {
-                        254 => msg_index = read_unsigned(slice, f.base_type, def.big_endian).map(|v| v as u16),
+                        254 => {
+                            msg_index =
+                                read_unsigned(slice, f.base_type, def.big_endian).map(|v| v as u16)
+                        }
                         0 => step_name = read_cstr(slice),
-                        1 => dur_type = read_unsigned(slice, f.base_type, def.big_endian).map(|v| v as u8),
+                        1 => {
+                            dur_type =
+                                read_unsigned(slice, f.base_type, def.big_endian).map(|v| v as u8)
+                        }
                         2 => dur_val = read_unsigned(slice, f.base_type, def.big_endian),
-                        3 => tgt_type = read_unsigned(slice, f.base_type, def.big_endian).map(|v| v as u8),
+                        3 => {
+                            tgt_type =
+                                read_unsigned(slice, f.base_type, def.big_endian).map(|v| v as u8)
+                        }
                         4 => tgt_val = read_unsigned(slice, f.base_type, def.big_endian),
                         5 => custom_low = read_unsigned(slice, f.base_type, def.big_endian),
                         6 => custom_high = read_unsigned(slice, f.base_type, def.big_endian),
@@ -245,7 +256,8 @@ pub fn decode_workout(data: &[u8]) -> Result<WorkoutProgram> {
             pos += def.dev_bytes;
 
             if def.global_mesg == 27 {
-                let idx = msg_index.ok_or_else(|| BlazeError::Fit("Workout step missing message_index".into()))?;
+                let idx = msg_index
+                    .ok_or_else(|| BlazeError::Fit("Workout step missing message_index".into()))?;
                 let mut degraded = false;
                 let end = match dur_type.unwrap_or(5) {
                     0 => match dur_val {
@@ -345,7 +357,9 @@ pub fn decode_workout(data: &[u8]) -> Result<WorkoutProgram> {
     }
 
     if file_type != Some(5) {
-        return Err(BlazeError::Fit("FIT file is not a workout (file_id.type != 5)".into()));
+        return Err(BlazeError::Fit(
+            "FIT file is not a workout (file_id.type != 5)".into(),
+        ));
     }
     if raw_steps.is_empty() {
         return Err(BlazeError::Fit("FIT workout has no steps".into()));

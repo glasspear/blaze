@@ -8,7 +8,9 @@ import {
   CalendarDays,
   Cpu,
   Download,
+  LayoutGrid,
   RefreshCw,
+  Search,
   Settings,
   Terminal,
   Trash2,
@@ -26,11 +28,14 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { AppDashboard } from "./components/AppDashboard";
 import { BlazeLogo } from "./components/BlazeLogo";
 import { RouteMap } from "./components/RouteMap";
+import { resolveAppIcon } from "./components/widgets/widgetPalette";
 import type {
   AccentColor,
   ActivitySummary,
+  AppDashboardData,
   AppSettings,
   BleWatchDevice,
   BleWatchInfo,
@@ -42,6 +47,7 @@ import type {
   PullRemoteReport,
   SyncReport,
   ThemeMode,
+  WatchAppSummary,
   WatchDevInfo,
   WatchMemoryReport,
   WatchStatus,
@@ -56,9 +62,10 @@ import {
   formatPace,
   formatStepEnd,
   formatStepTarget,
+  localTodayIso,
 } from "./utils/format";
 
-type View = "workouts" | "activities" | "devtools" | "settings";
+type View = "workouts" | "activities" | "apps" | "devtools" | "settings";
 
 const DEFAULT_SETTINGS: AppSettings = {
   units: "km",
@@ -112,8 +119,12 @@ export default function App() {
   const [bleBusy, setBleBusy] = useState(false);
   const [bleChoices, setBleChoices] = useState<BleWatchDevice[] | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [savedSettingsSnapshot, setSavedSettingsSnapshot] = useState<string>(
+    JSON.stringify(DEFAULT_SETTINGS)
+  );
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   settingsRef.current = settings;
+  const hasUnsavedSettings = JSON.stringify(settings) !== savedSettingsSnapshot;
 
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [hasKey, setHasKey] = useState(false);
@@ -138,9 +149,19 @@ export default function App() {
 
   // Activities state
   const [activities, setActivities] = useState<ActivitySummary[]>([]);
+  const [activitySearch, setActivitySearch] = useState("");
+  const [activityChartMode, setActivityChartMode] = useState<"hr" | "pace">("hr");
+  const [loadingActivity, setLoadingActivity] = useState(false);
   const [weeklyTotals, setWeeklyTotals] = useState<WeeklyTotal[]>([]);
   const [selectedActivity, setSelectedActivity] = useState<ActivitySummary | null>(null);
   const [activityDetail, setActivityDetail] = useState<ParsedActivity | null>(null);
+
+  // Watch Apps state (Blaze Companion Protocol v1)
+  const [watchApps, setWatchApps] = useState<WatchAppSummary[]>([]);
+  const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
+  const [appDaysBack, setAppDaysBack] = useState<number>(30);
+  const [appDashboard, setAppDashboard] = useState<AppDashboardData | null>(null);
+  const [loadingAppDashboard, setLoadingAppDashboard] = useState(false);
 
   // Dev Tools state
   const [devInfo, setDevInfo] = useState<WatchDevInfo | null>(null);
@@ -178,9 +199,22 @@ export default function App() {
     setSettings(next);
     try {
       await invoke("save_settings", { settings: next });
+      setSavedSettingsSnapshot(JSON.stringify(next));
       if (toastMsg) showToast("ok", toastMsg);
     } catch (e) {
       showToast("err", String(e));
+    }
+  };
+
+  const refreshWatchApps = async () => {
+    try {
+      const list = await invoke<WatchAppSummary[]>("list_watch_apps");
+      setWatchApps(list);
+      if (list.length > 0 && !selectedAppId) {
+        setSelectedAppId(list[0].app_id);
+      }
+    } catch {
+      // Keep UI quiet on empty/initial state
     }
   };
 
@@ -217,9 +251,20 @@ export default function App() {
       setSyncReport(rep);
       await refreshWorkouts();
       await refreshArchive();
+      await refreshWatchApps();
+      if (view === "apps" && selectedAppId) {
+        invoke<AppDashboardData>("get_app_dashboard", {
+          appId: selectedAppId,
+          daysBack: appDaysBack > 0 ? appDaysBack : null,
+        })
+          .then(setAppDashboard)
+          .catch(() => {});
+      }
+      const appMsg =
+        rep.apps_synced > 0 ? ` · ${rep.apps_synced} app(s) (${rep.app_records_ingested} rec)` : "";
       showToast(
         rep.errors.length ? "err" : "ok",
-        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}`
+        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}${appMsg}`
       );
     } catch (e) {
       showToast("err", String(e));
@@ -231,11 +276,16 @@ export default function App() {
   useEffect(() => {
     invoke<WatchStatus>("get_watch_status").then(setStatus).catch(() => {});
     invoke<AppSettings>("get_settings")
-      .then((s) => setSettings({ ...DEFAULT_SETTINGS, ...s }))
+      .then((s) => {
+        const merged = { ...DEFAULT_SETTINGS, ...s };
+        setSettings(merged);
+        setSavedSettingsSnapshot(JSON.stringify(merged));
+      })
       .catch(() => {});
     invoke<boolean>("has_intervals_key").then(setHasKey).catch(() => {});
     invoke<boolean>("get_autostart_enabled").then(setAutostartEnabled).catch(() => {});
     refreshArchive();
+    refreshWatchApps();
 
     const unlistenStatus = listen<WatchStatus>("watch-status", (ev) => {
       setStatus(ev.payload);
@@ -271,10 +321,46 @@ export default function App() {
       setActivityDetail(null);
       return;
     }
+    let cancelled = false;
+    setLoadingActivity(true);
     invoke<ParsedActivity>("get_activity_detail", { id: selectedActivity.id })
-      .then(setActivityDetail)
-      .catch((e) => showToast("err", String(e)));
+      .then((d) => {
+        if (!cancelled) setActivityDetail(d);
+      })
+      .catch((e) => {
+        if (!cancelled) showToast("err", String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingActivity(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedActivity]);
+
+  useEffect(() => {
+    if (view !== "apps" || !selectedAppId) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingAppDashboard(true);
+    invoke<AppDashboardData>("get_app_dashboard", {
+      appId: selectedAppId,
+      daysBack: appDaysBack > 0 ? appDaysBack : null,
+    })
+      .then((d) => {
+        if (!cancelled) setAppDashboard(d);
+      })
+      .catch((e) => {
+        if (!cancelled) showToast("err", String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingAppDashboard(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, selectedAppId, appDaysBack]);
 
   useEffect(() => {
     if (logBoxRef.current) {
@@ -493,7 +579,7 @@ export default function App() {
     }
   };
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = localTodayIso();
   const filteredWorkouts = useMemo(() => {
     return workouts.filter((w) => {
       if (!w.scheduled_date) return workoutTab === "upcoming";
@@ -502,6 +588,17 @@ export default function App() {
         : w.scheduled_date < todayStr;
     });
   }, [workouts, workoutTab, todayStr]);
+
+  const filteredActivities = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    if (!q) return activities;
+    return activities.filter(
+      (a) =>
+        a.name.toLowerCase().includes(q) ||
+        a.sport.toLowerCase().includes(q) ||
+        (a.started_at ?? "").toLowerCase().includes(q)
+    );
+  }, [activities, activitySearch]);
 
   const chartData = useMemo(() => {
     if (!activityDetail) return [];
@@ -572,21 +669,31 @@ export default function App() {
               FW {status.ble_firmware}
             </div>
           )}
-          <button
-            className="btn sm"
-            style={{ width: "100%", justifyContent: "center" }}
-            disabled={bleBusy}
-            onClick={() => (status.ble_connected ? handleBleDisconnect() : handleBleConnect())}
-          >
-            <Bluetooth size={13} />
-            {bleBusy
-              ? status.ble_connected
-                ? "Disconnecting..."
-                : "Scanning..."
-              : status.ble_connected
-              ? "Disconnect BLE"
-              : "Connect BLE"}
-          </button>
+          <div className="watch-action-row">
+            <button
+              className="btn sm"
+              style={{ flex: 1, justifyContent: "center" }}
+              disabled={bleBusy}
+              onClick={() => (status.ble_connected ? handleBleDisconnect() : handleBleConnect())}
+            >
+              <Bluetooth size={13} />
+              {bleBusy
+                ? status.ble_connected
+                  ? "Disconnecting..."
+                  : "Scanning..."
+                : status.ble_connected
+                ? "Disconnect"
+                : "BLE"}
+            </button>
+            <button
+              className="btn sm"
+              style={{ flex: 1, justifyContent: "center" }}
+              disabled={!status.usb_drive_mounted || ejecting}
+              onClick={handleEject}
+            >
+              <Unplug size={13} /> {ejecting ? "Ejecting..." : "Eject"}
+            </button>
+          </div>
           {bleChoices && (
             <div className="list" style={{ gap: 4 }}>
               {bleChoices.map((d) => (
@@ -604,24 +711,17 @@ export default function App() {
           )}
           <button
             className="btn primary"
-            style={{ width: "100%", justifyContent: "center", marginTop: 4 }}
+            style={{ width: "100%", justifyContent: "center", marginTop: 2 }}
             disabled={!watchConnected || syncing}
             onClick={handleSync}
           >
             <RefreshCw size={14} className={syncing ? "spin" : ""} />
             {syncing ? "Syncing..." : "Sync Now"}
           </button>
-          <button
-            className="btn sm"
-            style={{ width: "100%", justifyContent: "center" }}
-            disabled={!status.usb_drive_mounted || ejecting}
-            onClick={handleEject}
-          >
-            <Unplug size={13} /> {ejecting ? "Ejecting..." : "Safe Eject"}
-          </button>
         </div>
 
-        <nav className="nav">
+        <nav className="nav" aria-label="Primary navigation">
+          <div className="nav-section-label">Core</div>
           <button
             className={`nav-btn ${view === "workouts" ? "active" : ""}`}
             onClick={() => setView("workouts")}
@@ -649,6 +749,41 @@ export default function App() {
           >
             <Settings size={16} /> Settings
           </button>
+
+          <div className="nav-section-label" style={{ marginTop: 10 }}>
+            Watch Apps
+          </div>
+          {watchApps.length === 0 ? (
+            <button
+              className={`nav-btn ${view === "apps" ? "active" : ""}`}
+              onClick={() => {
+                setSelectedAppId(null);
+                setView("apps");
+              }}
+            >
+              <LayoutGrid size={16} /> Companion Apps
+            </button>
+          ) : (
+            watchApps.map((app) => {
+              const Icon = resolveAppIcon(app.icon);
+              const isActive = view === "apps" && selectedAppId === app.app_id;
+              return (
+                <button
+                  key={app.app_id}
+                  className={`nav-btn ${isActive ? "active" : ""}`}
+                  onClick={() => {
+                    setSelectedAppId(app.app_id);
+                    setView("apps");
+                  }}
+                >
+                  <Icon size={16} />
+                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {app.name}
+                  </span>
+                </button>
+              );
+            })
+          )}
         </nav>
       </aside>
 
@@ -692,7 +827,15 @@ export default function App() {
                 <strong>{syncReport.workouts_removed}</strong> removed · watch activities:{" "}
                 <strong>{syncReport.activities_found_on_watch}</strong> found,{" "}
                 <strong>{syncReport.activities_pulled}</strong> new,{" "}
-                <strong>{syncReport.activities_already_archived}</strong> already archived.
+                <strong>{syncReport.activities_already_archived}</strong> already archived
+                {syncReport.apps_synced > 0 && (
+                  <>
+                    {" "}
+                    · apps: <strong>{syncReport.apps_synced}</strong> synced (
+                    <strong>{syncReport.app_records_ingested}</strong> records)
+                  </>
+                )}
+                .
                 {syncReport.warnings.length > 0 && (
                   <div className="muted" style={{ marginTop: 4 }}>
                     Notes: {syncReport.warnings.join(" · ")}
@@ -747,14 +890,22 @@ export default function App() {
             </div>
 
             <div className="split-grid">
-              <div className="list">
+              <div className="list split-list-scroll">
                 {!watchConnected && (
-                  <div className="card muted">
-                    Plug in over USB or connect via BLE to view workouts on your watch.
+                  <div className="card empty-state">
+                    <Usb size={24} className="muted" />
+                    <strong>Watch not connected</strong>
+                    <p className="muted">
+                      Plug in over USB or connect via BLE in the sidebar to inspect and edit workouts.
+                    </p>
                   </div>
                 )}
                 {watchConnected && filteredWorkouts.length === 0 && (
-                  <div className="card muted">No workouts in this tab yet.</div>
+                  <div className="card empty-state">
+                    <CalendarDays size={24} className="muted" />
+                    <strong>No workouts here yet</strong>
+                    <p className="muted">Sync with Intervals.icu or push a local FIT workout.</p>
+                  </div>
                 )}
                 {filteredWorkouts.map((w) => (
                   <button
@@ -915,13 +1066,34 @@ export default function App() {
             )}
 
             <div className="split-grid">
-              <div className="list">
-                {activities.length === 0 && (
-                  <div className="card muted">
-                    No archived activities yet. Connect your watch and click Sync Now, pull past runs from Intervals.icu, or import a FIT/TCX file.
+              <div className="list split-list-scroll">
+                {activities.length > 0 && (
+                  <div className="search-box">
+                    <Search size={14} className="muted" />
+                    <input
+                      aria-label="Filter activities"
+                      placeholder="Search name, sport, or date..."
+                      value={activitySearch}
+                      onChange={(e) => setActivitySearch(e.target.value)}
+                    />
                   </div>
                 )}
-                {activities.map((a) => (
+                {activities.length === 0 && (
+                  <div className="card empty-state">
+                    <Activity size={24} className="muted" />
+                    <strong>No activities archived yet</strong>
+                    <p className="muted">
+                      Sync your watch, pull history from Intervals.icu, or import a FIT/TCX file.
+                    </p>
+                    <button className="btn sm" onClick={handleImportActivity}>
+                      <Upload size={13} /> Import FIT / TCX
+                    </button>
+                  </div>
+                )}
+                {activities.length > 0 && filteredActivities.length === 0 && (
+                  <div className="card muted">No activities match &ldquo;{activitySearch}&rdquo;.</div>
+                )}
+                {filteredActivities.map((a) => (
                   <button
                     key={a.id}
                     className={`list-item ${selectedActivity?.id === a.id ? "selected" : ""}`}
@@ -947,8 +1119,10 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="card">
-                {!selectedActivity || !activityDetail ? (
+              <div className="card split-detail-sticky">
+                {loadingActivity ? (
+                  <p className="muted">Loading activity...</p>
+                ) : !selectedActivity || !activityDetail ? (
                   <p className="muted">Select an activity to view its map, charts, and splits.</p>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -1019,29 +1193,59 @@ export default function App() {
                     )}
 
                     {chartData.length > 1 && (
-                      <div style={{ width: "100%", height: 180 }}>
-                        <ResponsiveContainer>
-                          <LineChart data={chartData}>
-                            <XAxis dataKey="min" stroke="var(--muted)" fontSize={11} unit="m" />
-                            <YAxis stroke="var(--muted)" fontSize={11} />
-                            <Tooltip
-                              contentStyle={{
-                                background: "var(--tooltip-bg)",
-                                border: "1px solid var(--border)",
-                                borderRadius: 8,
-                                color: "var(--text)",
-                              }}
-                            />
-                            <Line
-                              type="monotone"
-                              dataKey="hr"
-                              stroke="#ef4444"
-                              dot={false}
-                              strokeWidth={2}
-                              name="HR (bpm)"
-                            />
-                          </LineChart>
-                        </ResponsiveContainer>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        <div className="row" style={{ justifyContent: "space-between" }}>
+                          <strong style={{ fontSize: 13 }}>
+                            {activityChartMode === "hr" ? "Heart Rate (bpm)" : `Pace (min/${settings.units})`}
+                          </strong>
+                          <div className="tabs">
+                            <button
+                              className={`tab ${activityChartMode === "hr" ? "active" : ""}`}
+                              onClick={() => setActivityChartMode("hr")}
+                            >
+                              HR
+                            </button>
+                            <button
+                              className={`tab ${activityChartMode === "pace" ? "active" : ""}`}
+                              onClick={() => setActivityChartMode("pace")}
+                            >
+                              Pace
+                            </button>
+                          </div>
+                        </div>
+                        <div style={{ width: "100%", height: 180 }}>
+                          <ResponsiveContainer>
+                            <LineChart data={chartData}>
+                              <XAxis dataKey="min" stroke="var(--muted)" fontSize={11} unit="m" />
+                              <YAxis
+                                stroke="var(--muted)"
+                                fontSize={11}
+                                reversed={activityChartMode === "pace"}
+                              />
+                              <Tooltip
+                                contentStyle={{
+                                  background: "var(--tooltip-bg)",
+                                  border: "1px solid var(--border)",
+                                  borderRadius: 8,
+                                  color: "var(--text)",
+                                }}
+                              />
+                              <Line
+                                type="monotone"
+                                dataKey={activityChartMode}
+                                stroke={activityChartMode === "hr" ? "#ef4444" : accentHex}
+                                dot={false}
+                                strokeWidth={2}
+                                name={
+                                  activityChartMode === "hr"
+                                    ? "HR (bpm)"
+                                    : `Pace (min/${settings.units})`
+                                }
+                                connectNulls
+                              />
+                            </LineChart>
+                          </ResponsiveContainer>
+                        </div>
                       </div>
                     )}
 
@@ -1124,6 +1328,42 @@ export default function App() {
                 )}
               </div>
             </div>
+          </>
+        )}
+
+        {view === "apps" && (
+          <>
+            {!selectedAppId || watchApps.length === 0 ? (
+              <div className="card empty-state" style={{ padding: 36 }}>
+                <LayoutGrid size={32} className="muted" />
+                <strong>No watch companion apps synced yet</strong>
+                <p className="muted" style={{ maxWidth: 460 }}>
+                  Any UNA Watch utility or activity app that writes a{" "}
+                  <code>blaze_manifest.json</code> (via <code>una-app-kit</code>&apos;s{" "}
+                  <code>BlazeBridge</code>) automatically appears here with long-term trends,
+                  KPIs, and CSV/JSON exports after you sync.
+                </p>
+                <button
+                  className="btn primary"
+                  disabled={!watchConnected || syncing}
+                  onClick={handleSync}
+                >
+                  <RefreshCw size={14} className={syncing ? "spin" : ""} />
+                  {watchConnected ? "Sync Watch Now" : "Connect Watch to Sync"}
+                </button>
+              </div>
+            ) : loadingAppDashboard || !appDashboard ? (
+              <div className="card muted">Loading app dashboard...</div>
+            ) : (
+              <AppDashboard
+                data={appDashboard}
+                daysBack={appDaysBack}
+                onChangeDaysBack={setAppDaysBack}
+                theme={effectiveTheme}
+                accentHex={accentHex}
+                onToast={showToast}
+              />
+            )}
           </>
         )}
 
@@ -1530,6 +1770,9 @@ export default function App() {
                 >
                   Save Settings
                 </button>
+                {hasUnsavedSettings && !savedFeedback && (
+                  <span className="pill warn">Unsaved changes</span>
+                )}
                 {savedFeedback && <span className="pill ok">Saved ✓</span>}
               </div>
             </div>

@@ -188,7 +188,10 @@ pub fn parse_past_activities_json(items: &[Value]) -> PastActivitiesBatch {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_uppercase();
-        let moving_s = item.get("moving_time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let moving_s = item
+            .get("moving_time")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
         let distance_m = item.get("distance").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let start_raw = item
             .get("start_date_local")
@@ -347,10 +350,17 @@ pub fn parse_intervals_streams_json(
         }
     }
 
-    let n = [time.len(), latlng.len(), hr.len(), alt.len(), dist.len(), vel.len()]
-        .into_iter()
-        .max()
-        .unwrap_or(0);
+    let n = [
+        time.len(),
+        latlng.len(),
+        hr.len(),
+        alt.len(),
+        dist.len(),
+        vel.len(),
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0);
     if n == 0 {
         return None;
     }
@@ -364,7 +374,8 @@ pub fn parse_intervals_streams_json(
     let mut trackpoints = Vec::with_capacity(n);
     for i in 0..n {
         let elapsed_s = time.get(i).copied().unwrap_or(i as f64);
-        let timestamp = started_at.map(|s| s + chrono::Duration::milliseconds((elapsed_s * 1000.0).round() as i64));
+        let timestamp = started_at
+            .map(|s| s + chrono::Duration::milliseconds((elapsed_s * 1000.0).round() as i64));
         let (lat, lon) = latlng.get(i).copied().unwrap_or((None, None));
         trackpoints.push(TrackPoint {
             timestamp,
@@ -482,9 +493,15 @@ pub fn synthesize_fallback_workout(
     distance_m: Option<f64>,
 ) -> WorkoutProgram {
     let (sport, sub_sport) = classify_sport(event_type);
-    let end = if let Some(ms) = moving_time_s.filter(|v| *v > 0.0).map(|v| (v * 1000.0).round() as u32) {
+    let end = if let Some(ms) = moving_time_s
+        .filter(|v| *v > 0.0)
+        .map(|v| (v * 1000.0).round() as u32)
+    {
         StepEnd::TimeMs { ms }
-    } else if let Some(cm) = distance_m.filter(|v| *v > 0.0).map(|v| (v * 100.0).round() as u32) {
+    } else if let Some(cm) = distance_m
+        .filter(|v| *v > 0.0)
+        .map(|v| (v * 100.0).round() as u32)
+    {
         StepEnd::DistanceCm { cm }
     } else {
         StepEnd::Open
@@ -564,7 +581,11 @@ fn flatten_steps(
     for raw in raw_steps {
         let step_intensity = if raw.get("warmup").and_then(|v| v.as_bool()).unwrap_or(false) {
             StepIntensity::Warmup
-        } else if raw.get("cooldown").and_then(|v| v.as_bool()).unwrap_or(false) {
+        } else if raw
+            .get("cooldown")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             StepIntensity::Cooldown
         } else if let Some(s) = raw.get("intensity").and_then(|v| v.as_str()) {
             match s.to_lowercase().as_str() {
@@ -583,10 +604,7 @@ fn flatten_steps(
             let from_index = out.len() as u16;
             flatten_steps(nested, step_intensity, out, degraded_any, notes);
             if out.len() as u16 > from_index {
-                let mut reps = raw
-                    .get("reps")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(1) as u32;
+                let mut reps = raw.get("reps").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
                 let mut rep_degraded = false;
                 if reps == 0 {
                     reps = 1;
@@ -672,11 +690,7 @@ fn flatten_steps(
     }
 }
 
-fn parse_intervals_target(
-    raw: &Value,
-    degraded: &mut bool,
-    notes: &mut Vec<String>,
-) -> StepTarget {
+fn parse_intervals_target(raw: &Value, degraded: &mut bool, notes: &mut Vec<String>) -> StepTarget {
     // Pace / speed target (Intervals.icu uses m/s in resolved `pace` objects)
     if let Some(pace) = raw.get("pace") {
         if let Some(target) = parse_speed_range(pace) {
@@ -899,7 +913,8 @@ impl TrainingProvider for IntervalsProvider {
                         program,
                         raw_fit: None,
                         degraded_notes: vec![
-                            "No structured steps from Intervals.icu; synced as 1-step workout".into(),
+                            "No structured steps from Intervals.icu; synced as 1-step workout"
+                                .into(),
                         ],
                     });
                 }

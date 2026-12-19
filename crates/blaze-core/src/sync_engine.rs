@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{Duration, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::apps::sync_watch_apps;
 use crate::archive::{ArchiveStore, SyncedWorkoutRecord};
 use crate::error::Result;
 use crate::fit::model::WorkoutProgram;
@@ -37,6 +38,8 @@ pub struct SyncReport {
     pub workouts_pushed: usize,
     pub workouts_unchanged: usize,
     pub workouts_removed: usize,
+    pub apps_synced: usize,
+    pub app_records_ingested: usize,
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
 }
@@ -105,7 +108,10 @@ pub fn pull_activities(
     for path in files {
         let lower = path.to_lowercase();
         // Skip workout folders or duplicate paths
-        if lower.contains("/workouts/") || lower.ends_with(".uapp") || !seen_paths.insert(path.clone()) {
+        if lower.contains("/workouts/")
+            || lower.ends_with(".uapp")
+            || !seen_paths.insert(path.clone())
+        {
             continue;
         }
         let bytes = match transport.read_file(&path) {
@@ -185,17 +191,18 @@ pub async fn pull_intervals_activities(
     }
 
     for item in batch.activities {
-        let existing_remote_only_id = if store.has_remote_upload("intervals_icu", &item.remote_id)? {
-            match store.find_remote_only_activity("intervals_icu", &item.remote_id)? {
-                Some(id) => Some(id),
-                None => {
-                    report.skipped_existing += 1;
-                    continue;
+        let existing_remote_only_id =
+            if store.has_remote_upload("intervals_icu", &item.remote_id)? {
+                match store.find_remote_only_activity("intervals_icu", &item.remote_id)? {
+                    Some(id) => Some(id),
+                    None => {
+                        report.skipped_existing += 1;
+                        continue;
+                    }
                 }
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
 
         // 1. Try FIT download (/fit-file then /file)
         if let Ok(Some(bytes)) = provider.download_activity_fit(&item.remote_id).await {
@@ -374,6 +381,16 @@ pub async fn sync_all(
     report.activities_already_archived = pull_rep.already_archived;
     report.warnings.extend(pull_rep.warnings);
 
+    // 1b. Discover and ingest Blaze Companion Protocol utility/activity apps
+    match sync_watch_apps(transport, store) {
+        Ok(app_rep) => {
+            report.apps_synced = app_rep.apps_synced;
+            report.app_records_ingested = app_rep.records_ingested;
+            report.warnings.extend(app_rep.warnings);
+        }
+        Err(e) => report.warnings.push(format!("App sync: {e}")),
+    }
+
     // 2. Provider sync (upload new activities + push upcoming workouts)
     if provider.is_none() {
         report
@@ -444,7 +461,11 @@ pub async fn sync_all(
                             format!("/Workouts/Schedule/{}.fit", d.format("%Y-%m-%d"))
                         }
                         Some(d) => {
-                            format!("/Workouts/{}_{}.fit", d.format("%Y-%m-%d"), slugify(&w.name))
+                            format!(
+                                "/Workouts/{}_{}.fit",
+                                d.format("%Y-%m-%d"),
+                                slugify(&w.name)
+                            )
                         }
                         None => format!("/Workouts/{}.fit", slugify(&w.name)),
                     };

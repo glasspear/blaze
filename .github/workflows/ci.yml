@@ -38,12 +38,34 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - uses: swatinem/rust-cache@v2
 
       - name: Install frontend dependencies
         run: npm ci
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Static readability & security checks
+        shell: bash
+        run: |
+          if grep -rnE "dangerouslySetInnerHTML|innerHTML|\beval\(|new Function" src/; then
+            echo "ERROR: Forbidden unsafe JS/DOM pattern detected in src/." >&2
+            exit 1
+          fi
+          if grep -rnE "/Users/|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY" src/ crates/ src-tauri/src/ docs/ scripts/ --exclude="quality_check.sh"; then
+            echo "ERROR: Hardcoded local path or private key header detected." >&2
+            exit 1
+          fi
+          if grep -rnE "\.unwrap\(\)" crates/blaze-core/src/apps/; then
+            echo "ERROR: Forbidden .unwrap() found in crates/blaze-core/src/apps/." >&2
+            exit 1
+          fi
+
+      - name: Audit runtime JS dependencies
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Type-check and build frontend
         run: npm run build

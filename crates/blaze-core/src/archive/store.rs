@@ -86,6 +86,17 @@ pub struct WeeklyTotal {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchAppRow {
+    pub app_id: String,
+    pub dir_name: String,
+    pub name: String,
+    pub category: String,
+    pub icon: String,
+    pub manifest_json: String,
+    pub last_synced_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncedWorkoutRecord {
     pub watch_path: String,
     pub provider_id: String,
@@ -173,6 +184,33 @@ impl ArchiveStore {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS watch_apps (
+                app_id TEXT PRIMARY KEY,
+                dir_name TEXT NOT NULL,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                icon TEXT NOT NULL,
+                manifest_json TEXT NOT NULL,
+                last_synced_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS app_snapshots (
+                app_id TEXT NOT NULL,
+                stream_id TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (app_id, stream_id)
+            );
+            CREATE TABLE IF NOT EXISTS app_records (
+                app_id TEXT NOT NULL,
+                stream_id TEXT NOT NULL,
+                record_key TEXT NOT NULL,
+                ts_utc INTEGER,
+                day_iso TEXT,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (app_id, stream_id, record_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_app_records_lookup
+                ON app_records(app_id, stream_id, day_iso, ts_utc);
             ",
         )?;
         Ok(())
@@ -255,7 +293,10 @@ impl ArchiveStore {
     ) -> Result<ActivitySummary> {
         let id = uuid::Uuid::new_v4().to_string();
         let started_at = parsed.started_at.map(|d| d.to_rfc3339());
-        let has_gps = parsed.trackpoints.iter().any(|p| p.lat.is_some() && p.lon.is_some());
+        let has_gps = parsed
+            .trackpoints
+            .iter()
+            .any(|p| p.lat.is_some() && p.lon.is_some());
         let now = Utc::now().to_rfc3339();
 
         self.conn.execute(
@@ -395,7 +436,10 @@ impl ArchiveStore {
         if !vpath.exists() {
             fs::write(&vpath, bytes)?;
         }
-        let has_gps = parsed.trackpoints.iter().any(|p| p.lat.is_some() && p.lon.is_some());
+        let has_gps = parsed
+            .trackpoints
+            .iter()
+            .any(|p| p.lat.is_some() && p.lon.is_some());
         self.conn.execute(
             "UPDATE activities SET
                 sha256 = ?2, raw_format = 'fit', has_gps = ?3, has_workout = ?4,
@@ -435,7 +479,10 @@ impl ArchiveStore {
         let sha = Self::sha256_hex(format!("streams:{provider_id}:{remote_id}").as_bytes());
         let vpath = self.vault_path(&sha, "streams.json");
         fs::write(&vpath, &json_bytes)?;
-        let has_gps = parsed.trackpoints.iter().any(|p| p.lat.is_some() && p.lon.is_some());
+        let has_gps = parsed
+            .trackpoints
+            .iter()
+            .any(|p| p.lat.is_some() && p.lon.is_some());
 
         if let Some(id) = existing_id {
             self.conn.execute(
@@ -647,7 +694,12 @@ impl ArchiveStore {
         }
     }
 
-    pub fn mark_uploaded(&self, activity_id: &str, provider_id: &str, remote_id: &str) -> Result<()> {
+    pub fn mark_uploaded(
+        &self,
+        activity_id: &str,
+        provider_id: &str,
+        remote_id: &str,
+    ) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
             "INSERT OR REPLACE INTO activity_uploads (activity_id, provider_id, remote_id, uploaded_at)
@@ -759,9 +811,7 @@ impl ArchiveStore {
     pub fn get_settings(&self) -> Result<AppSettings> {
         let mut s = AppSettings::default();
         let mut stmt = self.conn.prepare("SELECT key, value FROM settings")?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows {
             let (k, v) = row?;
             match k.as_str() {
@@ -794,14 +844,24 @@ impl ArchiveStore {
             ("prune_after_days", s.prune_after_days.to_string()),
             (
                 "auto_upload_intervals",
-                if s.auto_upload_intervals { "true" } else { "false" }.to_string(),
+                if s.auto_upload_intervals {
+                    "true"
+                } else {
+                    "false"
+                }
+                .to_string(),
             ),
             ("intervals_athlete_id", s.intervals_athlete_id.clone()),
             ("theme_mode", s.theme_mode.clone()),
             ("accent_color", s.accent_color.clone()),
             (
                 "auto_sync_on_connect",
-                if s.auto_sync_on_connect { "true" } else { "false" }.to_string(),
+                if s.auto_sync_on_connect {
+                    "true"
+                } else {
+                    "false"
+                }
+                .to_string(),
             ),
         ];
         for (k, v) in pairs {
@@ -811,5 +871,197 @@ impl ArchiveStore {
             )?;
         }
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_watch_app(
+        &self,
+        app_id: &str,
+        dir_name: &str,
+        name: &str,
+        category: &str,
+        icon: &str,
+        manifest_json: &str,
+        last_synced_at: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO watch_apps
+             (app_id, dir_name, name, category, icon, manifest_json, last_synced_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                app_id,
+                dir_name,
+                name,
+                category,
+                icon,
+                manifest_json,
+                last_synced_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_watch_apps(&self) -> Result<Vec<WatchAppRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT app_id, dir_name, name, category, icon, manifest_json, last_synced_at
+             FROM watch_apps
+             ORDER BY LOWER(name) ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(WatchAppRow {
+                app_id: r.get(0)?,
+                dir_name: r.get(1)?,
+                name: r.get(2)?,
+                category: r.get(3)?,
+                icon: r.get(4)?,
+                manifest_json: r.get(5)?,
+                last_synced_at: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_watch_app(&self, app_id: &str) -> Result<Option<WatchAppRow>> {
+        self.conn
+            .query_row(
+                "SELECT app_id, dir_name, name, category, icon, manifest_json, last_synced_at
+                 FROM watch_apps WHERE app_id = ?1",
+                params![app_id],
+                |r| {
+                    Ok(WatchAppRow {
+                        app_id: r.get(0)?,
+                        dir_name: r.get(1)?,
+                        name: r.get(2)?,
+                        category: r.get(3)?,
+                        icon: r.get(4)?,
+                        manifest_json: r.get(5)?,
+                        last_synced_at: r.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn upsert_app_snapshot(
+        &self,
+        app_id: &str,
+        stream_id: &str,
+        updated_at: &str,
+        payload_json: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO app_snapshots (app_id, stream_id, updated_at, payload_json)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![app_id, stream_id, updated_at, payload_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_app_snapshots(&self, app_id: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT stream_id, payload_json FROM app_snapshots WHERE app_id = ?1")?;
+        let rows = stmt.query_map(params![app_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_app_records_batch(
+        &self,
+        app_id: &str,
+        stream_id: &str,
+        records: &[(String, Option<i64>, Option<String>, String)],
+    ) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO app_records
+                 (app_id, stream_id, record_key, ts_utc, day_iso, payload_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for (record_key, ts_utc, day_iso, payload_json) in records {
+                stmt.execute(params![
+                    app_id,
+                    stream_id,
+                    record_key,
+                    ts_utc,
+                    day_iso,
+                    payload_json
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(records.len())
+    }
+
+    pub fn count_app_records(&self, app_id: &str, stream_id: &str) -> Result<usize> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM app_records WHERE app_id = ?1 AND stream_id = ?2",
+            params![app_id, stream_id],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as usize)
+    }
+
+    pub fn watch_app_stats(&self, app_id: &str) -> Result<(usize, Option<String>)> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM app_records WHERE app_id = ?1",
+            params![app_id],
+            |r| r.get(0),
+        )?;
+        let latest_day: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT MAX(day_iso) FROM app_records WHERE app_id = ?1 AND day_iso IS NOT NULL",
+                params![app_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok((total.max(0) as usize, latest_day))
+    }
+
+    pub fn query_app_records(
+        &self,
+        app_id: &str,
+        stream_id: &str,
+        min_day_iso: Option<&str>,
+        min_ts_utc: Option<i64>,
+    ) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        match (min_day_iso, min_ts_utc) {
+            (Some(day), Some(ts)) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT payload_json FROM app_records
+                     WHERE app_id = ?1 AND stream_id = ?2
+                       AND ((day_iso IS NOT NULL AND day_iso >= ?3) OR (ts_utc IS NOT NULL AND ts_utc >= ?4))
+                     ORDER BY COALESCE(day_iso, '') ASC, COALESCE(ts_utc, 0) ASC, record_key ASC",
+                )?;
+                let rows = stmt.query_map(params![app_id, stream_id, day, ts], |r| r.get(0))?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            _ => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT payload_json FROM app_records
+                     WHERE app_id = ?1 AND stream_id = ?2
+                     ORDER BY COALESCE(day_iso, '') ASC, COALESCE(ts_utc, 0) ASC, record_key ASC",
+                )?;
+                let rows = stmt.query_map(params![app_id, stream_id], |r| r.get(0))?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+        }
+        Ok(out)
     }
 }

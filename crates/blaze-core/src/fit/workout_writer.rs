@@ -163,7 +163,7 @@ pub fn encode_workout_with_timestamp(
         (4, 1, BASE_ENUM),   // sport
         (6, 2, BASE_UINT16), // num_valid_steps
         (8, name_size, BASE_STRING),
-        (11, 1, BASE_ENUM),  // sub_sport
+        (11, 1, BASE_ENUM), // sub_sport
     ];
     if include_desc {
         wkt_fields.push((17, desc_size, BASE_STRING));
@@ -172,7 +172,12 @@ pub fn encode_workout_with_timestamp(
     data.push(0x01);
     data.push(program.sport as u8);
     data.extend_from_slice(&(program.steps.len() as u16).to_le_bytes());
-    write_fixed_string(&mut data, &program.name, (name_size - 1) as usize, name_size as usize);
+    write_fixed_string(
+        &mut data,
+        &program.name,
+        (name_size - 1) as usize,
+        name_size as usize,
+    );
     data.push(program.sub_sport as u8);
     if include_desc {
         write_fixed_string(
@@ -191,16 +196,16 @@ pub fn encode_workout_with_timestamp(
         2,
         MESG_WORKOUT_STEP,
         &[
-            (254, 2, BASE_UINT16),            // message_index
-            (0, step_name_size, BASE_STRING), // wkt_step_name
-            (1, 1, BASE_ENUM),                // duration_type
-            (2, 4, BASE_UINT32),              // duration_value
-            (3, 1, BASE_ENUM),                // target_type
-            (4, 4, BASE_UINT32),              // target_value
-            (5, 4, BASE_UINT32),              // custom_target_value_low
-            (6, 4, BASE_UINT32),              // custom_target_value_high
-            (7, 1, BASE_ENUM),                // intensity
-            (8, step_notes_size, BASE_STRING),// notes
+            (254, 2, BASE_UINT16),             // message_index
+            (0, step_name_size, BASE_STRING),  // wkt_step_name
+            (1, 1, BASE_ENUM),                 // duration_type
+            (2, 4, BASE_UINT32),               // duration_value
+            (3, 1, BASE_ENUM),                 // target_type
+            (4, 4, BASE_UINT32),               // target_value
+            (5, 4, BASE_UINT32),               // custom_target_value_low
+            (6, 4, BASE_UINT32),               // custom_target_value_high
+            (7, 1, BASE_ENUM),                 // intensity
+            (8, step_notes_size, BASE_STRING), // notes
         ],
     );
 
@@ -232,9 +237,14 @@ fn write_step_data(
     notes_size: u8,
 ) {
     let (dur_type, dur_val, tgt_type, tgt_val, low, high) = match step.end {
-        StepEnd::Repeat { from_index, count } => {
-            (6u8, from_index as u32, 2u8, count, INVALID_UINT32, INVALID_UINT32)
-        }
+        StepEnd::Repeat { from_index, count } => (
+            6u8,
+            from_index as u32,
+            2u8,
+            count,
+            INVALID_UINT32,
+            INVALID_UINT32,
+        ),
         end => {
             let (dt, dv) = match end {
                 StepEnd::TimeMs { ms } => (0u8, ms),

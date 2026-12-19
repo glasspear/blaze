@@ -10,7 +10,10 @@ use blaze_core::transport::ble_protocol::{
 #[test]
 fn path_normalization_rejects_traversal() {
     assert_eq!(normalize_watch_path(":/Workouts/").unwrap(), "/Workouts");
-    assert_eq!(normalize_watch_path("Apps/Running").unwrap(), "/Apps/Running");
+    assert_eq!(
+        normalize_watch_path("Apps/Running").unwrap(),
+        "/Apps/Running"
+    );
     assert_eq!(normalize_watch_path("/").unwrap(), "/");
     assert!(normalize_watch_path("/Apps/../Secrets").is_err());
 }

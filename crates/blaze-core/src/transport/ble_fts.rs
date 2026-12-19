@@ -15,15 +15,15 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{BlazeError, Result};
-pub use crate::transport::ble_protocol::{
-    FTS_RAW_CHAR_UUID, FTS_SERVICE_UUID, FTS_VERSION_CHAR_UUID, RECOMMENDED_READ_WINDOW,
-    RECOMMENDED_WRITE_WINDOW,
-};
 use crate::transport::ble_protocol::{
     decode_response, encode_delete, encode_digest, encode_listdir, encode_mkdir, encode_read,
     encode_read_pacing, encode_write, encode_write_data, normalize_watch_path, status_name,
     FtsResponse, ReadAssembler, WriteWindowTracker, BATTERY_LEVEL_CHAR_UUID,
     FIRMWARE_REV_CHAR_UUID, STATUS_NO_FILE, STATUS_OK, WRITE_DATA_CHUNK_BYTES,
+};
+pub use crate::transport::ble_protocol::{
+    FTS_RAW_CHAR_UUID, FTS_SERVICE_UUID, FTS_VERSION_CHAR_UUID, RECOMMENDED_READ_WINDOW,
+    RECOMMENDED_WRITE_WINDOW,
 };
 use crate::transport::{TransportKind, WatchEntry, WatchTransport};
 
@@ -154,7 +154,9 @@ impl BleSession {
     async fn next_response(&mut self, timeout: Duration) -> Result<Option<FtsResponse>> {
         match tokio::time::timeout(timeout, self.notifs.next()).await {
             Ok(Some(n)) => Ok(Some(decode_response(&n.value)?)),
-            Ok(None) => Err(BlazeError::WatchNotConnected("BLE notification stream closed".into())),
+            Ok(None) => Err(BlazeError::WatchNotConnected(
+                "BLE notification stream closed".into(),
+            )),
             Err(_) => Ok(None),
         }
     }
@@ -472,12 +474,14 @@ impl BleFtsTransport {
             let session_res = rt.block_on(async {
                 let devices = scan_peripherals(scan_timeout).await?;
                 let (peripheral, dev) = match want_id {
-                    Some(ref id) => devices
-                        .into_iter()
-                        .find(|(_, d)| d.id == *id)
-                        .ok_or_else(|| {
-                            BlazeError::WatchNotConnected(format!("BLE watch '{id}' not found"))
-                        })?,
+                    Some(ref id) => {
+                        devices
+                            .into_iter()
+                            .find(|(_, d)| d.id == *id)
+                            .ok_or_else(|| {
+                                BlazeError::WatchNotConnected(format!("BLE watch '{id}' not found"))
+                            })?
+                    }
                     None => devices.into_iter().next().ok_or_else(|| {
                         BlazeError::WatchNotConnected(
                             "No UNA Watch found over Bluetooth. Ensure it is awake and paired."
@@ -490,10 +494,9 @@ impl BleFtsTransport {
                     .connect()
                     .await
                     .map_err(|e| BlazeError::Command(format!("BLE connect failed: {e}")))?;
-                peripheral
-                    .discover_services()
-                    .await
-                    .map_err(|e| BlazeError::Command(format!("BLE service discovery failed: {e}")))?;
+                peripheral.discover_services().await.map_err(|e| {
+                    BlazeError::Command(format!("BLE service discovery failed: {e}"))
+                })?;
 
                 let chars = peripheral.characteristics();
                 let ver_uuid = Uuid::parse_str(FTS_VERSION_CHAR_UUID).unwrap();
@@ -512,17 +515,23 @@ impl BleFtsTransport {
                         )
                     })?;
 
-                let protocol_version = if let Some(ver_char) = chars.iter().find(|c| c.uuid == ver_uuid) {
-                    match peripheral.read(ver_char).await {
-                        Ok(b) if b.len() >= 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                        _ => 4,
-                    }
-                } else {
-                    4
-                };
+                let protocol_version =
+                    if let Some(ver_char) = chars.iter().find(|c| c.uuid == ver_uuid) {
+                        match peripheral.read(ver_char).await {
+                            Ok(b) if b.len() >= 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                            _ => 4,
+                        }
+                    } else {
+                        4
+                    };
 
-                let battery_pct = if let Some(bat_char) = chars.iter().find(|c| c.uuid == bat_uuid) {
-                    peripheral.read(bat_char).await.ok().and_then(|b| b.first().copied())
+                let battery_pct = if let Some(bat_char) = chars.iter().find(|c| c.uuid == bat_uuid)
+                {
+                    peripheral
+                        .read(bat_char)
+                        .await
+                        .ok()
+                        .and_then(|b| b.first().copied())
                 } else {
                     None
                 };

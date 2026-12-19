@@ -1,0 +1,174 @@
+use std::fs;
+
+use blaze_core::apps::{
+    export_stream_csv, export_stream_json, get_app_dashboard, list_watch_apps, sync_watch_apps,
+    validate_and_resolve_stream_path, BlazeAppManifest, MAX_MANIFEST_BYTES,
+};
+use blaze_core::archive::ArchiveStore;
+use blaze_core::transport::UsbMassStorageTransport;
+use serde_json::json;
+use tempfile::TempDir;
+
+fn sample_mend_manifest() -> String {
+    json!({
+        "schema_version": 1,
+        "app_id": "5A4C5C6C8EE30E54",
+        "name": "Mend",
+        "category": "recovery",
+        "icon": "heart-pulse",
+        "accent": "emerald",
+        "streams": [
+            { "id": "snapshot", "kind": "snapshot", "path": "../SharedData/mend_state.json" },
+            { "id": "daily", "kind": "jsonl", "path": "blaze_daily.jsonl", "key_field": "day", "day_field": "day", "ts_field": "t" },
+            { "id": "epochs", "kind": "jsonl", "path": "blaze_epochs.jsonl", "key_field": "t", "ts_field": "t" }
+        ],
+        "widgets": [
+            {
+                "type": "kpi_row",
+                "items": [
+                    { "label": "Freshness", "stream": "snapshot", "field": "freshness", "format": "percent" },
+                    { "label": "Mend", "stream": "snapshot", "field": "mendScore", "format": "integer" }
+                ]
+            },
+            {
+                "type": "state_strip",
+                "title": "24h Energy & State",
+                "stream": "epochs",
+                "ts_field": "t",
+                "value_field": "fresh",
+                "state_field": "state",
+                "states": [
+                    { "value": 0, "label": "Unworn", "color": "slate" },
+                    { "value": 1, "label": "Sleep", "color": "violet" }
+                ]
+            },
+            {
+                "type": "line_chart",
+                "title": "Readiness Trend",
+                "stream": "daily",
+                "x_field": "day",
+                "series": [
+                    { "field": "mend", "label": "Mend", "color": "emerald" },
+                    { "field": "mend7d", "label": "7d Avg", "color": "sky", "dashed": true }
+                ]
+            }
+        ]
+    })
+    .to_string()
+}
+
+#[test]
+fn discovers_ingests_rotates_and_deduplicates_mend_fixture() {
+    let watch = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let mend_dir = watch.path().join("Apps").join("Mend");
+    let shared_dir = watch.path().join("Apps").join("SharedData");
+    fs::create_dir_all(&mend_dir).unwrap();
+    fs::create_dir_all(&shared_dir).unwrap();
+
+    fs::write(mend_dir.join("blaze_manifest.json"), sample_mend_manifest()).unwrap();
+    fs::write(
+        shared_dir.join("mend_state.json"),
+        json!({ "freshness": 82, "mendScore": 76, "quadrant": 1 }).to_string(),
+    )
+    .unwrap();
+
+    // Rotated prev file has t=100 (older) and t=200 (to be overwritten by active file)
+    fs::write(
+        mend_dir.join("blaze_epochs.prev.jsonl"),
+        "{\"t\":100,\"fresh\":70,\"state\":1,\"hr\":52}\n\
+         {\"t\":200,\"fresh\":72,\"state\":1,\"hr\":53}\n",
+    )
+    .unwrap();
+    // Active file overwrites t=200, adds t=300, and includes one truncated/corrupt line
+    fs::write(
+        mend_dir.join("blaze_epochs.jsonl"),
+        "{\"t\":200,\"fresh\":74,\"state\":2,\"hr\":50}\n\
+         {\"t\":300,\"fresh\":80,\"state\":3,\"hr\":58}\n\
+         {\"t\":301,TRUNCATED\n",
+    )
+    .unwrap();
+    fs::write(
+        mend_dir.join("blaze_daily.jsonl"),
+        "{\"day\":\"2026-12-18\",\"t\":1797600000,\"mend\":71,\"mend7d\":69,\"sleep_min\":440}\n\
+         {\"day\":\"2026-12-19\",\"t\":1797686400,\"mend\":76,\"mend7d\":71,\"sleep_min\":465}\n",
+    )
+    .unwrap();
+
+    let transport = UsbMassStorageTransport::new(watch.path().to_path_buf());
+    let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
+
+    let rep = sync_watch_apps(&transport, &store).unwrap();
+    assert_eq!(rep.apps_synced, 1);
+    assert_eq!(rep.snapshots_updated, 1);
+    // 1 warning from the truncated JSONL line
+    assert!(rep.warnings.iter().any(|w| w.contains("skipped 1")));
+
+    let apps = list_watch_apps(&store).unwrap();
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].name, "Mend");
+    assert_eq!(apps[0].app_id, "5A4C5C6C8EE30E54");
+    assert_eq!(apps[0].latest_day.as_deref(), Some("2026-12-19"));
+
+    let dash = get_app_dashboard(&store, "5A4C5C6C8EE30E54", None).unwrap();
+    assert_eq!(dash.snapshots["snapshot"]["freshness"], 82);
+    let epochs = &dash.streams["epochs"];
+    assert_eq!(epochs.len(), 3);
+    // Active file value (74) must win over rotated prev file value (72) for t=200
+    let e200 = epochs.iter().find(|r| r["t"] == 200).unwrap();
+    assert_eq!(e200["fresh"], 74);
+
+    // Re-syncing is idempotent (no duplicate rows)
+    let _ = sync_watch_apps(&transport, &store).unwrap();
+    let dash2 = get_app_dashboard(&store, "5A4C5C6C8EE30E54", None).unwrap();
+    assert_eq!(dash2.stream_counts["epochs"], 3);
+    assert_eq!(dash2.stream_counts["daily"], 2);
+
+    // Export JSON works cleanly
+    let json_out = export_stream_json(&dash2.streams["daily"]).unwrap();
+    assert!(json_out.contains("2026-12-19"));
+}
+
+#[test]
+fn rejects_path_traversal_and_oversized_manifests() {
+    assert!(validate_and_resolve_stream_path("Mend", "../SharedData/mend_state.json").is_ok());
+    assert_eq!(
+        validate_and_resolve_stream_path("Mend", "../SharedData/mend_state.json").unwrap(),
+        "/Apps/SharedData/mend_state.json"
+    );
+    assert_eq!(
+        validate_and_resolve_stream_path("Mend", "blaze_daily.jsonl").unwrap(),
+        "/Apps/Mend/blaze_daily.jsonl"
+    );
+
+    assert!(validate_and_resolve_stream_path("Mend", "../../etc/passwd").is_err());
+    assert!(validate_and_resolve_stream_path("Mend", "/etc/passwd").is_err());
+    assert!(validate_and_resolve_stream_path("Mend", "sub\\file.json").is_err());
+    assert!(validate_and_resolve_stream_path("Mend", "../OtherApp/secret.json").is_err());
+    assert!(validate_and_resolve_stream_path("Mend", "../SharedData/sub/bad.json").is_err());
+    assert!(validate_and_resolve_stream_path("../Bad", "a.json").is_err());
+
+    let huge = vec![b' '; MAX_MANIFEST_BYTES + 1];
+    assert!(BlazeAppManifest::parse_and_validate(&huge, "Mend").is_err());
+}
+
+#[test]
+fn csv_export_neutralizes_formula_injection() {
+    let rows = vec![
+        json!({ "day": "2026-12-19", "note": "=CMD|' /C calc'!A0", "delta": "+10", "neg": "-5", "at": "@SUM(A1)" }),
+        json!({ "day": "2026-12-20", "note": "Normal, \"quoted\"", "delta": "ok", "neg": "fine", "at": "hi" }),
+    ];
+    let cols = vec![
+        "day".into(),
+        "note".into(),
+        "delta".into(),
+        "neg".into(),
+        "at".into(),
+    ];
+    let csv = export_stream_csv(&rows, Some(&cols));
+    assert!(csv.contains("'=CMD|' /C calc'!A0"));
+    assert!(csv.contains("'+10"));
+    assert!(csv.contains("'-5"));
+    assert!(csv.contains("'@SUM(A1)"));
+    assert!(csv.contains("\"Normal, \"\"quoted\"\"\""));
+}

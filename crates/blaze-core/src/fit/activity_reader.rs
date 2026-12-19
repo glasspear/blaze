@@ -36,7 +36,13 @@ fn field_f64(rec: &FitDataRecord, names: &[&str]) -> Option<f64> {
 }
 
 fn field_u64(rec: &FitDataRecord, names: &[&str]) -> Option<u64> {
-    field_f64(rec, names).and_then(|v| if v >= 0.0 { Some(v.round() as u64) } else { None })
+    field_f64(rec, names).and_then(|v| {
+        if v >= 0.0 {
+            Some(v.round() as u64)
+        } else {
+            None
+        }
+    })
 }
 
 fn field_string(rec: &FitDataRecord, names: &[&str]) -> Option<String> {
@@ -46,7 +52,11 @@ fn field_string(rec: &FitDataRecord, names: &[&str]) -> Option<String> {
                 Value::String(s) if !s.is_empty() => Some(s.clone()),
                 other => {
                     let s = other.to_string();
-                    if s.is_empty() { None } else { Some(s) }
+                    if s.is_empty() {
+                        None
+                    } else {
+                        Some(s)
+                    }
                 }
             };
         }
@@ -211,7 +221,10 @@ pub fn parse_activity_fit(bytes: &[u8], fallback_name: &str) -> Result<ParsedAct
         elapsed_ms = duration_ms;
     }
     if avg_hr.is_none() {
-        let hrs: Vec<u64> = trackpoints.iter().filter_map(|p| p.hr.map(|h| h as u64)).collect();
+        let hrs: Vec<u64> = trackpoints
+            .iter()
+            .filter_map(|p| p.hr.map(|h| h as u64))
+            .collect();
         if !hrs.is_empty() {
             avg_hr = Some((hrs.iter().sum::<u64>() / hrs.len() as u64) as u8);
             max_hr = hrs.into_iter().max().map(|v| v as u8);
@@ -251,7 +264,9 @@ pub fn parse_activity_fit(bytes: &[u8], fallback_name: &str) -> Result<ParsedAct
 }
 
 fn decode_embedded_target(rec: &FitDataRecord) -> StepTarget {
-    let tgt_type = field_string(rec, &["target_type"]).unwrap_or_default().to_lowercase();
+    let tgt_type = field_string(rec, &["target_type"])
+        .unwrap_or_default()
+        .to_lowercase();
     let low = field_u64(
         rec,
         &[
@@ -270,11 +285,7 @@ fn decode_embedded_target(rec: &FitDataRecord) -> StepTarget {
     );
     let tgt_val = field_u64(
         rec,
-        &[
-            "target_value",
-            "target_hr_zone",
-            "target_speed_zone",
-        ],
+        &["target_value", "target_hr_zone", "target_speed_zone"],
     );
 
     if tgt_type.contains("speed") || tgt_type == "0" {

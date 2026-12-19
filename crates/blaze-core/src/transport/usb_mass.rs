@@ -116,10 +116,7 @@ pub fn eject_volume(root: &Path) -> Result<()> {
 
     #[cfg(target_os = "linux")]
     {
-        let gio = Command::new("gio")
-            .args(["mount", "-u"])
-            .arg(root)
-            .output();
+        let gio = Command::new("gio").args(["mount", "-u"]).arg(root).output();
         if let Ok(out) = gio {
             if out.status.success() {
                 return Ok(());
@@ -161,7 +158,10 @@ impl UsbMassStorageTransport {
     /// Resolve a watch-absolute path (e.g. `/Workouts/Schedule/2026-12-19.fit`)
     /// safely inside `self.root`, rejecting any `..` traversal.
     pub fn resolve(&self, abs_path: &str) -> Result<PathBuf> {
-        let trimmed = abs_path.trim().trim_start_matches(":/").trim_start_matches('/');
+        let trimmed = abs_path
+            .trim()
+            .trim_start_matches(":/")
+            .trim_start_matches('/');
         if trimmed.is_empty() {
             return Ok(self.root.clone());
         }
@@ -182,7 +182,8 @@ impl UsbMassStorageTransport {
 
     fn remove_apple_double(file_path: &Path) {
         if let (Some(parent), Some(name)) = (file_path.parent(), file_path.file_name()) {
-            let sidecar = parent.join(format!("._ {}", name.to_string_lossy()).replace("._ ", "._"));
+            let sidecar =
+                parent.join(format!("._ {}", name.to_string_lossy()).replace("._ ", "._"));
             if sidecar.exists() {
                 let _ = fs::remove_file(sidecar);
             }

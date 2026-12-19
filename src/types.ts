@@ -59,8 +59,145 @@ export interface SyncReport {
   workouts_pushed: number;
   workouts_unchanged: number;
   workouts_removed: number;
+  apps_synced: number;
+  app_records_ingested: number;
   warnings: string[];
   errors: string[];
+}
+
+export type StreamKind = "jsonl" | "snapshot";
+
+export interface StreamSpec {
+  id: string;
+  kind: StreamKind;
+  path: string;
+  key_field?: string | null;
+  day_field?: string | null;
+  ts_field?: string | null;
+}
+
+export interface KpiItemSpec {
+  label: string;
+  stream: string;
+  field: string;
+  unit?: string | null;
+  format?: string | null;
+  color?: string | null;
+  labels?: Record<string, string>;
+}
+
+export interface SeriesSpec {
+  field: string;
+  label: string;
+  color?: string | null;
+  dashed?: boolean;
+}
+
+export interface StateStyleSpec {
+  value: number;
+  label: string;
+  color?: string | null;
+}
+
+export interface TableColumnSpec {
+  field: string;
+  label: string;
+  unit?: string | null;
+  format?: string | null;
+  labels?: Record<string, string>;
+}
+
+export interface QuadrantLabelsSpec {
+  top_right: string;
+  top_left: string;
+  bottom_right: string;
+  bottom_left: string;
+}
+
+export type WidgetSpec =
+  | { type: "kpi_row"; title?: string | null; items: KpiItemSpec[] }
+  | {
+      type: "line_chart";
+      title: string;
+      stream: string;
+      x_field: string;
+      series: SeriesSpec[];
+      y_unit?: string | null;
+    }
+  | {
+      type: "bar_chart";
+      title: string;
+      stream: string;
+      x_field: string;
+      series: SeriesSpec[];
+      stacked?: boolean;
+      y_unit?: string | null;
+    }
+  | {
+      type: "state_strip";
+      title: string;
+      stream: string;
+      ts_field: string;
+      value_field: string;
+      state_field: string;
+      value_label?: string | null;
+      states: StateStyleSpec[];
+    }
+  | {
+      type: "quadrant";
+      title: string;
+      stream: string;
+      x_field: string;
+      y_field: string;
+      x_label: string;
+      y_label: string;
+      x_mid: number;
+      y_mid: number;
+      labels?: QuadrantLabelsSpec | null;
+    }
+  | {
+      type: "calendar_heatmap";
+      title: string;
+      stream: string;
+      day_field: string;
+      value_field: string;
+      color?: string | null;
+    }
+  | {
+      type: "table";
+      title: string;
+      stream: string;
+      columns: TableColumnSpec[];
+    };
+
+export interface BlazeAppManifest {
+  schema_version: number;
+  app_id: string;
+  name: string;
+  category: string;
+  icon: string;
+  accent: string;
+  streams: StreamSpec[];
+  widgets: WidgetSpec[];
+}
+
+export interface WatchAppSummary {
+  app_id: string;
+  name: string;
+  category: string;
+  icon: string;
+  accent: string;
+  last_synced_at: string;
+  total_records: number;
+  latest_day: string | null;
+}
+
+export interface AppDashboardData {
+  summary: WatchAppSummary;
+  manifest: BlazeAppManifest;
+  snapshots: Record<string, Record<string, unknown>>;
+  streams: Record<string, Record<string, unknown>[]>;
+  stream_counts: Record<string, number>;
 }
 
 export interface PlannedWorkout {
