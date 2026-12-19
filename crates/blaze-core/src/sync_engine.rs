@@ -9,7 +9,7 @@ use crate::archive::{ArchiveStore, SyncedWorkoutRecord};
 use crate::error::Result;
 use crate::fit::model::WorkoutProgram;
 use crate::fit::workout_reader::decode_workout;
-use crate::fit::workout_writer::encode_workout;
+use crate::fit::workout_writer::{encode_workout, encode_workout_with_timestamp};
 use crate::providers::{PlannedWorkout, TrainingProvider};
 use crate::transport::WatchTransport;
 
@@ -428,10 +428,10 @@ pub async fn sync_all(
                         report.warnings.push(format!("{}: {note}", w.name));
                     }
 
-                    let fit_bytes = match w.raw_fit {
-                        Some(b) => b,
-                        None => match encode_workout(&w.program) {
-                            Ok(b) => b,
+                    let (sha, prebuilt_fit) = match w.raw_fit {
+                        Some(b) => (ArchiveStore::sha256_hex(&b), Some(b)),
+                        None => match encode_workout_with_timestamp(&w.program, 0) {
+                            Ok(canonical) => (ArchiveStore::sha256_hex(&canonical), None),
                             Err(e) => {
                                 report.errors.push(format!("Encode '{}': {e}", w.name));
                                 continue;
@@ -449,7 +449,6 @@ pub async fn sync_all(
                         None => format!("/Workouts/{}.fit", slugify(&w.name)),
                     };
 
-                    let sha = ArchiveStore::sha256_hex(&fit_bytes);
                     active_paths.insert(watch_path.clone());
 
                     let needs_write = existing_by_path
@@ -458,6 +457,16 @@ pub async fn sync_all(
                         .unwrap_or(true);
 
                     if needs_write {
+                        let fit_bytes = match prebuilt_fit {
+                            Some(b) => b,
+                            None => match encode_workout(&w.program) {
+                                Ok(b) => b,
+                                Err(e) => {
+                                    report.errors.push(format!("Encode '{}': {e}", w.name));
+                                    continue;
+                                }
+                            },
+                        };
                         transport.write_file(&watch_path, &fit_bytes)?;
                         store.upsert_synced_workout(&SyncedWorkoutRecord {
                             watch_path: watch_path.clone(),

@@ -4,9 +4,9 @@ use async_trait::async_trait;
 use blaze_core::archive::ArchiveStore;
 use blaze_core::fit::crc::fit_crc;
 use blaze_core::fit::{
-    decode_workout, encode_workout, export_gpx, export_tcx, import_tcx, parse_activity_fit,
-    ComplianceStatus, FitSport, FitSubSport, ParsedActivity, StepEnd, StepIntensity, StepTarget,
-    TrackPoint, WorkoutProgram, WorkoutStep,
+    decode_workout, encode_workout, encode_workout_with_timestamp, export_gpx, export_tcx,
+    import_tcx, parse_activity_fit, ComplianceStatus, FitSport, FitSubSport, ParsedActivity,
+    StepEnd, StepIntensity, StepTarget, TrackPoint, WorkoutProgram, WorkoutStep,
 };
 use blaze_core::providers::intervals::convert_workout_doc;
 use blaze_core::providers::{PlannedWorkout, ProviderAccount, TrainingProvider, UploadResult};
@@ -928,4 +928,20 @@ fn upgrades_remote_summary_to_fit_and_streams() {
     let (raw_summary, _) = store.load_activity_raw(&added.id).unwrap();
     assert_eq!(raw_summary.raw_format, "fit");
     assert!(raw_summary.has_gps);
+}
+
+#[test]
+fn workout_encoding_with_timestamp_is_deterministic() {
+    let prog = sample_interval_workout();
+    let canonical_a = encode_workout_with_timestamp(&prog, 0).unwrap();
+    let canonical_b = encode_workout_with_timestamp(&prog, 0).unwrap();
+    assert_eq!(canonical_a, canonical_b);
+
+    let ts_100 = encode_workout_with_timestamp(&prog, 100).unwrap();
+    let ts_200 = encode_workout_with_timestamp(&prog, 200).unwrap();
+    assert_ne!(ts_100, ts_200);
+
+    let decoded_100 = decode_workout(&ts_100).unwrap();
+    let decoded_200 = decode_workout(&ts_200).unwrap();
+    assert_eq!(decoded_100, decoded_200);
 }

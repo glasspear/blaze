@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 

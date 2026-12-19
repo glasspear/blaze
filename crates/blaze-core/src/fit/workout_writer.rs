@@ -115,8 +115,17 @@ fn fit_now_timestamp() -> u32 {
     }
 }
 
-/// Encode a `WorkoutProgram` as a complete binary FIT workout file.
+/// Encode a `WorkoutProgram` as a complete binary FIT workout file using the current UTC time.
 pub fn encode_workout(program: &WorkoutProgram) -> Result<Vec<u8>> {
+    encode_workout_with_timestamp(program, fit_now_timestamp())
+}
+
+/// Encode a `WorkoutProgram` as a complete binary FIT workout file with an explicit FIT timestamp
+/// for `FileId::time_created` (seconds since 1989-12-31T00:00:00Z).
+pub fn encode_workout_with_timestamp(
+    program: &WorkoutProgram,
+    time_created_fit: u32,
+) -> Result<Vec<u8>> {
     validate_program(program)?;
 
     let mut data = Vec::with_capacity(512 + program.steps.len() * 128);
@@ -137,7 +146,7 @@ pub fn encode_workout(program: &WorkoutProgram) -> Result<Vec<u8>> {
     data.push(FILE_TYPE_WORKOUT);
     data.extend_from_slice(&MANUFACTURER_UNA.to_le_bytes());
     data.extend_from_slice(&PRODUCT_UNA_WATCH.to_le_bytes());
-    data.extend_from_slice(&fit_now_timestamp().to_le_bytes());
+    data.extend_from_slice(&time_created_fit.to_le_bytes());
 
     // 2. Workout message (local 1)
     let name_bytes = truncate_utf8_bytes(&program.name, MAX_NAME_BYTES).len();
