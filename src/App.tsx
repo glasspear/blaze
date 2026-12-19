@@ -1850,7 +1850,7 @@ export default function App() {
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <h3 style={{ margin: 0 }}>Intervals.icu</h3>
                 <span className={`pill ${hasKey ? "ok" : ""}`}>
-                  {hasKey ? "Keychain Connected" : "Not Configured"}
+                  {hasKey ? "Configured" : "Not Configured"}
                 </span>
               </div>
               <div className="field">
@@ -1863,7 +1863,7 @@ export default function App() {
                 />
               </div>
               <div className="field">
-                <label>API Key (stored securely in OS Keychain)</label>
+                <label>API Key (stored locally, owner-only 0600)</label>
                 <div className="row">
                   <input
                     type="password"
@@ -1879,7 +1879,7 @@ export default function App() {
                       await invoke("save_intervals_key", { apiKey: apiKeyInput });
                       setApiKeyInput("");
                       setHasKey(true);
-                      showToast("ok", "Saved API key to Keychain.");
+                      showToast("ok", "Saved API key.");
                     }}
                   >
                     Save Key
@@ -2038,7 +2038,7 @@ export default function App() {
                 />
               </div>
               <div className="field">
-                <label>Client Secret (stored securely in OS Keychain)</label>
+                <label>Client Secret (stored locally, owner-only 0600)</label>
                 <input
                   type="password"
                   placeholder={

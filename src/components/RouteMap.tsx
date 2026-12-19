@@ -30,12 +30,21 @@ export function RouteMap({ points, theme, accentHex }: Props) {
       attributionControl: false,
     });
 
-    const tileUrl =
-      theme === "light"
-        ? "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
-        : "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
-
-    L.tileLayer(tileUrl, { maxZoom: 19 }).addTo(map);
+    if (theme === "light") {
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+        { maxNativeZoom: 18, maxZoom: 19 }
+      ).addTo(map);
+    } else {
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+        { maxNativeZoom: 16, maxZoom: 19 }
+      ).addTo(map);
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+        { maxNativeZoom: 16, maxZoom: 19 }
+      ).addTo(map);
+    }
 
     const line = L.polyline(coords, {
       color: accentHex,

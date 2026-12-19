@@ -9,7 +9,7 @@ use blaze_core::apps::{
 };
 use blaze_core::archive::{
     import_from_path, ActivitySummary, AppSettings, ArchiveStore, BulkImportReport, IngestOutcome,
-    WeeklyTotal,
+    SecretStore, WeeklyTotal,
 };
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{
@@ -35,11 +35,6 @@ use chrono::{Local, NaiveDate};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
-
-const KEYRING_SERVICE: &str = "app.blaze.watch";
-const KEYRING_USER: &str = "intervals_api_key";
-const SMASHRUN_SECRET_USER: &str = "smashrun_client_secret";
-const SMASHRUN_TOKENS_USER: &str = "smashrun_oauth_tokens";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SmashrunStatus {
@@ -77,39 +72,27 @@ impl Drop for ResetBoolGuard {
     }
 }
 
-fn keyring_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())
+fn secret_store() -> Result<SecretStore, String> {
+    SecretStore::open_default().map_err(|e| e.to_string())
 }
 
 fn load_intervals_key() -> Option<String> {
-    keyring_entry()
-        .ok()
-        .and_then(|e| e.get_password().ok())
-        .filter(|s| !s.trim().is_empty())
-}
-
-fn smashrun_entry(user: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, user).map_err(|e| e.to_string())
+    secret_store().ok().and_then(|s| s.get_intervals_api_key())
 }
 
 fn load_smashrun_secret() -> Option<String> {
-    smashrun_entry(SMASHRUN_SECRET_USER)
+    secret_store()
         .ok()
-        .and_then(|e| e.get_password().ok())
-        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| s.get_smashrun_client_secret())
 }
 
 fn load_smashrun_tokens() -> Option<SmashrunTokens> {
-    smashrun_entry(SMASHRUN_TOKENS_USER)
-        .ok()
-        .and_then(|e| e.get_password().ok())
-        .and_then(|raw| serde_json::from_str(&raw).ok())
+    secret_store().ok().and_then(|s| s.get_smashrun_tokens())
 }
 
 fn save_smashrun_tokens(tokens: &SmashrunTokens) -> Result<(), String> {
-    let raw = serde_json::to_string(tokens).map_err(|e| e.to_string())?;
-    smashrun_entry(SMASHRUN_TOKENS_USER)?
-        .set_password(&raw)
+    secret_store()?
+        .set_smashrun_tokens(tokens)
         .map_err(|e| e.to_string())
 }
 
@@ -417,8 +400,8 @@ fn smashrun_get_status() -> SmashrunStatus {
 
 #[tauri::command]
 fn smashrun_save_client_secret(client_secret: String) -> Result<(), String> {
-    smashrun_entry(SMASHRUN_SECRET_USER)?
-        .set_password(client_secret.trim())
+    secret_store()?
+        .set_smashrun_client_secret(&client_secret)
         .map_err(|e| e.to_string())
 }
 
@@ -430,8 +413,8 @@ async fn smashrun_oauth_connect(
 ) -> Result<ProviderAccount, String> {
     let secret = match client_secret.filter(|s| !s.trim().is_empty()) {
         Some(s) => {
-            smashrun_entry(SMASHRUN_SECRET_USER)?
-                .set_password(s.trim())
+            secret_store()?
+                .set_smashrun_client_secret(&s)
                 .map_err(|e| e.to_string())?;
             s.trim().to_string()
         }
@@ -469,9 +452,9 @@ async fn smashrun_test_connection(state: State<'_, AppState>) -> Result<Provider
 
 #[tauri::command]
 fn smashrun_disconnect() -> Result<(), String> {
-    let _ = smashrun_entry(SMASHRUN_TOKENS_USER)
-        .and_then(|e| e.delete_credential().map_err(|er| er.to_string()));
-    Ok(())
+    secret_store()?
+        .clear_smashrun_tokens()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -685,8 +668,8 @@ fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<()
 
 #[tauri::command]
 fn save_intervals_key(api_key: String) -> Result<(), String> {
-    keyring_entry()?
-        .set_password(api_key.trim())
+    secret_store()?
+        .set_intervals_api_key(&api_key)
         .map_err(|e| e.to_string())
 }
 
@@ -697,9 +680,9 @@ fn has_intervals_key() -> bool {
 
 #[tauri::command]
 fn clear_intervals_key() -> Result<(), String> {
-    let entry = keyring_entry()?;
-    let _ = entry.delete_credential();
-    Ok(())
+    secret_store()?
+        .clear_intervals_api_key()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

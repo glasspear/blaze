@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Write;
 
-use blaze_core::archive::{import_from_path, ArchiveStore, IngestOutcome};
+use blaze_core::archive::{import_from_path, ArchiveStore, IngestOutcome, SecretStore};
 use blaze_core::fit::import_gpx;
 use blaze_core::providers::{
     build_authorize_url, parse_oauth_callback_request, parse_smashrun_activity_detail,
@@ -227,4 +227,47 @@ fn delete_summary_only_activities_keeps_full_runs() {
     assert_eq!(store.delete_summary_only_activities().unwrap(), 1);
     assert_eq!(store.count_summary_only_activities().unwrap(), 0);
     assert_eq!(store.list_activities().unwrap().len(), 1);
+}
+
+#[test]
+fn secret_store_roundtrip_and_owner_only_permissions() {
+    let dir = TempDir::new().unwrap();
+    let secrets = SecretStore::open_at(dir.path().to_path_buf()).unwrap();
+    assert!(secrets.get_intervals_api_key().is_none());
+    assert!(secrets.get_smashrun_client_secret().is_none());
+    assert!(secrets.get_smashrun_tokens().is_none());
+
+    secrets.set_intervals_api_key("test-key-123").unwrap();
+    secrets.set_smashrun_client_secret("sr-secret-456").unwrap();
+    let tokens = blaze_core::providers::SmashrunTokens {
+        access_token: "acc-789".into(),
+        refresh_token: Some("ref-012".into()),
+        expires_at_utc: Some(9_999_999_999),
+    };
+    secrets.set_smashrun_tokens(&tokens).unwrap();
+
+    assert_eq!(
+        secrets.get_intervals_api_key().as_deref(),
+        Some("test-key-123")
+    );
+    assert_eq!(
+        secrets.get_smashrun_client_secret().as_deref(),
+        Some("sr-secret-456")
+    );
+    assert_eq!(
+        secrets.get_smashrun_tokens().unwrap().access_token,
+        "acc-789"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(secrets.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    secrets.clear_intervals_api_key().unwrap();
+    secrets.clear_smashrun_tokens().unwrap();
+    assert!(secrets.get_intervals_api_key().is_none());
+    assert!(secrets.get_smashrun_tokens().is_none());
 }

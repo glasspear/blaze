@@ -2,10 +2,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use blaze_core::apps::{export_stream_csv, export_stream_json, get_app_dashboard, list_watch_apps};
-use blaze_core::archive::{import_from_path, ArchiveStore};
+use blaze_core::archive::{import_from_path, ArchiveStore, SecretStore};
 use blaze_core::providers::{
     pull_smashrun_activities, refresh_smashrun_tokens, run_browser_oauth_flow, IntervalsProvider,
-    SmashrunProvider, SmashrunTokens, DEFAULT_REDIRECT_PORT,
+    SmashrunProvider, DEFAULT_REDIRECT_PORT,
 };
 use blaze_core::sync_engine::{list_watch_workouts, sync_all};
 use blaze_core::transport::usb_serial::{install_uapp_to_drive, WatchSerial};
@@ -14,11 +14,6 @@ use blaze_core::transport::{
 };
 use chrono::Local;
 use clap::{Parser, Subcommand};
-
-const KEYRING_SERVICE: &str = "app.blaze.watch";
-const KEYRING_USER: &str = "intervals_api_key";
-const SMASHRUN_SECRET_USER: &str = "smashrun_client_secret";
-const SMASHRUN_TOKENS_USER: &str = "smashrun_oauth_tokens";
 
 #[derive(Parser)]
 #[command(name = "blaze", about = "Companion CLI for UNA Watch (stock firmware)")]
@@ -191,10 +186,9 @@ enum DevCmd {
 }
 
 fn load_intervals_key() -> Option<String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+    SecretStore::open_default()
         .ok()
-        .and_then(|e| e.get_password().ok())
-        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| s.get_intervals_api_key())
 }
 
 #[tokio::main]
@@ -357,7 +351,8 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 ArchiveCmd::PullIntervals { days } => {
                     let key = load_intervals_key().ok_or_else(|| {
                         blaze_core::BlazeError::Command(
-                            "Intervals.icu API key not configured in keyring.".into(),
+                            "Intervals.icu API key not configured. Run Blaze Settings to add it."
+                                .into(),
                         )
                     })?;
                     let settings = store.get_settings()?;
@@ -375,7 +370,8 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
             IntervalsCmd::Inspect { days } => {
                 let key = load_intervals_key().ok_or_else(|| {
                     blaze_core::BlazeError::Command(
-                        "Intervals.icu API key not configured in keyring.".into(),
+                        "Intervals.icu API key not configured. Run Blaze Settings to add it."
+                            .into(),
                     )
                 })?;
                 let store = ArchiveStore::open_default()?;
@@ -491,17 +487,7 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
         }
         Commands::Smashrun { sub } => {
             let store = ArchiveStore::open_default()?;
-            let load_secret = || {
-                keyring::Entry::new(KEYRING_SERVICE, SMASHRUN_SECRET_USER)
-                    .ok()
-                    .and_then(|e| e.get_password().ok())
-            };
-            let load_tokens = || {
-                keyring::Entry::new(KEYRING_SERVICE, SMASHRUN_TOKENS_USER)
-                    .ok()
-                    .and_then(|e| e.get_password().ok())
-                    .and_then(|raw| serde_json::from_str::<SmashrunTokens>(&raw).ok())
-            };
+            let secrets = SecretStore::open_default()?;
             match sub {
                 SmashrunCmd::Auth {
                     client_id,
@@ -510,22 +496,18 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                     let mut s = store.get_settings()?;
                     s.smashrun_client_id = client_id.clone();
                     store.save_settings(&s)?;
-                    let _ = keyring::Entry::new(KEYRING_SERVICE, SMASHRUN_SECRET_USER)
-                        .and_then(|e| e.set_password(&client_secret));
+                    secrets.set_smashrun_client_secret(&client_secret)?;
                     let tokens =
                         run_browser_oauth_flow(&client_id, &client_secret, DEFAULT_REDIRECT_PORT)
                             .await?;
-                    let raw = serde_json::to_string(&tokens)?;
-                    keyring::Entry::new(KEYRING_SERVICE, SMASHRUN_TOKENS_USER)
-                        .and_then(|e| e.set_password(&raw))
-                        .map_err(|e| blaze_core::BlazeError::Command(e.to_string()))?;
+                    secrets.set_smashrun_tokens(&tokens)?;
                     let acc = SmashrunProvider::new(tokens.access_token)
                         .test_connection()
                         .await?;
                     println!("Connected to Smashrun as {} ({}).", acc.name, acc.id);
                 }
                 SmashrunCmd::Status => {
-                    let Some(tokens) = load_tokens() else {
+                    let Some(tokens) = secrets.get_smashrun_tokens() else {
                         println!("Smashrun not connected.");
                         return Ok(());
                     };
@@ -535,22 +517,20 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                     println!("Connected as {} ({})", acc.name, acc.id);
                 }
                 SmashrunCmd::Pull { days } => {
-                    let mut tokens = load_tokens().ok_or_else(|| {
+                    let mut tokens = secrets.get_smashrun_tokens().ok_or_else(|| {
                         blaze_core::BlazeError::Command(
                             "Smashrun not connected. Run `blaze smashrun auth` first.".into(),
                         )
                     })?;
                     if tokens.is_expired() {
-                        if let (Some(rt), Some(secret)) =
-                            (tokens.refresh_token.clone(), load_secret())
-                        {
+                        if let (Some(rt), Some(secret)) = (
+                            tokens.refresh_token.clone(),
+                            secrets.get_smashrun_client_secret(),
+                        ) {
                             let s = store.get_settings()?;
                             tokens = refresh_smashrun_tokens(&s.smashrun_client_id, &secret, &rt)
                                 .await?;
-                            if let Ok(raw) = serde_json::to_string(&tokens) {
-                                let _ = keyring::Entry::new(KEYRING_SERVICE, SMASHRUN_TOKENS_USER)
-                                    .and_then(|e| e.set_password(&raw));
-                            }
+                            let _ = secrets.set_smashrun_tokens(&tokens);
                         }
                     }
                     let provider = SmashrunProvider::new(tokens.access_token);
@@ -564,7 +544,7 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                     println!("{}", serde_json::to_string_pretty(&rep)?);
                 }
                 SmashrunCmd::Upload { activity_id } => {
-                    let tokens = load_tokens().ok_or_else(|| {
+                    let tokens = secrets.get_smashrun_tokens().ok_or_else(|| {
                         blaze_core::BlazeError::Command("Smashrun not connected.".into())
                     })?;
                     let (summary, bytes) = store.load_activity_raw(&activity_id)?;
