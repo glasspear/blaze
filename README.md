@@ -4,7 +4,23 @@ Open-source, cross-platform companion app for the **UNA Watch** running stock fi
 
 Built with **Rust + Tauri v2 + React/TypeScript**.
 
-> **Disclaimer:** Blaze is an independent community project licensed under the [MIT License](LICENSE). It is not affiliated with, endorsed by, or supported by UNA Watch, Intervals.icu, RunGo, or TrainAsONE.
+> **Disclaimer:** Blaze is an independent community project licensed under the [MIT License](LICENSE). It is not affiliated with, endorsed by, or supported by UNA Watch, Intervals.icu, Smashrun, RunGo, or TrainAsONE.
+
+<p align="center">
+  <img src="docs/screenshots/activities-dark.png" alt="Blaze Activities view in Dark Pine Green mode with GPS route map, weekly volume, and heart-rate chart" width="100%" />
+</p>
+
+## Screenshots
+
+| Light Mode & Topo Map | Structured Workouts & Sync |
+| :---: | :---: |
+| ![Blaze Activities Light Mode](docs/screenshots/activities-light.png) | ![Blaze Workouts View](docs/screenshots/workouts.png) |
+
+<details>
+<summary><strong>Watch App Dashboards (Blaze Companion Protocol v1 — e.g. Mend Recovery)</strong></summary>
+<br />
+<img src="docs/screenshots/apps-mend.png" alt="Blaze Watch Apps dashboard showing Mend recovery trends, 24h energy strip, and energy balance" width="100%" />
+</details>
 
 ## Inspiration & Acknowledgements
 
@@ -12,17 +28,18 @@ Blaze was inspired by **Steve Jones ([RUN SDJ](https://www.youtube.com/@RunSDJ))
 
 Blaze is an independent, clean-room open-source implementation focused on working cleanly on **stock UNA Watch firmware** with zero firmware flashing required.
 
-## Features (P0)
+## Features
 
-- **USB Mass Storage Sync** (`WatchTransport` abstraction, ready for BLE FTS `0xFEBB` in P1)
-  - Recursively pulls completed `.fit` activity files from `/Apps`, `/Activity`, and `/Activities` into a permanent local vault + SQLite index (skipping workout FIT files)
+- **USB Mass Storage & Wireless BLE FTS (`0xFEBB`) Sync**
+  - Pulls completed `.fit` activity files from the watch into a permanent local vault + SQLite index (skipping workout FIT files)
   - Pushes planned & recent past structured workouts from **Intervals.icu** to `/Workouts/Schedule/YYYY-MM-DD.fit` and `/Workouts/`
-  - Backfills historical completed activities from **Intervals.icu** (`30d`, `90d`, `1y`, or full history — trying `/fit-file`, then `/file`, then summary fallback)
   - Clean macOS exFAT handling (strips `._*` AppleDouble files, IEEE CRC32 verification, `sync` + `diskutil eject`)
-- **Completed Activity Archive & Viewer**
-  - Weekly totals, GPS route map (Leaflet), HR & pace charts (Recharts)
-  - Metric/Imperial splits (with Haversine distance fallback when per-second FIT distance is absent), laps, and per-step workout target compliance
-  - Export to FIT / GPX / TCX and import FIT / TCX
+- **Completed Activity Archive, Maps & Bulk Import**
+  - Weekly volume totals, keyless Esri ArcGIS route maps (Leaflet), HR & pace charts (Recharts), splits, laps, and per-step workout compliance
+  - Smart **Intervals.icu** & **Smashrun** history pull and activity upload (automatically upgrades summary-only stubs when full GPS/FIT/GPX/TCX data arrives)
+  - Bulk import from Strava `.zip` archives, folders, or individual `.fit` / `.tcx` / `.gpx` / `.gz` files, plus export to FIT / GPX / TCX
+- **Extensible Watch App Dashboards ([Blaze Companion Protocol v1](docs/BLAZE_APP_PROTOCOL.md))**
+  - Auto-discovers third-party UNA Watch apps that emit a `blaze-manifest.json` + JSONL/snapshot telemetry and renders trend dashboards, KPIs, and CSV/JSON exports automatically
 - **Themes & Automation**
   - **System / Dark / Light** mode with 6 accent color schemes (**Pine Green** default, Alpine Blue, Deep Violet, Nordic Teal, Blaze Orange, Crimson Red)
   - Optional **auto-sync on USB plug-in** and **Launch at Login**
