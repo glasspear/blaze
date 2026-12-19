@@ -2,25 +2,35 @@
 
 All phases target **stock UNA Watch firmware** — zero firmware flashing required.
 
-## P0 — Core Desktop App (Current)
-- USB Mass Storage transport (`WatchTransport` trait, safe exFAT writes, CRC32 check, `diskutil eject`)
-- Intervals.icu bidirectional sync (planned workouts -> `:/Workouts/Schedule/YYYY-MM-DD.fit` & `:/Workouts/`; completed activities -> local vault + Intervals.icu upload)
-- Completed activity archive & viewer (SQLite + raw `.fit` vault, Leaflet map, HR/pace charts, splits, step compliance, FIT/GPX/TCX export, FIT/TCX import)
-- USB Serial Dev Tools (`dev`, `dev apps`, `dev launch/stop`, `dev mem`, `dev log`, safe `.uapp` sideloading)
+## Shipped (Current on `main` & Rolling `dev` Releases)
+- **USB Mass Storage & Wireless BLE FTS (`0xFEBB`) Sync:** `WatchTransport` abstraction supporting safe USB exFAT writes (CRC32 verification, AppleDouble cleanup, `diskutil eject`) and wireless BLE FTS v4/v5 windowed read/write + `0x70 DIGEST` verification.
+- **Intervals.icu Bidirectional Sync:** Planned & recent past workouts (`:/Workouts/Schedule/YYYY-MM-DD.fit` & `:/Workouts/`), activity uploads, and historical backfill with Strava-restricted stub detection.
+- **Smashrun Integration:** User-level access token auth (API Explorer) & optional custom OAuth 2.0, full history import (upgrading summary stubs in place), HTTP 429 rate-limit handling, and running-only FIT upload guard.
+- **Local Activity Archive, Bulk Import & Viewer:** SQLite + raw `.fit` vault, keyless Esri ArcGIS route maps (dark & light themes), HR & pace charts, splits, laps, step compliance, bulk `.zip`/Strava/folder/`.fit`/`.tcx`/`.gpx`/`.gz` import, and FIT/GPX/TCX export.
+- **Blaze Companion Protocol v1 (Watch App Dashboards):** Auto-discovery and trend dashboards (`kpi_row`, `state_strip`, `line_chart`, `bar_chart`, `quadrant`, `calendar_heatmap`, `table`) plus CSV/JSON export for third-party UNA Watch apps (e.g., Mend recovery & training load).
+- **USB Serial Dev Tools:** Pure Rust `dev` console client (`dev apps`, `dev launch/stop`, `dev mem`, live logs, safe `.uapp` sideloader).
+- **Desktop Polish & CI/CD:** Dark/Light/System themes + 6 accent schemes, owner-only `0600` local `SecretStore`, Launch at Login, auto-sync on USB plug-in, cross-platform CI (macOS, Linux, Windows), and automated rolling `dev` / `v*` GitHub Releases.
 
-## P1 — Wireless BLE Sync & TrainAsONE
-- Implement `BleFtsTransport` over UNA's BLE File Transfer Service (`0xFEBB`, `ADAF0001`/`ADAF0002`, protocol v4 + v5 windowed read/write + `0x70 DIGEST` CRC32)
-- Implement `TrainAsOneProvider` behind the existing `TrainingProvider` trait
+## P1 — Training Hub Analytics & Providers
+- **Monthly & Weekly Training Calendar** ([#25](https://github.com/glasspear/blaze/issues/25)) — Completed activities + planned workouts in one calendar grid with weekly volume totals.
+- **Interactive Hover-Linked Map, Elevation & Interval Slicing** ([#27](https://github.com/glasspear/blaze/issues/27)) — Synced map cursor on chart hover, elevation profile, and drag-select interval stats.
+- **HR & Pace Zone Distribution** ([#28](https://github.com/glasspear/blaze/issues/28)) — Configurable 5-zone thresholds with per-activity and 7d/30d/90d time-in-zone bars.
+- **Shoe & Gear Mileage Tracker** ([#26](https://github.com/glasspear/blaze/issues/26)) — Gear catalog, default gear per sport, mileage progress bars, and retirement warnings.
+- **Personal Records & Best Efforts** ([#29](https://github.com/glasspear/blaze/issues/29)) — Moving-window fastest 1K / 1 mi / 5K / 10K / Half / Marathon, Longest Run, and Biggest Climb (All-Time & Yearly).
+- **TrainAsONE Provider** ([#8](https://github.com/glasspear/blaze/issues/8)) — Implement `TrainAsOneProvider` behind the existing `TrainingProvider` trait.
+- **Intervals.icu Wellness Sync via Companion Protocol** ([#15](https://github.com/glasspear/blaze/issues/15)) — Push recovery/wellness fields declared in a watch app's `wellness_map` (e.g., Mend) to Intervals.icu.
 
-## P2 — Custom Data Screens & Activity Profiles
+> **Note on Readiness / Fitness & Fatigue:** Training load (ATL/CTL) and recovery trends are already surfaced in Blaze via companion watch apps such as **Mend** using the [Blaze Companion Protocol](BLAZE_APP_PROTOCOL.md), avoiding duplicated models.
+
+## P2 — Custom Data Screens & Activity Profiles ([#9](https://github.com/glasspear/blaze/issues/9))
 - Sideloaded configurable LVGL Run `.uapp` reading `profiles.json`
 - Drag-and-drop Data Screen Designer in Blaze with 240x240 ABGR2222 preview
 
-## P3 — RunGo Routes, Offline OSM Maps & Turn-by-Turn
+## P3 — Data-Driven Custom Watch Face ([#11](https://github.com/glasspear/blaze/issues/11))
+- Single sideloaded `APP_TYPE "Clockface"` `.uapp` reading `face.json`
+- Watch Face Designer tab in Blaze (tweak layouts, colors, and data slots without recompiling)
+
+## P4 — RunGo Routes, Offline OSM Maps & Turn-by-Turn ([#10](https://github.com/glasspear/blaze/issues/10))
 - Import RunGo TCX (preserving custom `<CoursePoint>` turn prompts) and GPX
 - Local OpenStreetMap road corridor clipping into compact binary `.uroute` files in `/Apps/SharedData/routes/`
 - Heading-up route map + directional buzzer/vibro turn cues in the custom Run `.uapp`
-
-## P4 — Data-Driven Custom Watch Face
-- Single sideloaded `APP_TYPE "Clockface"` `.uapp` reading `face.json`
-- Watch Face Designer tab in Blaze (no recompilation needed to tweak layouts/colors/slots)
