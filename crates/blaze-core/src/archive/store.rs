@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,8 @@ pub struct AppSettings {
     pub accent_color: String,
     #[serde(default = "default_auto_sync")]
     pub auto_sync_on_connect: bool,
+    #[serde(default = "default_week_starts_on")]
+    pub week_starts_on: String,
 }
 
 fn default_theme_mode() -> String {
@@ -41,6 +43,10 @@ fn default_accent_color() -> String {
 
 fn default_auto_sync() -> bool {
     true
+}
+
+fn default_week_starts_on() -> String {
+    "monday".into()
 }
 
 impl Default for AppSettings {
@@ -56,6 +62,7 @@ impl Default for AppSettings {
             theme_mode: default_theme_mode(),
             accent_color: default_accent_color(),
             auto_sync_on_connect: default_auto_sync(),
+            week_starts_on: default_week_starts_on(),
         }
     }
 }
@@ -226,6 +233,20 @@ impl ArchiveStore {
             );
             CREATE INDEX IF NOT EXISTS idx_app_records_lookup
                 ON app_records(app_id, stream_id, day_iso, ts_utc);
+            CREATE TABLE IF NOT EXISTS planned_workouts_cache (
+                provider_id TEXT NOT NULL,
+                external_event_id TEXT NOT NULL,
+                scheduled_date TEXT NOT NULL,
+                name TEXT NOT NULL,
+                sport TEXT NOT NULL,
+                description TEXT NOT NULL,
+                program_json TEXT NOT NULL,
+                degraded_notes_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (provider_id, external_event_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_planned_workouts_date
+                ON planned_workouts_cache(scheduled_date, provider_id);
             ",
         )?;
         Ok(())
@@ -1110,6 +1131,9 @@ impl ArchiveStore {
                 "theme_mode" => s.theme_mode = v,
                 "accent_color" => s.accent_color = v,
                 "auto_sync_on_connect" => s.auto_sync_on_connect = v == "true",
+                "week_starts_on" if v == "monday" || v == "sunday" => {
+                    s.week_starts_on = v;
+                }
                 _ => {}
             }
         }
@@ -1149,6 +1173,15 @@ impl ArchiveStore {
                     "true"
                 } else {
                     "false"
+                }
+                .to_string(),
+            ),
+            (
+                "week_starts_on",
+                if s.week_starts_on == "sunday" {
+                    "sunday"
+                } else {
+                    "monday"
                 }
                 .to_string(),
             ),
@@ -1350,6 +1383,134 @@ impl ArchiveStore {
                     out.push(row?);
                 }
             }
+        }
+        Ok(out)
+    }
+
+    pub fn query_app_records_day_range(
+        &self,
+        app_id: &str,
+        stream_id: &str,
+        oldest_day_iso: &str,
+        newest_day_iso: &str,
+    ) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT day_iso, payload_json FROM app_records
+             WHERE app_id = ?1 AND stream_id = ?2
+               AND day_iso IS NOT NULL AND day_iso >= ?3 AND day_iso <= ?4
+             ORDER BY day_iso ASC, COALESCE(ts_utc, 0) ASC, record_key ASC",
+        )?;
+        let rows = stmt.query_map(
+            params![app_id, stream_id, oldest_day_iso, newest_day_iso],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Replace cached planned workouts for a specific provider inside `[oldest_iso, newest_iso]`.
+    /// Leaves other providers and dates outside the range untouched.
+    pub fn replace_planned_workouts_range(
+        &self,
+        provider_id: &str,
+        oldest_iso: &str,
+        newest_iso: &str,
+        workouts: &[crate::providers::PlannedWorkout],
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM planned_workouts_cache
+             WHERE provider_id = ?1 AND scheduled_date >= ?2 AND scheduled_date <= ?3",
+            params![provider_id, oldest_iso, newest_iso],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO planned_workouts_cache (
+                    provider_id, external_event_id, scheduled_date, name, sport,
+                    description, program_json, degraded_notes_json, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            for w in workouts {
+                let Some(date) = w.date else {
+                    continue;
+                };
+                let date_iso = date.format("%Y-%m-%d").to_string();
+                let program_json = serde_json::to_string(&w.program)?;
+                let notes_json = serde_json::to_string(&w.degraded_notes)?;
+                stmt.execute(params![
+                    provider_id,
+                    w.external_event_id,
+                    date_iso,
+                    w.name,
+                    w.sport,
+                    w.description,
+                    program_json,
+                    notes_json,
+                    now,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Read cached planned workouts across all training providers within `[oldest_iso, newest_iso]`.
+    pub fn list_planned_workouts_range(
+        &self,
+        oldest_iso: &str,
+        newest_iso: &str,
+    ) -> Result<Vec<crate::providers::PlannedWorkout>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT provider_id, external_event_id, scheduled_date, name, sport,
+                    description, program_json, degraded_notes_json
+             FROM planned_workouts_cache
+             WHERE scheduled_date >= ?1 AND scheduled_date <= ?2
+             ORDER BY scheduled_date ASC, LOWER(name) ASC",
+        )?;
+        let rows = stmt.query_map(params![oldest_iso, newest_iso], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                provider_id,
+                external_event_id,
+                scheduled_date,
+                name,
+                sport,
+                description,
+                program_json,
+                notes_json,
+            ) = row?;
+            let Ok(program) = serde_json::from_str(&program_json) else {
+                continue;
+            };
+            let degraded_notes: Vec<String> = serde_json::from_str(&notes_json).unwrap_or_default();
+            let date = NaiveDate::parse_from_str(&scheduled_date, "%Y-%m-%d").ok();
+            out.push(crate::providers::PlannedWorkout {
+                provider_id,
+                external_event_id,
+                date,
+                name,
+                description,
+                sport,
+                program,
+                raw_fit: None,
+                degraded_notes,
+            });
         }
         Ok(out)
     }

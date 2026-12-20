@@ -1,8 +1,9 @@
 use std::fs;
 
 use blaze_core::apps::{
-    export_stream_csv, export_stream_json, get_app_dashboard, list_watch_apps, sync_watch_apps,
-    validate_and_resolve_stream_path, BlazeAppManifest, MAX_MANIFEST_BYTES,
+    export_stream_csv, export_stream_json, get_app_dashboard, list_calendar_app_badges,
+    list_watch_apps, sync_watch_apps, validate_and_resolve_stream_path, BlazeAppManifest,
+    MAX_MANIFEST_BYTES,
 };
 use blaze_core::archive::ArchiveStore;
 use blaze_core::transport::UsbMassStorageTransport;
@@ -127,6 +128,16 @@ fn discovers_ingests_rotates_and_deduplicates_mend_fixture() {
     // Export JSON works cleanly
     let json_out = export_stream_json(&dash2.streams["daily"]).unwrap();
     assert!(json_out.contains("2026-12-19"));
+
+    // Calendar daily badge extraction pulls Mend score generically from manifest
+    let badges = list_calendar_app_badges(&store, "2026-12-01", "2026-12-31").unwrap();
+    assert_eq!(badges.len(), 2);
+    assert_eq!(badges[0].app_name, "Mend");
+    assert_eq!(badges[0].day_iso, "2026-12-18");
+    assert_eq!(badges[0].formatted, "71");
+    assert_eq!(badges[1].day_iso, "2026-12-19");
+    assert_eq!(badges[1].formatted, "76");
+    assert_eq!(badges[1].accent, "emerald");
 }
 
 #[test]

@@ -6,13 +6,13 @@ All phases target **stock UNA Watch firmware** — zero firmware flashing requir
 - **USB Mass Storage & Wireless BLE FTS (`0xFEBB`) Sync:** `WatchTransport` abstraction supporting safe USB exFAT writes (CRC32 verification, AppleDouble cleanup, `diskutil eject`) and wireless BLE FTS v4/v5 windowed read/write + `0x70 DIGEST` verification.
 - **Intervals.icu Bidirectional Sync:** Planned & recent past workouts (`:/Workouts/Schedule/YYYY-MM-DD.fit` & `:/Workouts/`), activity uploads, and historical backfill with Strava-restricted stub detection.
 - **Smashrun Integration:** User-level access token auth (API Explorer) & optional custom OAuth 2.0, full history import (upgrading summary stubs in place), HTTP 429 rate-limit handling, and running-only FIT upload guard.
+- **Monthly & Weekly Training Calendar:** Dedicated `Calendar` tab combining completed activities, provider-agnostic planned workouts (cached locally in SQLite for offline display), Monday/Sunday week start, weekly volume totals, sport filtering, generic daily Watch App metric overlays (e.g., Mend score pills), and a side preview drawer.
 - **Local Activity Archive, Bulk Import & Viewer:** SQLite + raw `.fit` vault, keyless Esri ArcGIS route maps (dark & light themes), HR & pace charts, splits, laps, step compliance, bulk `.zip`/Strava/folder/`.fit`/`.tcx`/`.gpx`/`.gz` import, and FIT/GPX/TCX export.
 - **Blaze Companion Protocol v1 (Watch App Dashboards):** Auto-discovery and trend dashboards (`kpi_row`, `state_strip`, `line_chart`, `bar_chart`, `quadrant`, `calendar_heatmap`, `table`) plus CSV/JSON export for third-party UNA Watch apps (e.g., Mend recovery & training load).
 - **USB Serial Dev Tools:** Pure Rust `dev` console client (`dev apps`, `dev launch/stop`, `dev mem`, live logs, safe `.uapp` sideloader).
 - **Desktop Polish & CI/CD:** Dark/Light/System themes + 6 accent schemes, owner-only `0600` local `SecretStore`, Launch at Login, auto-sync on USB plug-in, cross-platform CI (macOS, Linux, Windows), and automated rolling `dev` / `v*` GitHub Releases.
 
 ## P1 — Training Hub Analytics & Providers
-- **Monthly & Weekly Training Calendar** ([#25](https://github.com/glasspear/blaze/issues/25)) — Completed activities + planned workouts in one calendar grid with weekly volume totals.
 - **Interactive Hover-Linked Map, Elevation & Interval Slicing** ([#27](https://github.com/glasspear/blaze/issues/27)) — Synced map cursor on chart hover, elevation profile, and drag-select interval stats.
 - **HR & Pace Zone Distribution** ([#28](https://github.com/glasspear/blaze/issues/28)) — Configurable 5-zone thresholds with per-activity and 7d/30d/90d time-in-zone bars.
 - **Shoe & Gear Mileage Tracker** ([#26](https://github.com/glasspear/blaze/issues/26)) — Gear catalog, default gear per sport, mileage progress bars, and retirement warnings.

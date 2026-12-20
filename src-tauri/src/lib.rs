@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use blaze_core::apps::{
     export_stream_csv, export_stream_json, get_app_dashboard as core_get_app_dashboard,
-    list_watch_apps as core_list_watch_apps, AppDashboardData, WatchAppSummary,
+    list_calendar_app_badges as core_list_calendar_app_badges,
+    list_watch_apps as core_list_watch_apps, AppDashboardData, CalendarAppBadge, WatchAppSummary,
 };
 use blaze_core::archive::{
     import_from_path, ActivitySummary, AppSettings, ArchiveStore, BulkImportReport, IngestOutcome,
@@ -22,7 +23,8 @@ use blaze_core::providers::{
 use blaze_core::sync_engine::{
     list_watch_workouts, preview_intervals_workouts as core_preview_intervals,
     pull_intervals_activities as core_pull_intervals, push_local_workout_fit,
-    sync_all_with_smashrun, PullRemoteReport, SyncReport, WatchWorkoutItem,
+    refresh_planned_workouts_range as core_refresh_planned_workouts_range, sync_all_with_smashrun,
+    PullRemoteReport, SyncReport, WatchWorkoutItem,
 };
 use blaze_core::transport::usb_serial::{
     find_watch_serial_ports, install_uapp_to_drive, InstallResult, InstalledApp, WatchDevInfo,
@@ -773,6 +775,72 @@ async fn preview_intervals_workouts(
 }
 
 #[tauri::command]
+fn list_calendar_planned_workouts(
+    state: State<'_, AppState>,
+    oldest: String,
+    newest: String,
+) -> Result<Vec<PlannedWorkout>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .list_planned_workouts_range(&oldest, &newest)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn refresh_calendar_planned_workouts(
+    state: State<'_, AppState>,
+    oldest: String,
+    newest: String,
+) -> Result<Vec<PlannedWorkout>, String> {
+    let oldest_date = NaiveDate::parse_from_str(&oldest, "%Y-%m-%d")
+        .map_err(|e| format!("Invalid oldest date '{oldest}': {e}"))?;
+    let newest_date = NaiveDate::parse_from_str(&newest, "%Y-%m-%d")
+        .map_err(|e| format!("Invalid newest date '{newest}': {e}"))?;
+    let (data_dir, athlete_id) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let settings = store.get_settings().map_err(|e| e.to_string())?;
+        (
+            store.data_dir().to_path_buf(),
+            settings.intervals_athlete_id,
+        )
+    };
+    let intervals_key = load_intervals_key();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let store = ArchiveStore::open_at(data_dir).map_err(|e| e.to_string())?;
+        let mut owned_providers: Vec<Box<dyn TrainingProvider>> = Vec::new();
+        if let Some(key) = intervals_key {
+            owned_providers.push(Box::new(IntervalsProvider::new(athlete_id, key)));
+        }
+        let provider_refs: Vec<&dyn TrainingProvider> =
+            owned_providers.iter().map(|p| p.as_ref()).collect();
+        rt.block_on(core_refresh_planned_workouts_range(
+            &store,
+            &provider_refs,
+            oldest_date,
+            newest_date,
+        ))
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn list_calendar_app_badges(
+    state: State<'_, AppState>,
+    oldest: String,
+    newest: String,
+) -> Result<Vec<CalendarAppBadge>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    core_list_calendar_app_badges(&store, &oldest, &newest).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn list_watch_apps(state: State<'_, AppState>) -> Result<Vec<WatchAppSummary>, String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
     core_list_watch_apps(&store).map_err(|e| e.to_string())
@@ -914,6 +982,9 @@ pub fn run() {
             smashrun_disconnect,
             pull_smashrun_activities,
             upload_activity_to_smashrun,
+            list_calendar_planned_workouts,
+            refresh_calendar_planned_workouts,
+            list_calendar_app_badges,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

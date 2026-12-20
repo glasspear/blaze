@@ -986,3 +986,91 @@ fn workout_encoding_with_timestamp_is_deterministic() {
     let decoded_200 = decode_workout(&ts_200).unwrap();
     assert_eq!(decoded_100, decoded_200);
 }
+
+#[tokio::test]
+async fn calendar_planned_cache_supports_multi_provider_and_week_start_setting() {
+    let data_dir = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+
+    // Default week_starts_on is monday, persists sunday cleanly
+    let mut settings = store.get_settings().unwrap();
+    assert_eq!(settings.week_starts_on, "monday");
+    settings.week_starts_on = "sunday".into();
+    store.save_settings(&settings).unwrap();
+    assert_eq!(store.get_settings().unwrap().week_starts_on, "sunday");
+
+    // Seed an event in another provider and an event in another month
+    let other_prov_workout = PlannedWorkout {
+        provider_id: "trainasone".into(),
+        external_event_id: "tao-1".into(),
+        date: NaiveDate::from_ymd_opt(2026, 12, 22),
+        name: "TAO Easy 35m".into(),
+        description: "Keep HR easy".into(),
+        sport: "Run".into(),
+        program: sample_interval_workout(),
+        raw_fit: None,
+        degraded_notes: Vec::new(),
+    };
+    store
+        .replace_planned_workouts_range(
+            "trainasone",
+            "2026-12-01",
+            "2026-12-31",
+            &[other_prov_workout],
+        )
+        .unwrap();
+
+    let nov_workout = PlannedWorkout {
+        provider_id: "intervals_icu".into(),
+        external_event_id: "ev-nov".into(),
+        date: NaiveDate::from_ymd_opt(2026, 11, 28),
+        name: "November Long Run".into(),
+        description: String::new(),
+        sport: "TrailRun".into(),
+        program: sample_interval_workout(),
+        raw_fit: None,
+        degraded_notes: Vec::new(),
+    };
+    store
+        .replace_planned_workouts_range("intervals_icu", "2026-11-01", "2026-11-30", &[nov_workout])
+        .unwrap();
+
+    // Refresh December via provider-agnostic helper
+    let prov = MockProvider {
+        workouts: vec![PlannedWorkout {
+            provider_id: "intervals_icu".into(),
+            external_event_id: "ev-dec".into(),
+            date: NaiveDate::from_ymd_opt(2026, 12, 20),
+            name: "Threshold 4x4m".into(),
+            description: "4x4m @ T pace".into(),
+            sport: "Run".into(),
+            program: sample_interval_workout(),
+            raw_fit: None,
+            degraded_notes: Vec::new(),
+        }],
+    };
+    let dec = blaze_core::sync_engine::refresh_planned_workouts_range(
+        &store,
+        &[&prov],
+        NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    // Both providers appear in December, sorted by date
+    assert_eq!(dec.len(), 2);
+    assert_eq!(dec[0].external_event_id, "ev-dec");
+    assert_eq!(dec[1].external_event_id, "tao-1");
+    assert_eq!(
+        dec[0].program.steps.len(),
+        sample_interval_workout().steps.len()
+    );
+
+    // November entry from intervals_icu must remain untouched
+    let nov = store
+        .list_planned_workouts_range("2026-11-01", "2026-11-30")
+        .unwrap();
+    assert_eq!(nov.len(), 1);
+    assert_eq!(nov[0].name, "November Long Run");
+}

@@ -1,12 +1,12 @@
 //! Query and formula-safe export helpers for archived watch app data.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::{Duration, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::apps::manifest::BlazeAppManifest;
+use crate::apps::manifest::{BlazeAppManifest, StreamKind, WidgetSpec};
 use crate::archive::ArchiveStore;
 use crate::error::{BlazeError, Result};
 
@@ -29,6 +29,198 @@ pub struct AppDashboardData {
     pub snapshots: BTreeMap<String, Value>,
     pub streams: BTreeMap<String, Vec<Value>>,
     pub stream_counts: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalendarAppBadge {
+    pub app_id: String,
+    pub app_name: String,
+    pub accent: String,
+    pub day_iso: String,
+    pub label: String,
+    pub value: f64,
+    pub formatted: String,
+}
+
+struct DailyBadgeSpec {
+    stream_id: String,
+    field: String,
+    label: String,
+    unit: Option<String>,
+    format: Option<String>,
+}
+
+/// Generically pick the primary daily numeric metric for a Watch App from its manifest.
+fn resolve_daily_badge_spec(manifest: &BlazeAppManifest) -> Option<DailyBadgeSpec> {
+    let daily_streams: HashSet<&str> = manifest
+        .streams
+        .iter()
+        .filter(|s| s.kind == StreamKind::Jsonl && s.day_field.is_some())
+        .map(|s| s.id.as_str())
+        .collect();
+    if daily_streams.is_empty() {
+        return None;
+    }
+
+    // 1. Explicit calendar heatmap on a daily stream
+    for w in &manifest.widgets {
+        if let WidgetSpec::CalendarHeatmap {
+            title,
+            stream,
+            value_field,
+            ..
+        } = w
+        {
+            if daily_streams.contains(stream.as_str()) {
+                return Some(DailyBadgeSpec {
+                    stream_id: stream.clone(),
+                    field: value_field.clone(),
+                    label: title.clone(),
+                    unit: None,
+                    format: None,
+                });
+            }
+        }
+    }
+
+    // 2. Primary series of a line_chart or bar_chart backed by a daily stream
+    for w in &manifest.widgets {
+        match w {
+            WidgetSpec::LineChart {
+                stream,
+                series,
+                y_unit,
+                ..
+            }
+            | WidgetSpec::BarChart {
+                stream,
+                series,
+                y_unit,
+                ..
+            } if daily_streams.contains(stream.as_str()) => {
+                if let Some(first) = series.first() {
+                    return Some(DailyBadgeSpec {
+                        stream_id: stream.clone(),
+                        field: first.field.clone(),
+                        label: first.label.clone(),
+                        unit: y_unit.clone(),
+                        format: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 3. First KPI item backed by a daily stream
+    for w in &manifest.widgets {
+        if let WidgetSpec::KpiRow { items, .. } = w {
+            for item in items {
+                if daily_streams.contains(item.stream.as_str()) {
+                    return Some(DailyBadgeSpec {
+                        stream_id: item.stream.clone(),
+                        field: item.field.clone(),
+                        label: item.label.clone(),
+                        unit: item.unit.clone(),
+                        format: item.format.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. First non-day column of a table backed by a daily stream
+    for w in &manifest.widgets {
+        if let WidgetSpec::Table {
+            stream, columns, ..
+        } = w
+        {
+            if daily_streams.contains(stream.as_str()) {
+                let day_field = manifest
+                    .streams
+                    .iter()
+                    .find(|s| s.id == *stream)
+                    .and_then(|s| s.day_field.as_deref());
+                for col in columns {
+                    if Some(col.field.as_str()) != day_field {
+                        return Some(DailyBadgeSpec {
+                            stream_id: stream.clone(),
+                            field: col.field.clone(),
+                            label: col.label.clone(),
+                            unit: col.unit.clone(),
+                            format: col.format.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn format_badge_value(value: f64, unit: Option<&str>, format: Option<&str>) -> String {
+    if format == Some("percent") || unit == Some("%") {
+        return format!("{}%", value.round() as i64);
+    }
+    let suffix = match unit {
+        Some(u) if !u.trim().is_empty() => format!(" {}", u.trim()),
+        _ => String::new(),
+    };
+    if format == Some("integer") || value.fract().abs() < 1e-6 {
+        format!("{}{}", value.round() as i64, suffix)
+    } else {
+        format!("{:.1}{}", value, suffix)
+    }
+}
+
+/// Return daily numeric summary badges across all archived Watch Apps for `[oldest_iso, newest_iso]`.
+pub fn list_calendar_app_badges(
+    store: &ArchiveStore,
+    oldest_iso: &str,
+    newest_iso: &str,
+) -> Result<Vec<CalendarAppBadge>> {
+    let apps = store.list_watch_apps()?;
+    let mut out = Vec::new();
+    for row in apps {
+        let Ok(manifest) = serde_json::from_str::<BlazeAppManifest>(&row.manifest_json) else {
+            continue;
+        };
+        let Some(spec) = resolve_daily_badge_spec(&manifest) else {
+            continue;
+        };
+        let records = store.query_app_records_day_range(
+            &row.app_id,
+            &spec.stream_id,
+            oldest_iso,
+            newest_iso,
+        )?;
+        // Deduplicate to the latest record per day_iso for this app
+        let mut by_day: BTreeMap<String, f64> = BTreeMap::new();
+        for (day_iso, payload_json) in records {
+            let Ok(val) = serde_json::from_str::<Value>(&payload_json) else {
+                continue;
+            };
+            if let Some(num) = val.get(&spec.field).and_then(|v| v.as_f64()) {
+                if num.is_finite() {
+                    by_day.insert(day_iso, num);
+                }
+            }
+        }
+        for (day_iso, value) in by_day {
+            let formatted = format_badge_value(value, spec.unit.as_deref(), spec.format.as_deref());
+            out.push(CalendarAppBadge {
+                app_id: row.app_id.clone(),
+                app_name: row.name.clone(),
+                accent: manifest.accent.clone(),
+                day_iso,
+                label: spec.label.clone(),
+                value,
+                formatted,
+            });
+        }
+    }
+    Ok(out)
 }
 
 pub fn list_watch_apps(store: &ArchiveStore) -> Result<Vec<WatchAppSummary>> {

@@ -167,6 +167,45 @@ pub async fn preview_intervals_workouts(
     provider.fetch_planned_workouts(oldest, newest).await
 }
 
+/// Fetch planned workouts for `[oldest, newest]` across all configured training providers,
+/// cache them locally in SQLite for offline Calendar viewing, and return the merged list.
+pub async fn refresh_planned_workouts_range(
+    store: &ArchiveStore,
+    providers: &[&dyn TrainingProvider],
+    oldest: NaiveDate,
+    newest: NaiveDate,
+) -> Result<Vec<PlannedWorkout>> {
+    let oldest_iso = oldest.format("%Y-%m-%d").to_string();
+    let newest_iso = newest.format("%Y-%m-%d").to_string();
+    let mut last_err: Option<crate::error::BlazeError> = None;
+    let mut any_ok = false;
+
+    for prov in providers {
+        match prov.fetch_planned_workouts(oldest, newest).await {
+            Ok(planned) => {
+                store.replace_planned_workouts_range(
+                    prov.id(),
+                    &oldest_iso,
+                    &newest_iso,
+                    &planned,
+                )?;
+                any_ok = true;
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+
+    if !providers.is_empty() && !any_ok {
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+    }
+
+    store.list_planned_workouts_range(&oldest_iso, &newest_iso)
+}
+
 /// Pull historical completed activities from Intervals.icu into the local archive.
 /// Tries `/fit-file`, `/file`, then `/streams.json` (map + HR + splits), then summary fallback.
 /// Automatically upgrades existing summary-only `remote` rows when richer data is available.
@@ -442,6 +481,14 @@ pub async fn sync_all_with_smashrun(
         let newest = today + Duration::days(settings.sync_days_ahead as i64);
         match prov.fetch_planned_workouts(oldest, newest).await {
             Ok(planned) => {
+                let oldest_iso = oldest.format("%Y-%m-%d").to_string();
+                let newest_iso = newest.format("%Y-%m-%d").to_string();
+                let _ = store.replace_planned_workouts_range(
+                    prov.id(),
+                    &oldest_iso,
+                    &newest_iso,
+                    &planned,
+                );
                 transport.mkdir_all("/Workouts/Schedule")?;
                 let existing_records = store.list_synced_workouts(prov.id())?;
                 let existing_by_path: HashMap<String, SyncedWorkoutRecord> = existing_records

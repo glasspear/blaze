@@ -10,6 +10,6 @@ pub use manifest::{
     MAX_STREAM_BYTES, MAX_WIDGETS,
 };
 pub use query::{
-    export_stream_csv, export_stream_json, get_app_dashboard, list_watch_apps, AppDashboardData,
-    WatchAppSummary,
+    export_stream_csv, export_stream_json, get_app_dashboard, list_calendar_app_badges,
+    list_watch_apps, AppDashboardData, CalendarAppBadge, WatchAppSummary,
 };

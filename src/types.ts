@@ -40,6 +40,7 @@ export interface AppSettings {
   theme_mode: ThemeMode;
   accent_color: AccentColor;
   auto_sync_on_connect: boolean;
+  week_starts_on: "monday" | "sunday";
 }
 
 export interface PullRemoteReport {
@@ -224,6 +225,16 @@ export interface AppDashboardData {
   snapshots: Record<string, Record<string, unknown>>;
   streams: Record<string, Record<string, unknown>[]>;
   stream_counts: Record<string, number>;
+}
+
+export interface CalendarAppBadge {
+  app_id: string;
+  app_name: string;
+  accent: string;
+  day_iso: string;
+  label: string;
+  value: number;
+  formatted: string;
 }
 
 export interface PlannedWorkout {

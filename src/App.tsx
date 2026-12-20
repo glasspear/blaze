@@ -5,6 +5,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   Activity,
   Bluetooth,
+  Calendar,
   CalendarDays,
   Cpu,
   Download,
@@ -32,6 +33,7 @@ import { ActionMenu } from "./components/ActionMenu";
 import { AppDashboard } from "./components/AppDashboard";
 import { BlazeLogo } from "./components/BlazeLogo";
 import { RouteMap } from "./components/RouteMap";
+import { TrainingCalendar } from "./components/TrainingCalendar";
 import { resolveAppIcon } from "./components/widgets/widgetPalette";
 import type {
   AccentColor,
@@ -69,7 +71,7 @@ import {
   localTodayIso,
 } from "./utils/format";
 
-type View = "workouts" | "activities" | "apps" | "devtools" | "settings";
+type View = "calendar" | "workouts" | "activities" | "apps" | "devtools" | "settings";
 
 const DEFAULT_SETTINGS: AppSettings = {
   units: "km",
@@ -82,6 +84,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme_mode: "system",
   accent_color: "pine",
   auto_sync_on_connect: true,
+  week_starts_on: "monday",
 };
 
 const ACCENTS: { id: AccentColor; label: string; dark: string; light: string }[] = [
@@ -113,7 +116,7 @@ function useSystemTheme(): "dark" | "light" {
 
 export default function App() {
   const systemTheme = useSystemTheme();
-  const [view, setView] = useState<View>("workouts");
+  const [view, setView] = useState<View>("calendar");
   const [status, setStatus] = useState<WatchStatus>({
     usb_drive_mounted: false,
     usb_drive_path: null,
@@ -881,6 +884,12 @@ export default function App() {
         <nav className="nav" aria-label="Primary navigation">
           <div className="nav-section-label">Core</div>
           <button
+            className={`nav-btn ${view === "calendar" ? "active" : ""}`}
+            onClick={() => setView("calendar")}
+          >
+            <Calendar size={16} /> Calendar
+          </button>
+          <button
             className={`nav-btn ${view === "workouts" ? "active" : ""}`}
             onClick={() => setView("workouts")}
           >
@@ -946,6 +955,23 @@ export default function App() {
       </aside>
 
       <main className="main">
+        {view === "calendar" && (
+          <TrainingCalendar
+            activities={activities}
+            watchWorkouts={workouts}
+            watchApps={watchApps}
+            settings={settings}
+            hasProviderConfigured={hasKey}
+            effectiveTheme={effectiveTheme}
+            accentHex={accentHex}
+            onOpenActivity={(act) => {
+              setSelectedActivity(act);
+              setView("activities");
+            }}
+            onToast={showToast}
+          />
+        )}
+
         {view === "workouts" && (
           <>
             <div className="page-header">
@@ -2049,6 +2075,25 @@ export default function App() {
                         style={{ background: effectiveTheme === "light" ? a.light : a.dark }}
                       />
                       {a.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="field">
+                <label>Calendar Week Starts On</label>
+                <div className="tabs">
+                  {(
+                    [
+                      { id: "monday", label: "Monday" },
+                      { id: "sunday", label: "Sunday" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      className={`tab ${settings.week_starts_on === opt.id ? "active" : ""}`}
+                      onClick={() => persistSettings({ ...settings, week_starts_on: opt.id })}
+                    >
+                      {opt.label}
                     </button>
                   ))}
                 </div>
