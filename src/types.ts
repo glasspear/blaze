@@ -59,6 +59,7 @@ export interface AppSettings {
   auto_sync_on_connect: boolean;
   week_starts_on: "monday" | "sunday";
   update_channel: "beta" | "stable";
+  sync_trainasone_workouts?: boolean;
   zones: TrainingZones;
 }
 

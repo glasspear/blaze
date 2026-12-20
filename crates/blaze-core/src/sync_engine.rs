@@ -437,11 +437,143 @@ pub async fn sync_all_with_smashrun(
     sync_all_with_progress(transport, store, provider, smashrun, today, |_| {}).await
 }
 
+/// Fetch, cache, and sync planned workouts from a single `TrainingProvider` to the watch.
+pub async fn sync_planned_workouts_for_provider(
+    transport: &dyn WatchTransport,
+    store: &ArchiveStore,
+    prov: &dyn TrainingProvider,
+    today: NaiveDate,
+    window_days: (u32, u32),
+    used_schedule_dates: &mut HashSet<NaiveDate>,
+    report: &mut SyncReport,
+) -> Result<()> {
+    let (prune_after_days, sync_days_ahead) = window_days;
+    let oldest = today - Duration::days(prune_after_days as i64);
+    let newest = today + Duration::days(sync_days_ahead as i64);
+    match prov.fetch_planned_workouts(oldest, newest).await {
+        Ok(planned) => {
+            let oldest_iso = oldest.format("%Y-%m-%d").to_string();
+            let newest_iso = newest.format("%Y-%m-%d").to_string();
+            let _ =
+                store.replace_planned_workouts_range(prov.id(), &oldest_iso, &newest_iso, &planned);
+            transport.mkdir_all("/Workouts/Schedule")?;
+            let existing_records = store.list_synced_workouts(prov.id())?;
+            let existing_by_path: HashMap<String, SyncedWorkoutRecord> = existing_records
+                .into_iter()
+                .map(|r| (r.watch_path.clone(), r))
+                .collect();
+
+            let mut active_paths: HashSet<String> = HashSet::new();
+
+            for w in planned {
+                for note in &w.degraded_notes {
+                    report.warnings.push(format!("{}: {note}", w.name));
+                }
+
+                let (sha, prebuilt_fit) = match w.raw_fit {
+                    Some(b) => (ArchiveStore::sha256_hex(&b), Some(b)),
+                    None => match encode_workout_with_timestamp(&w.program, 0) {
+                        Ok(canonical) => (ArchiveStore::sha256_hex(&canonical), None),
+                        Err(e) => {
+                            report.errors.push(format!("Encode '{}': {e}", w.name));
+                            continue;
+                        }
+                    },
+                };
+
+                let watch_path = match w.date {
+                    Some(d) if used_schedule_dates.insert(d) => {
+                        format!("/Workouts/Schedule/{}.fit", d.format("%Y-%m-%d"))
+                    }
+                    Some(d) => {
+                        format!(
+                            "/Workouts/{}_{}.fit",
+                            d.format("%Y-%m-%d"),
+                            slugify(&w.name)
+                        )
+                    }
+                    None => format!("/Workouts/{}.fit", slugify(&w.name)),
+                };
+
+                active_paths.insert(watch_path.clone());
+
+                let needs_write = existing_by_path
+                    .get(&watch_path)
+                    .map(|r| r.sha256 != sha)
+                    .unwrap_or(true);
+
+                if needs_write {
+                    let fit_bytes = match prebuilt_fit {
+                        Some(b) => b,
+                        None => match encode_workout(&w.program) {
+                            Ok(b) => b,
+                            Err(e) => {
+                                report.errors.push(format!("Encode '{}': {e}", w.name));
+                                continue;
+                            }
+                        },
+                    };
+                    transport.write_file(&watch_path, &fit_bytes)?;
+                    store.upsert_synced_workout(&SyncedWorkoutRecord {
+                        watch_path: watch_path.clone(),
+                        provider_id: prov.id().into(),
+                        external_event_id: w.external_event_id,
+                        scheduled_date: w.date.map(|d| d.format("%Y-%m-%d").to_string()),
+                        name: w.name,
+                        sha256: sha,
+                        synced_at: Utc::now().to_rfc3339(),
+                    })?;
+                    report.workouts_pushed += 1;
+                } else {
+                    report.workouts_unchanged += 1;
+                }
+            }
+
+            // Remove workouts previously synced by Blaze that moved/vanished from calendar
+            for (old_path, _rec) in existing_by_path {
+                if !active_paths.contains(&old_path) {
+                    let _ = transport.delete_file(&old_path);
+                    let _ = store.delete_synced_workout(&old_path);
+                    report.workouts_removed += 1;
+                }
+            }
+        }
+        Err(e) => report
+            .errors
+            .push(format!("Fetch workouts ({}): {e}", prov.display_name())),
+    }
+    Ok(())
+}
+
 pub async fn sync_all_with_progress<F>(
     transport: &dyn WatchTransport,
     store: &ArchiveStore,
     provider: Option<&dyn TrainingProvider>,
     smashrun: Option<&SmashrunProvider>,
+    today: NaiveDate,
+    mut on_progress: F,
+) -> Result<SyncReport>
+where
+    F: FnMut(SyncProgress),
+{
+    sync_all_full(
+        transport,
+        store,
+        provider,
+        smashrun,
+        &[],
+        today,
+        &mut on_progress,
+    )
+    .await
+}
+
+pub async fn sync_all_full<F>(
+    transport: &dyn WatchTransport,
+    store: &ArchiveStore,
+    provider: Option<&dyn TrainingProvider>,
+    smashrun: Option<&SmashrunProvider>,
+    extra_workout_providers: &[&dyn TrainingProvider],
     today: NaiveDate,
     mut on_progress: F,
 ) -> Result<SyncReport>
@@ -497,10 +629,11 @@ where
     }
 
     // 2. Provider sync (upload new activities + push upcoming workouts)
-    if provider.is_none() {
+    let mut used_schedule_dates: HashSet<NaiveDate> = HashSet::new();
+    if provider.is_none() && extra_workout_providers.is_empty() {
         report
             .warnings
-            .push("Intervals.icu API key not configured — open Settings to connect.".into());
+            .push("No training provider configured — open Settings to connect.".into());
     }
     if let Some(prov) = provider {
         // 2a. Upload pending watch activities (load payloads before awaiting so `store` is not held across .await)
@@ -555,103 +688,34 @@ where
             "Intervals.icu",
             "Fetching & pushing planned workouts...".into(),
         );
-        let oldest = today - Duration::days(settings.prune_after_days as i64);
-        let newest = today + Duration::days(settings.sync_days_ahead as i64);
-        match prov.fetch_planned_workouts(oldest, newest).await {
-            Ok(planned) => {
-                let oldest_iso = oldest.format("%Y-%m-%d").to_string();
-                let newest_iso = newest.format("%Y-%m-%d").to_string();
-                let _ = store.replace_planned_workouts_range(
-                    prov.id(),
-                    &oldest_iso,
-                    &newest_iso,
-                    &planned,
-                );
-                transport.mkdir_all("/Workouts/Schedule")?;
-                let existing_records = store.list_synced_workouts(prov.id())?;
-                let existing_by_path: HashMap<String, SyncedWorkoutRecord> = existing_records
-                    .into_iter()
-                    .map(|r| (r.watch_path.clone(), r))
-                    .collect();
+        sync_planned_workouts_for_provider(
+            transport,
+            store,
+            prov,
+            today,
+            (settings.prune_after_days, settings.sync_days_ahead),
+            &mut used_schedule_dates,
+            &mut report,
+        )
+        .await?;
+    }
 
-                let mut active_paths: HashSet<String> = HashSet::new();
-                let mut used_schedule_dates: HashSet<NaiveDate> = HashSet::new();
-
-                for w in planned {
-                    for note in &w.degraded_notes {
-                        report.warnings.push(format!("{}: {note}", w.name));
-                    }
-
-                    let (sha, prebuilt_fit) = match w.raw_fit {
-                        Some(b) => (ArchiveStore::sha256_hex(&b), Some(b)),
-                        None => match encode_workout_with_timestamp(&w.program, 0) {
-                            Ok(canonical) => (ArchiveStore::sha256_hex(&canonical), None),
-                            Err(e) => {
-                                report.errors.push(format!("Encode '{}': {e}", w.name));
-                                continue;
-                            }
-                        },
-                    };
-
-                    let watch_path = match w.date {
-                        Some(d) if used_schedule_dates.insert(d) => {
-                            format!("/Workouts/Schedule/{}.fit", d.format("%Y-%m-%d"))
-                        }
-                        Some(d) => {
-                            format!(
-                                "/Workouts/{}_{}.fit",
-                                d.format("%Y-%m-%d"),
-                                slugify(&w.name)
-                            )
-                        }
-                        None => format!("/Workouts/{}.fit", slugify(&w.name)),
-                    };
-
-                    active_paths.insert(watch_path.clone());
-
-                    let needs_write = existing_by_path
-                        .get(&watch_path)
-                        .map(|r| r.sha256 != sha)
-                        .unwrap_or(true);
-
-                    if needs_write {
-                        let fit_bytes = match prebuilt_fit {
-                            Some(b) => b,
-                            None => match encode_workout(&w.program) {
-                                Ok(b) => b,
-                                Err(e) => {
-                                    report.errors.push(format!("Encode '{}': {e}", w.name));
-                                    continue;
-                                }
-                            },
-                        };
-                        transport.write_file(&watch_path, &fit_bytes)?;
-                        store.upsert_synced_workout(&SyncedWorkoutRecord {
-                            watch_path: watch_path.clone(),
-                            provider_id: prov.id().into(),
-                            external_event_id: w.external_event_id,
-                            scheduled_date: w.date.map(|d| d.format("%Y-%m-%d").to_string()),
-                            name: w.name,
-                            sha256: sha,
-                            synced_at: Utc::now().to_rfc3339(),
-                        })?;
-                        report.workouts_pushed += 1;
-                    } else {
-                        report.workouts_unchanged += 1;
-                    }
-                }
-
-                // Remove workouts previously synced by Blaze that moved/vanished from calendar
-                for (old_path, _rec) in existing_by_path {
-                    if !active_paths.contains(&old_path) {
-                        let _ = transport.delete_file(&old_path);
-                        let _ = store.delete_synced_workout(&old_path);
-                        report.workouts_removed += 1;
-                    }
-                }
-            }
-            Err(e) => report.errors.push(format!("Fetch workouts: {e}")),
-        }
+    for extra_prov in extra_workout_providers {
+        emit(
+            3,
+            extra_prov.display_name(),
+            "Fetching & pushing planned workouts...".into(),
+        );
+        sync_planned_workouts_for_provider(
+            transport,
+            store,
+            *extra_prov,
+            today,
+            (settings.prune_after_days, settings.sync_days_ahead),
+            &mut used_schedule_dates,
+            &mut report,
+        )
+        .await?;
     }
 
     // 2c. Optional Smashrun auto-upload for new watch .fit running activities

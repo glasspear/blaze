@@ -19,11 +19,11 @@ use blaze_core::archive::{
 };
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{
-    is_smashrun_supported_sport, open_external_url, open_smashrun_explorer,
-    pull_smashrun_activities as core_pull_smashrun, refresh_smashrun_tokens,
-    run_browser_oauth_flow, smashrun_redirect_uri, IntervalsProvider, PlannedWorkout,
-    ProviderAccount, SmashrunProvider, SmashrunPullReport, SmashrunTokens, TrainingProvider,
-    DEFAULT_REDIRECT_PORT,
+    is_smashrun_supported_sport, normalize_trainasone_url, open_external_url,
+    open_smashrun_explorer, pull_smashrun_activities as core_pull_smashrun,
+    refresh_smashrun_tokens, run_browser_oauth_flow, smashrun_redirect_uri, IntervalsProvider,
+    PlannedWorkout, ProviderAccount, SmashrunProvider, SmashrunPullReport, SmashrunTokens,
+    TrainAsOneProvider, TrainingProvider, DEFAULT_REDIRECT_PORT,
 };
 use blaze_core::routes::{
     fetch_osm_corridor, parse_route_file, synthesize_turn_cues, RouteSyncReport, StoredRouteDetail,
@@ -32,7 +32,7 @@ use blaze_core::routes::{
 use blaze_core::sync_engine::{
     list_watch_workouts, preview_intervals_workouts as core_preview_intervals,
     pull_intervals_activities as core_pull_intervals, push_local_workout_fit,
-    refresh_planned_workouts_range as core_refresh_planned_workouts_range, sync_all_with_progress,
+    refresh_planned_workouts_range as core_refresh_planned_workouts_range, sync_all_full,
     sync_routes as core_sync_routes, PullRemoteReport, SyncReport, WatchWorkoutItem,
 };
 use blaze_core::transport::usb_serial::{
@@ -118,6 +118,10 @@ fn load_smashrun_secret() -> Option<String> {
 
 fn load_smashrun_tokens() -> Option<SmashrunTokens> {
     secret_store().ok().and_then(|s| s.get_smashrun_tokens())
+}
+
+fn load_trainasone_url() -> Option<String> {
+    secret_store().ok().and_then(|s| s.get_trainasone_ics_url())
 }
 
 fn save_smashrun_tokens(tokens: &SmashrunTokens) -> Result<(), String> {
@@ -257,7 +261,7 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>) -> Result<SyncRepo
             return Err(e);
         }
     };
-    let (data_dir, athlete_id, smashrun_client_id, auto_upload_smashrun) = {
+    let (data_dir, athlete_id, smashrun_client_id, auto_upload_smashrun, sync_trainasone_workouts) = {
         let store = match state.store.lock() {
             Ok(s) => s,
             Err(e) => {
@@ -277,10 +281,16 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>) -> Result<SyncRepo
             settings.intervals_athlete_id,
             settings.smashrun_client_id,
             settings.auto_upload_smashrun,
+            settings.sync_trainasone_workouts,
         )
     };
     let key = load_intervals_key();
     let has_smashrun = auto_upload_smashrun && load_smashrun_tokens().is_some();
+    let tao_url = if sync_trainasone_workouts {
+        load_trainasone_url()
+    } else {
+        None
+    };
     let today = Local::now().date_naive();
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -297,11 +307,17 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>) -> Result<SyncRepo
         } else {
             None
         };
-        rt.block_on(sync_all_with_progress(
+        let tao = tao_url.map(TrainAsOneProvider::new);
+        let mut extra_providers: Vec<&dyn TrainingProvider> = Vec::new();
+        if let Some(ref t) = tao {
+            extra_providers.push(t as &dyn TrainingProvider);
+        }
+        rt.block_on(sync_all_full(
             transport.as_ref(),
             &store,
             provider.as_ref().map(|p| p as &dyn TrainingProvider),
             sr.as_ref(),
+            &extra_providers,
             today,
             |progress| {
                 let _ = app.emit("sync-progress", progress);
@@ -927,6 +943,36 @@ fn clear_intervals_key() -> Result<(), String> {
 }
 
 #[tauri::command]
+fn has_trainasone_url() -> bool {
+    load_trainasone_url().is_some()
+}
+
+#[tauri::command]
+fn save_trainasone_url(url: String) -> Result<(), String> {
+    let normalized = normalize_trainasone_url(&url).map_err(|e| e.to_string())?;
+    secret_store()?
+        .set_trainasone_ics_url(&normalized)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_trainasone_url() -> Result<(), String> {
+    secret_store()?
+        .clear_trainasone_ics_url()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_trainasone_connection() -> Result<ProviderAccount, String> {
+    let url = load_trainasone_url()
+        .ok_or_else(|| "No TrainAsONE calendar feed URL saved.".to_string())?;
+    TrainAsOneProvider::new(url)
+        .test_connection()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn test_intervals_connection(state: State<'_, AppState>) -> Result<ProviderAccount, String> {
     let key = load_intervals_key().ok_or_else(|| "No Intervals.icu API key saved.".to_string())?;
     let athlete_id = {
@@ -1022,6 +1068,7 @@ async fn refresh_calendar_planned_workouts(
         )
     };
     let intervals_key = load_intervals_key();
+    let tao_url = load_trainasone_url();
 
     tauri::async_runtime::spawn_blocking(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -1032,6 +1079,9 @@ async fn refresh_calendar_planned_workouts(
         let mut owned_providers: Vec<Box<dyn TrainingProvider>> = Vec::new();
         if let Some(key) = intervals_key {
             owned_providers.push(Box::new(IntervalsProvider::new(athlete_id, key)));
+        }
+        if let Some(url) = tao_url {
+            owned_providers.push(Box::new(TrainAsOneProvider::new(url)));
         }
         let provider_refs: Vec<&dyn TrainingProvider> =
             owned_providers.iter().map(|p| p.as_ref()).collect();
@@ -1426,6 +1476,10 @@ pub fn run() {
             has_intervals_key,
             clear_intervals_key,
             test_intervals_connection,
+            has_trainasone_url,
+            save_trainasone_url,
+            clear_trainasone_url,
+            test_trainasone_connection,
             get_autostart_enabled,
             set_autostart_enabled,
             list_watch_apps,

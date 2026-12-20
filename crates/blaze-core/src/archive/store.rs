@@ -35,6 +35,8 @@ pub struct AppSettings {
     pub week_starts_on: String,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    #[serde(default = "default_sync_trainasone")]
+    pub sync_trainasone_workouts: bool,
     #[serde(default)]
     pub zones: crate::archive::zones::TrainingZones,
 }
@@ -59,6 +61,10 @@ fn default_update_channel() -> String {
     "beta".into()
 }
 
+fn default_sync_trainasone() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -75,6 +81,7 @@ impl Default for AppSettings {
             auto_sync_on_connect: default_auto_sync(),
             week_starts_on: default_week_starts_on(),
             update_channel: default_update_channel(),
+            sync_trainasone_workouts: default_sync_trainasone(),
             zones: crate::archive::zones::TrainingZones::default(),
         }
     }

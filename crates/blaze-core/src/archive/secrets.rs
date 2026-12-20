@@ -19,6 +19,8 @@ struct SecretsPayload {
     smashrun_client_secret: Option<String>,
     #[serde(default)]
     smashrun_tokens: Option<SmashrunTokens>,
+    #[serde(default)]
+    trainasone_ics_url: Option<String>,
 }
 
 pub struct SecretStore {
@@ -135,6 +137,29 @@ impl SecretStore {
     pub fn clear_smashrun_tokens(&self) -> Result<()> {
         let mut data = self.load();
         data.smashrun_tokens = None;
+        self.save(&data)
+    }
+
+    pub fn get_trainasone_ics_url(&self) -> Option<String> {
+        self.load()
+            .trainasone_ics_url
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn set_trainasone_ics_url(&self, url: &str) -> Result<()> {
+        let mut data = self.load();
+        let trimmed = url.trim();
+        data.trainasone_ics_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self.save(&data)
+    }
+
+    pub fn clear_trainasone_ics_url(&self) -> Result<()> {
+        let mut data = self.load();
+        data.trainasone_ics_url = None;
         self.save(&data)
     }
 }

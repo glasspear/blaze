@@ -62,4 +62,4 @@ pub use smashrun::{
     smashrun_redirect_uri, SmashrunProvider, SmashrunPullReport, SmashrunTokens,
     DEFAULT_REDIRECT_PORT, SMASHRUN_EXPLORER_URL,
 };
-pub use trainasone::TrainAsOneProvider;
+pub use trainasone::{normalize_trainasone_url, parse_ics_workouts, TrainAsOneProvider};

@@ -170,6 +170,12 @@ export default function App() {
 
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [hasKey, setHasKey] = useState(false);
+  const [hasTrainAsOne, setHasTrainAsOne] = useState(false);
+  const [taoUrlInput, setTaoUrlInput] = useState("");
+  const [taoBusy, setTaoBusy] = useState(false);
+  const [taoConnStatus, setTaoConnStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(
+    null
+  );
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [syncing, setSyncing] = useState(false);
   const syncingRef = useRef(false);
@@ -538,6 +544,7 @@ export default function App() {
       })
       .catch(() => {});
     invoke<boolean>("has_intervals_key").then(setHasKey).catch(() => {});
+    invoke<boolean>("has_trainasone_url").then(setHasTrainAsOne).catch(() => {});
     invoke<boolean>("get_autostart_enabled").then(setAutostartEnabled).catch(() => {});
     invoke<string>("get_app_version").then(setAppVersion).catch(() => {});
     refreshSmashrunStatus();
@@ -1460,7 +1467,7 @@ export default function App() {
             watchWorkouts={workouts}
             watchApps={watchApps}
             settings={settings}
-            hasProviderConfigured={hasKey}
+            hasProviderConfigured={hasKey || hasTrainAsOne}
             effectiveTheme={effectiveTheme}
             accentHex={accentHex}
             onOpenActivity={(act) => {
@@ -3455,14 +3462,117 @@ export default function App() {
               </details>
             </div>
 
-            <div className="card">
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <h3 style={{ margin: 0 }}>TrainAsONE</h3>
-                <span className="pill">Planned for P1</span>
+                <span className={`pill ${hasTrainAsOne ? "ok" : ""}`}>
+                  {hasTrainAsOne ? "Connected (Calendar Feed)" : "Not configured"}
+                </span>
               </div>
-              <p className="muted" style={{ marginBottom: 0 }}>
-                Provider slot ready behind Blaze&apos;s pluggable <code>TrainingProvider</code> trait.
+              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                Pull upcoming TrainAsONE workouts into Blaze&apos;s Calendar, Dashboard, and watch using
+                your personal <code>webcal://</code> / <code>.ics</code> calendar feed URL.
+                TrainAsONE does not currently expose a public REST upload API, so this feed is
+                pull-only.
               </p>
+              <div className="field">
+                <label>Calendar Feed URL (stored locally, owner-only 0600)</label>
+                <input
+                  type="password"
+                  placeholder={
+                    hasTrainAsOne
+                      ? "•••••••••••••••• (paste to replace)"
+                      : "webcal://beta.trainasone.com/calendar/..."
+                  }
+                  value={taoUrlInput}
+                  onChange={(e) => setTaoUrlInput(e.target.value)}
+                />
+              </div>
+              <label className="row" style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.sync_trainasone_workouts !== false}
+                  onChange={(e) =>
+                    persistSettings({
+                      ...settings,
+                      sync_trainasone_workouts: e.target.checked,
+                    })
+                  }
+                />
+                Sync TrainAsONE planned workouts to watch
+              </label>
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={taoBusy || !taoUrlInput.trim()}
+                  onClick={async () => {
+                    setTaoBusy(true);
+                    setTaoConnStatus(null);
+                    try {
+                      await invoke("save_trainasone_url", { url: taoUrlInput.trim() });
+                      setTaoUrlInput("");
+                      setHasTrainAsOne(true);
+                      const acc = await invoke<ProviderAccount>("test_trainasone_connection");
+                      setTaoConnStatus({ kind: "ok", text: `Connected: ${acc.name}` });
+                      showToast("ok", `TrainAsONE connected: ${acc.name}`);
+                    } catch (e) {
+                      const msg = String(e);
+                      setTaoConnStatus({ kind: "err", text: msg });
+                      showToast("err", msg);
+                    } finally {
+                      setTaoBusy(false);
+                    }
+                  }}
+                >
+                  {taoBusy ? "Testing..." : "Save & Test"}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!hasTrainAsOne || taoBusy}
+                  onClick={async () => {
+                    setTaoBusy(true);
+                    setTaoConnStatus(null);
+                    try {
+                      const acc = await invoke<ProviderAccount>("test_trainasone_connection");
+                      setTaoConnStatus({ kind: "ok", text: `Connected: ${acc.name}` });
+                      showToast("ok", `TrainAsONE connected: ${acc.name}`);
+                    } catch (e) {
+                      const msg = String(e);
+                      setTaoConnStatus({ kind: "err", text: msg });
+                      showToast("err", msg);
+                    } finally {
+                      setTaoBusy(false);
+                    }
+                  }}
+                >
+                  Test Feed
+                </button>
+                {hasTrainAsOne && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={async () => {
+                      await invoke("clear_trainasone_url");
+                      setHasTrainAsOne(false);
+                      setTaoConnStatus(null);
+                      showToast("ok", "Disconnected TrainAsONE calendar feed.");
+                    }}
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
+              {taoConnStatus && (
+                <span
+                  className={`pill ${taoConnStatus.kind === "ok" ? "ok" : "err"}`}
+                  style={{ alignSelf: "flex-start" }}
+                >
+                  {taoConnStatus.kind === "ok" ? "✓ " : "✗ "}
+                  {taoConnStatus.text}
+                </span>
+              )}
             </div>
           </>
         )}
