@@ -15,7 +15,7 @@
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "leaflet": "^1.9.4",
-    "lucide-react": "^0.468.0",
+    "lucide-react": "^1.93.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "recharts": "^2.15.0"
