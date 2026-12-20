@@ -31,6 +31,8 @@ pub struct AppSettings {
     pub auto_sync_on_connect: bool,
     #[serde(default = "default_week_starts_on")]
     pub week_starts_on: String,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
     #[serde(default)]
     pub zones: crate::archive::zones::TrainingZones,
 }
@@ -51,6 +53,10 @@ fn default_week_starts_on() -> String {
     "monday".into()
 }
 
+fn default_update_channel() -> String {
+    "beta".into()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -65,6 +71,7 @@ impl Default for AppSettings {
             accent_color: default_accent_color(),
             auto_sync_on_connect: default_auto_sync(),
             week_starts_on: default_week_starts_on(),
+            update_channel: default_update_channel(),
             zones: crate::archive::zones::TrainingZones::default(),
         }
     }
@@ -214,6 +221,8 @@ impl ArchiveStore {
         fs::create_dir_all(&vault_dir)?;
         let db_path = data_dir.join("blaze.db");
         let conn = Connection::open(db_path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let _ = conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
         let store = Self {
             data_dir,
             vault_dir,
@@ -1076,11 +1085,43 @@ impl ArchiveStore {
     }
 
     pub fn load_activity_raw(&self, id: &str) -> Result<(ActivitySummary, Vec<u8>)> {
-        let summary = self
-            .list_activities()?
-            .into_iter()
-            .find(|a| a.id == id)
-            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
+        let summary = self.conn.query_row(
+            "SELECT a.id, a.sha256, a.started_at, a.name, a.sport, a.subsport,
+                    a.duration_ms, a.elapsed_ms, a.distance_m, a.avg_hr, a.max_hr,
+                    a.avg_speed_mps, a.ascent_m, a.descent_m, a.calories,
+                    a.has_gps, a.has_workout, a.raw_format,
+                    EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'intervals_icu'),
+                    EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'smashrun'),
+                    a.gear_id
+             FROM activities a
+             WHERE a.id = ?1",
+            params![id],
+            |r| {
+                Ok(ActivitySummary {
+                    id: r.get(0)?,
+                    sha256: r.get(1)?,
+                    started_at: r.get(2)?,
+                    name: r.get(3)?,
+                    sport: r.get(4)?,
+                    subsport: r.get(5)?,
+                    duration_ms: r.get::<_, i64>(6)? as u64,
+                    elapsed_ms: r.get::<_, i64>(7)? as u64,
+                    distance_m: r.get(8)?,
+                    avg_hr: r.get::<_, Option<i64>>(9)?.map(|v| v as u8),
+                    max_hr: r.get::<_, Option<i64>>(10)?.map(|v| v as u8),
+                    avg_speed_mps: r.get(11)?,
+                    ascent_m: r.get(12)?,
+                    descent_m: r.get(13)?,
+                    calories: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
+                    has_gps: r.get::<_, i64>(15)? != 0,
+                    has_workout: r.get::<_, i64>(16)? != 0,
+                    raw_format: r.get(17)?,
+                    uploaded_intervals: r.get::<_, i64>(18)? != 0,
+                    uploaded_smashrun: r.get::<_, i64>(19)? != 0,
+                    gear_id: r.get(20)?,
+                })
+            },
+        )?;
         if summary.raw_format == "remote" {
             return Ok((summary, Vec::new()));
         }
@@ -1151,23 +1192,56 @@ impl ArchiveStore {
     }
 
     pub fn pending_uploads(&self, provider_id: &str) -> Result<Vec<ActivitySummary>> {
-        let all = self.list_activities()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, a.sha256, a.started_at, a.name, a.sport, a.subsport,
+                    a.duration_ms, a.elapsed_ms, a.distance_m, a.avg_hr, a.max_hr,
+                    a.avg_speed_mps, a.ascent_m, a.descent_m, a.calories,
+                    a.has_gps, a.has_workout, a.raw_format,
+                    EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'intervals_icu'),
+                    EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'smashrun'),
+                    a.gear_id
+             FROM activities a
+             WHERE a.raw_format = 'fit'
+               AND (
+                   a.source_path LIKE '/Apps/%'
+                   OR a.source_path LIKE '/Activity/%'
+                   OR a.source_path LIKE '/Activities/%'
+                   OR a.source_path LIKE 'watch://%'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM activity_uploads u
+                   WHERE u.activity_id = a.id AND u.provider_id = ?1
+               )
+             ORDER BY COALESCE(a.started_at, a.imported_at) DESC",
+        )?;
+        let rows = stmt.query_map(params![provider_id], |r| {
+            Ok(ActivitySummary {
+                id: r.get(0)?,
+                sha256: r.get(1)?,
+                started_at: r.get(2)?,
+                name: r.get(3)?,
+                sport: r.get(4)?,
+                subsport: r.get(5)?,
+                duration_ms: r.get::<_, i64>(6)? as u64,
+                elapsed_ms: r.get::<_, i64>(7)? as u64,
+                distance_m: r.get(8)?,
+                avg_hr: r.get::<_, Option<i64>>(9)?.map(|v| v as u8),
+                max_hr: r.get::<_, Option<i64>>(10)?.map(|v| v as u8),
+                avg_speed_mps: r.get(11)?,
+                ascent_m: r.get(12)?,
+                descent_m: r.get(13)?,
+                calories: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
+                has_gps: r.get::<_, i64>(15)? != 0,
+                has_workout: r.get::<_, i64>(16)? != 0,
+                raw_format: r.get(17)?,
+                uploaded_intervals: r.get::<_, i64>(18)? != 0,
+                uploaded_smashrun: r.get::<_, i64>(19)? != 0,
+                gear_id: r.get(20)?,
+            })
+        })?;
         let mut out = Vec::new();
-        for a in all {
-            if a.raw_format != "fit" {
-                continue;
-            }
-            let uploaded: Option<String> = self
-                .conn
-                .query_row(
-                    "SELECT remote_id FROM activity_uploads WHERE activity_id = ?1 AND provider_id = ?2",
-                    params![a.id, provider_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if uploaded.is_none() {
-                out.push(a);
-            }
+        for row in rows {
+            out.push(row?);
         }
         Ok(out)
     }

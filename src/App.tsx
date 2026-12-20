@@ -53,6 +53,8 @@ import type {
   AggregateZoneDistribution,
   AppDashboardData,
   AppSettings,
+  AppUpdateInfo,
+  AppUpdateProgress,
   BleWatchDevice,
   BleWatchInfo,
   BulkImportProgress,
@@ -67,6 +69,7 @@ import type {
   PullRemoteReport,
   SmashrunPullReport,
   SmashrunStatus,
+  SyncProgress,
   SyncReport,
   ThemeMode,
   WatchAppSummary,
@@ -101,6 +104,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   accent_color: "pine",
   auto_sync_on_connect: true,
   week_starts_on: "monday",
+  update_channel: "beta",
   zones: DEFAULT_TRAINING_ZONES,
 };
 
@@ -161,6 +165,16 @@ export default function App() {
   const [hasKey, setHasKey] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const syncingRef = useRef(false);
+  const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
+  const [appVersion, setAppVersion] = useState<string>("");
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
+  const [updateMessage, setUpdateMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(
+    null
+  );
   const [ejecting, setEjecting] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [connStatus, setConnStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -421,8 +435,51 @@ export default function App() {
     }
   };
 
+  const handleCheckUpdate = async (channelOverride?: "beta" | "stable", silent = false) => {
+    const channel = channelOverride ?? settingsRef.current.update_channel ?? "beta";
+    if (!silent) {
+      setCheckingUpdate(true);
+      setUpdateMessage(null);
+    }
+    try {
+      const info = await invoke<AppUpdateInfo | null>("check_app_update", { channel });
+      setAvailableUpdate(info);
+      if (!silent) {
+        setUpdateMessage(
+          info
+            ? { kind: "ok", text: `Update v${info.version} is available (${channel}).` }
+            : { kind: "ok", text: `You're up to date on the ${channel} channel.` }
+        );
+      }
+    } catch (e) {
+      if (!silent) {
+        setUpdateMessage({ kind: "err", text: String(e) });
+      }
+    } finally {
+      if (!silent) setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    const channel = settingsRef.current.update_channel ?? "beta";
+    setInstallingUpdate(true);
+    setUpdateProgress({ stage: "downloading", downloaded: 0, total: null });
+    setUpdateMessage(null);
+    try {
+      await invoke("install_app_update", { channel });
+    } catch (e) {
+      setUpdateMessage({ kind: "err", text: String(e) });
+      showToast("err", `Update failed: ${String(e)}`);
+      setInstallingUpdate(false);
+      setUpdateProgress(null);
+    }
+  };
+
   const handleSync = async () => {
+    if (syncingRef.current) return;
+    syncingRef.current = true;
     setSyncing(true);
+    setSyncProgress({ stage: "Starting", detail: "Preparing watch sync...", step: 0, total_steps: 6 });
     try {
       const rep = await invoke<SyncReport>("run_sync");
       setSyncReport(rep);
@@ -450,7 +507,9 @@ export default function App() {
     } catch (e) {
       showToast("err", String(e));
     } finally {
+      syncingRef.current = false;
       setSyncing(false);
+      setSyncProgress(null);
     }
   };
 
@@ -472,25 +531,39 @@ export default function App() {
       .catch(() => {});
     invoke<boolean>("has_intervals_key").then(setHasKey).catch(() => {});
     invoke<boolean>("get_autostart_enabled").then(setAutostartEnabled).catch(() => {});
+    invoke<string>("get_app_version").then(setAppVersion).catch(() => {});
     refreshSmashrunStatus();
     refreshArchive();
     refreshWatchApps();
+
+    const updateTimer = window.setTimeout(() => {
+      void handleCheckUpdate(undefined, true);
+    }, 3000);
 
     const unlistenStatus = listen<WatchStatus>("watch-status", (ev) => {
       setStatus(ev.payload);
     });
     const unlistenConnected = listen<WatchStatus>("watch-connected", () => {
-      if (settingsRef.current.auto_sync_on_connect) {
+      if (settingsRef.current.auto_sync_on_connect && !syncingRef.current) {
         showToast("ok", "UNA Watch detected — starting automatic sync...");
         handleSync();
       }
+    });
+    const unlistenSyncProgress = listen<SyncProgress>("sync-progress", (ev) => {
+      setSyncProgress(ev.payload);
+    });
+    const unlistenUpdateProgress = listen<AppUpdateProgress>("app-update-progress", (ev) => {
+      setUpdateProgress(ev.payload);
     });
     const unlistenLog = listen<string>("watch-log", (ev) => {
       setDevLogText((prev) => (prev + ev.payload).slice(-40_000));
     });
     return () => {
+      window.clearTimeout(updateTimer);
       unlistenStatus.then((f) => f());
       unlistenConnected.then((f) => f());
+      unlistenSyncProgress.then((f) => f());
+      unlistenUpdateProgress.then((f) => f());
       unlistenLog.then((f) => f());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1031,10 +1104,21 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand">
           <BlazeLogo size={32} />
-          <div>
+          <div style={{ flex: 1, minWidth: 0 }}>
             <h1>Blaze</h1>
             <span>UNA Watch Companion</span>
           </div>
+          {availableUpdate && (
+            <button
+              type="button"
+              className="pill accent"
+              style={{ border: "none", cursor: "pointer", flexShrink: 0 }}
+              title={`Update to v${availableUpdate.version}`}
+              onClick={() => setView("settings")}
+            >
+              v{availableUpdate.version}
+            </button>
+          )}
         </div>
 
         <div className="watch-card">
@@ -1120,6 +1204,27 @@ export default function App() {
             <RefreshCw size={14} className={syncing ? "spin" : ""} />
             {syncing ? "Syncing..." : "Sync Now"}
           </button>
+          {syncing && (
+            <div className="sync-progress" role="status" aria-live="polite">
+              <div className="sync-progress-text" title={syncProgress ? `${syncProgress.stage}: ${syncProgress.detail}` : "Starting sync..."}>
+                {syncProgress
+                  ? `${syncProgress.stage}: ${syncProgress.detail}`
+                  : "Starting sync..."}
+              </div>
+              <div className="sync-progress-bar">
+                <div
+                  className="sync-progress-fill"
+                  style={{
+                    width: `${
+                      syncProgress && syncProgress.total_steps > 0
+                        ? Math.max(8, Math.round((syncProgress.step / syncProgress.total_steps) * 100))
+                        : 8
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <nav className="nav" aria-label="Primary navigation">
@@ -2659,6 +2764,94 @@ export default function App() {
                 <h2>Settings</h2>
                 <p>Appearance, automation, training providers, and display preferences.</p>
               </div>
+            </div>
+
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <h3 style={{ margin: 0 }}>App Updates</h3>
+                <span className="pill">{appVersion ? `v${appVersion}` : "Blaze"}</span>
+              </div>
+              <div className="field">
+                <label>Update Channel</label>
+                <select
+                  value={settings.update_channel ?? "beta"}
+                  onChange={(e) => {
+                    const ch = e.target.value === "stable" ? "stable" : "beta";
+                    void persistSettings({ ...settings, update_channel: ch });
+                    setAvailableUpdate(null);
+                    setUpdateMessage(null);
+                  }}
+                >
+                  <option value="beta">Beta (pre-releases)</option>
+                  <option value="stable">Stable releases</option>
+                </select>
+              </div>
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button
+                  className="btn"
+                  disabled={checkingUpdate || installingUpdate}
+                  onClick={() => handleCheckUpdate(undefined, false)}
+                >
+                  <RefreshCw size={14} className={checkingUpdate ? "spin" : ""} />
+                  {checkingUpdate ? "Checking..." : "Check for Updates"}
+                </button>
+                {availableUpdate && (
+                  <button
+                    className="btn primary"
+                    disabled={installingUpdate}
+                    onClick={handleInstallUpdate}
+                  >
+                    <Download size={14} />
+                    {installingUpdate
+                      ? updateProgress?.stage === "installing"
+                        ? "Installing..."
+                        : updateProgress?.stage === "restarting"
+                        ? "Relaunching..."
+                        : "Downloading..."
+                      : `Update & Relaunch (v${availableUpdate.version})`}
+                  </button>
+                )}
+              </div>
+              {installingUpdate && updateProgress && (
+                <div className="sync-progress">
+                  <div className="sync-progress-text">
+                    {updateProgress.stage === "downloading"
+                      ? updateProgress.total
+                        ? `Downloading ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}`
+                        : `Downloading ${formatBytes(updateProgress.downloaded)}...`
+                      : updateProgress.stage === "installing"
+                      ? "Installing update..."
+                      : "Relaunching Blaze..."}
+                  </div>
+                  <div className="sync-progress-bar">
+                    <div
+                      className="sync-progress-fill"
+                      style={{
+                        width: `${
+                          updateProgress.stage !== "downloading"
+                            ? 100
+                            : updateProgress.total && updateProgress.total > 0
+                            ? Math.min(100, Math.round((updateProgress.downloaded / updateProgress.total) * 100))
+                            : 25
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+              {updateMessage && (
+                <span
+                  className={`pill ${updateMessage.kind === "ok" ? "ok" : "err"}`}
+                  style={{ alignSelf: "flex-start" }}
+                >
+                  {updateMessage.text}
+                </span>
+              )}
+              {availableUpdate?.body && (
+                <div className="muted" style={{ fontSize: 12, whiteSpace: "pre-wrap" }}>
+                  {availableUpdate.body}
+                </div>
+              )}
             </div>
 
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>

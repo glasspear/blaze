@@ -1330,3 +1330,31 @@ fn training_zones_compute_cache_invalidation_and_intervals_parser() {
             && parsed.pace_zones_sec_per_km[2] > parsed.pace_zones_sec_per_km[3]
     );
 }
+
+#[test]
+fn pending_uploads_filters_to_watch_originated_fit_files() {
+    let fit_bytes = build_sample_activity_fit();
+    let cases = [
+        ("/Apps/Running/run1.fit", 1usize),
+        ("/Activity/run2.fit", 1usize),
+        ("/Activities/run3.fit", 1usize),
+        ("watch://run4.fit", 1usize),
+        ("/tmp/export.zip!activities/123.fit", 0usize),
+        ("intervals_icu://i999", 0usize),
+        ("/home/demo/Downloads/run.fit", 0usize),
+    ];
+
+    for (source_path, expected) in cases {
+        let data_dir = TempDir::new().unwrap();
+        let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+        store
+            .ingest_fit_bytes(&fit_bytes, source_path, "Sample Run")
+            .unwrap();
+        let pending = store.pending_uploads("intervals_icu").unwrap();
+        assert_eq!(
+            pending.len(),
+            expected,
+            "unexpected pending_uploads count for source_path='{source_path}'"
+        );
+    }
+}

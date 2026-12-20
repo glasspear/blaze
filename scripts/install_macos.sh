@@ -10,7 +10,11 @@ if [[ "${1:-}" != "--skip-checks" ]]; then
 fi
 
 echo "Building Blaze.app (release)..."
-npm run tauri build -- --bundles app
+if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+    npm run tauri build -- --bundles app
+else
+    npm run tauri build -- --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+fi
 
 APP_BUNDLE="$REPO_ROOT/target/release/bundle/macos/Blaze.app"
 if [[ ! -d "$APP_BUNDLE" ]]; then

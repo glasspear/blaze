@@ -197,13 +197,21 @@ fn parse_token_response(val: &Value, fallback_refresh: Option<&str>) -> Result<S
     })
 }
 
+fn build_http_client() -> Client {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(45))
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
+
 pub async fn exchange_code_for_tokens(
     client_id: &str,
     client_secret: &str,
     code: &str,
     redirect_uri: &str,
 ) -> Result<SmashrunTokens> {
-    let client = Client::new();
+    let client = build_http_client();
     let resp = client
         .post(SMASHRUN_TOKEN_URL)
         .form(&[
@@ -232,7 +240,7 @@ pub async fn refresh_smashrun_tokens(
     client_secret: &str,
     refresh_token: &str,
 ) -> Result<SmashrunTokens> {
-    let client = Client::new();
+    let client = build_http_client();
     let resp = client
         .post(SMASHRUN_TOKEN_URL)
         .form(&[
@@ -349,7 +357,7 @@ impl SmashrunProvider {
 
     pub fn with_base_url(base_url: String, access_token: String) -> Self {
         Self {
-            client: Client::new(),
+            client: build_http_client(),
             access_token: access_token.trim().to_string(),
             base_url: base_url.trim_end_matches('/').to_string(),
         }

@@ -57,7 +57,29 @@ export interface AppSettings {
   accent_color: AccentColor;
   auto_sync_on_connect: boolean;
   week_starts_on: "monday" | "sunday";
+  update_channel: "beta" | "stable";
   zones: TrainingZones;
+}
+
+export interface SyncProgress {
+  stage: string;
+  detail: string;
+  step: number;
+  total_steps: number;
+}
+
+export interface AppUpdateInfo {
+  current_version: string;
+  version: string;
+  date: string | null;
+  body: string | null;
+  channel: string;
+}
+
+export interface AppUpdateProgress {
+  stage: "downloading" | "installing" | "restarting";
+  downloaded: number;
+  total: number | null;
 }
 
 export interface PullRemoteReport {

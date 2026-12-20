@@ -31,6 +31,14 @@ pub struct WatchWorkoutItem {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncProgress {
+    pub stage: String,
+    pub detail: String,
+    pub step: usize,
+    pub total_steps: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SyncReport {
     pub activities_found_on_watch: usize,
     pub activities_pulled: usize,
@@ -426,17 +434,59 @@ pub async fn sync_all_with_smashrun(
     smashrun: Option<&SmashrunProvider>,
     today: NaiveDate,
 ) -> Result<SyncReport> {
+    sync_all_with_progress(transport, store, provider, smashrun, today, |_| {}).await
+}
+
+pub async fn sync_all_with_progress<F>(
+    transport: &dyn WatchTransport,
+    store: &ArchiveStore,
+    provider: Option<&dyn TrainingProvider>,
+    smashrun: Option<&SmashrunProvider>,
+    today: NaiveDate,
+    mut on_progress: F,
+) -> Result<SyncReport>
+where
+    F: FnMut(SyncProgress),
+{
+    const TOTAL_STEPS: usize = 6;
+    let mut emit = |step: usize, stage: &str, detail: String| {
+        on_progress(SyncProgress {
+            stage: stage.to_string(),
+            detail,
+            step,
+            total_steps: TOTAL_STEPS,
+        });
+    };
+
     let settings = store.get_settings()?;
     let mut report = SyncReport::default();
 
     // 1. Pull completed activities from watch
+    emit(
+        1,
+        "Watch activities",
+        "Scanning watch for FIT files...".into(),
+    );
     let pull_rep = pull_activities(transport, store)?;
     report.activities_found_on_watch = pull_rep.found;
     report.activities_pulled = pull_rep.pulled;
     report.activities_already_archived = pull_rep.already_archived;
     report.warnings.extend(pull_rep.warnings);
+    emit(
+        1,
+        "Watch activities",
+        format!(
+            "Found {} activity file(s) ({} new)",
+            pull_rep.found, pull_rep.pulled
+        ),
+    );
 
     // 1b. Discover and ingest Blaze Companion Protocol utility/activity apps
+    emit(
+        2,
+        "Watch Insights",
+        "Syncing companion watch app data...".into(),
+    );
     match sync_watch_apps(transport, store) {
         Ok(app_rep) => {
             report.apps_synced = app_rep.apps_synced;
@@ -453,7 +503,7 @@ pub async fn sync_all_with_smashrun(
             .push("Intervals.icu API key not configured — open Settings to connect.".into());
     }
     if let Some(prov) = provider {
-        // 2a. Upload pending activities (load payloads before awaiting so `store` is not held across .await)
+        // 2a. Upload pending watch activities (load payloads before awaiting so `store` is not held across .await)
         if settings.auto_upload_intervals {
             let pending = store.pending_uploads(prov.id())?;
             let mut upload_queue = Vec::new();
@@ -463,24 +513,48 @@ pub async fn sync_all_with_smashrun(
                     Err(e) => report.errors.push(format!("Load '{}': {e}", act.name)),
                 }
             }
-            for (act, bytes) in upload_queue {
+            let total_up = upload_queue.len();
+            let mut consecutive_errs = 0usize;
+            for (idx, (act, bytes)) in upload_queue.into_iter().enumerate() {
+                emit(
+                    3,
+                    "Intervals.icu",
+                    format!("Uploading {}/{total_up}: {}", idx + 1, act.name),
+                );
                 let fname = format!("{}.fit", act.sha256);
                 match prov
                     .upload_activity(&bytes, &fname, &act.sha256, &act.name)
                     .await
                 {
                     Ok(res) => {
+                        consecutive_errs = 0;
                         let _ = store.mark_uploaded(&act.id, prov.id(), &res.remote_id);
                         if !res.already_existed {
                             report.activities_uploaded += 1;
                         }
                     }
-                    Err(e) => report.errors.push(format!("Upload '{}': {e}", act.name)),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        report.errors.push(format!("Upload '{}': {msg}", act.name));
+                        consecutive_errs += 1;
+                        if msg.contains("429") || consecutive_errs >= 3 {
+                            report.warnings.push(
+                                "Stopped remaining Intervals.icu uploads after repeated errors/rate limit."
+                                    .into(),
+                            );
+                            break;
+                        }
+                    }
                 }
             }
         }
 
         // 2b. Fetch past (within retention window) + upcoming workouts
+        emit(
+            3,
+            "Intervals.icu",
+            "Fetching & pushing planned workouts...".into(),
+        );
         let oldest = today - Duration::days(settings.prune_after_days as i64);
         let newest = today + Duration::days(settings.sync_days_ahead as i64);
         match prov.fetch_planned_workouts(oldest, newest).await {
@@ -596,24 +670,48 @@ pub async fn sync_all_with_smashrun(
                         .push(format!("Load '{}' for Smashrun: {e}", act.name)),
                 }
             }
-            for (act, bytes) in upload_queue {
+            let total_sr = upload_queue.len();
+            let mut consecutive_errs = 0usize;
+            for (idx, (act, bytes)) in upload_queue.into_iter().enumerate() {
+                emit(
+                    4,
+                    "Smashrun",
+                    format!("Uploading {}/{total_sr}: {}", idx + 1, act.name),
+                );
                 let fname = format!("{}.fit", act.sha256);
                 match sr.upload_activity_fit(&bytes, &fname).await {
                     Ok(res) => {
+                        consecutive_errs = 0;
                         let _ = store.mark_uploaded(&act.id, "smashrun", &res.remote_id);
                         if !res.already_existed {
                             report.activities_uploaded_smashrun += 1;
                         }
                     }
-                    Err(e) => report
-                        .errors
-                        .push(format!("Smashrun upload '{}': {e}", act.name)),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        report
+                            .errors
+                            .push(format!("Smashrun upload '{}': {msg}", act.name));
+                        consecutive_errs += 1;
+                        if msg.contains("429") || consecutive_errs >= 3 {
+                            report.warnings.push(
+                                "Stopped remaining Smashrun uploads after repeated errors/rate limit."
+                                    .into(),
+                            );
+                            break;
+                        }
+                    }
                 }
             }
         }
     }
 
     // 3. Prune past scheduled workouts older than `prune_after_days`
+    emit(
+        5,
+        "Workouts",
+        "Pruning expired scheduled workouts...".into(),
+    );
     let cutoff = today - Duration::days(settings.prune_after_days as i64);
     for entry in transport.list_dir("/Workouts/Schedule").unwrap_or_default() {
         if entry.is_dir {
@@ -628,6 +726,7 @@ pub async fn sync_all_with_smashrun(
     }
 
     // 4. Sync enabled `.uroute` files to `/Apps/SharedData/routes/`
+    emit(6, "Routes", "Syncing .uroute files to watch...".into());
     match sync_routes(transport, store) {
         Ok(rr) => {
             report.routes_pushed = rr.pushed;

@@ -5,8 +5,9 @@ pub mod query;
 
 pub use catalog::{
     builtin_catalog, custom_apps_path, delete_custom_app, inspect_catalog, install_catalog_app,
-    load_merged_catalog, parse_uapp_version, resolve_local_uapp, upsert_custom_app,
-    write_uapp_to_transport, AppCatalogEntry, CatalogAppView,
+    load_merged_catalog, parse_uapp_version, resolve_blaze_update_manifest_url, resolve_local_uapp,
+    upsert_custom_app, write_uapp_to_transport, AppCatalogEntry, CatalogAppView,
+    BLAZE_STABLE_UPDATER_URL,
 };
 pub use ingest::{sync_watch_apps, AppSyncReport};
 pub use manifest::{

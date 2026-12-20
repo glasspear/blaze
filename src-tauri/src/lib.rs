@@ -8,8 +8,9 @@ use blaze_core::apps::{
     export_stream_csv, export_stream_json, get_app_dashboard as core_get_app_dashboard,
     inspect_catalog as core_inspect_catalog, install_catalog_app as core_install_catalog_app,
     list_calendar_app_badges as core_list_calendar_app_badges,
-    list_watch_apps as core_list_watch_apps, upsert_custom_app as core_upsert_custom_app,
-    AppCatalogEntry, AppDashboardData, CalendarAppBadge, CatalogAppView, WatchAppSummary,
+    list_watch_apps as core_list_watch_apps, resolve_blaze_update_manifest_url,
+    upsert_custom_app as core_upsert_custom_app, AppCatalogEntry, AppDashboardData,
+    CalendarAppBadge, CatalogAppView, WatchAppSummary,
 };
 use blaze_core::archive::{
     import_from_path_with_progress, ActivitySummary, AggregateZoneDistribution, AppSettings,
@@ -31,7 +32,7 @@ use blaze_core::routes::{
 use blaze_core::sync_engine::{
     list_watch_workouts, preview_intervals_workouts as core_preview_intervals,
     pull_intervals_activities as core_pull_intervals, push_local_workout_fit,
-    refresh_planned_workouts_range as core_refresh_planned_workouts_range, sync_all_with_smashrun,
+    refresh_planned_workouts_range as core_refresh_planned_workouts_range, sync_all_with_progress,
     sync_routes as core_sync_routes, PullRemoteReport, SyncReport, WatchWorkoutItem,
 };
 use blaze_core::transport::usb_serial::{
@@ -44,8 +45,25 @@ use blaze_core::transport::{
 };
 use chrono::{Local, NaiveDate};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, Url};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_updater::UpdaterExt;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub version: String,
+    pub date: Option<String>,
+    pub body: Option<String>,
+    pub channel: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppUpdateProgress {
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SmashrunStatus {
@@ -74,6 +92,7 @@ struct AppState {
     ble: Arc<Mutex<Option<Arc<BleFtsTransport>>>>,
     log_running: Arc<AtomicBool>,
     ejecting: Arc<AtomicBool>,
+    syncing: Arc<AtomicBool>,
 }
 
 struct ResetBoolGuard(Arc<AtomicBool>);
@@ -225,11 +244,34 @@ async fn eject_watch(app: AppHandle, state: State<'_, AppState>) -> Result<Strin
 }
 
 #[tauri::command]
-async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
-    let transport = active_transport(&state)?;
+async fn run_sync(app: AppHandle, state: State<'_, AppState>) -> Result<SyncReport, String> {
+    if state.syncing.swap(true, Ordering::SeqCst) {
+        return Err("Sync is already in progress.".into());
+    }
+    let sync_flag = state.syncing.clone();
+
+    let transport = match active_transport(&state) {
+        Ok(t) => t,
+        Err(e) => {
+            sync_flag.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
     let (data_dir, athlete_id, smashrun_client_id, auto_upload_smashrun) = {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        let settings = store.get_settings().map_err(|e| e.to_string())?;
+        let store = match state.store.lock() {
+            Ok(s) => s,
+            Err(e) => {
+                sync_flag.store(false, Ordering::SeqCst);
+                return Err(e.to_string());
+            }
+        };
+        let settings = match store.get_settings() {
+            Ok(s) => s,
+            Err(e) => {
+                sync_flag.store(false, Ordering::SeqCst);
+                return Err(e.to_string());
+            }
+        };
         (
             store.data_dir().to_path_buf(),
             settings.intervals_athlete_id,
@@ -242,6 +284,7 @@ async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
     let today = Local::now().date_naive();
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _guard = ResetBoolGuard(sync_flag);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -254,12 +297,15 @@ async fn run_sync(state: State<'_, AppState>) -> Result<SyncReport, String> {
         } else {
             None
         };
-        rt.block_on(sync_all_with_smashrun(
+        rt.block_on(sync_all_with_progress(
             transport.as_ref(),
             &store,
             provider.as_ref().map(|p| p as &dyn TrainingProvider),
             sr.as_ref(),
             today,
+            |progress| {
+                let _ = app.emit("sync-progress", progress);
+            },
         ))
         .map_err(|e| e.to_string())
     })
@@ -1141,6 +1187,93 @@ fn get_custom_apps_path(state: State<'_, AppState>) -> Result<String, String> {
         .to_string())
 }
 
+#[tauri::command]
+fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn check_app_update(
+    app: AppHandle,
+    channel: String,
+) -> Result<Option<AppUpdateInfo>, String> {
+    let endpoint = resolve_blaze_update_manifest_url(&channel).await;
+    let url = Url::parse(&endpoint).map_err(|e| e.to_string())?;
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![url])
+        .map_err(|e| e.to_string())?
+        .build()
+        .map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    Ok(Some(AppUpdateInfo {
+        current_version: update.current_version.clone(),
+        version: update.version.clone(),
+        date: update.date.map(|d| d.to_string()),
+        body: update.body.clone(),
+        channel,
+    }))
+}
+
+#[tauri::command]
+async fn install_app_update(app: AppHandle, channel: String) -> Result<(), String> {
+    let endpoint = resolve_blaze_update_manifest_url(&channel).await;
+    let url = Url::parse(&endpoint).map_err(|e| e.to_string())?;
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![url])
+        .map_err(|e| e.to_string())?
+        .build()
+        .map_err(|e| e.to_string())?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "No update is currently available.".to_string())?;
+
+    let mut downloaded: u64 = 0;
+    let app_for_chunk = app.clone();
+    let app_for_finish = app.clone();
+    update
+        .download_and_install(
+            move |chunk_len, total| {
+                downloaded += chunk_len as u64;
+                let _ = app_for_chunk.emit(
+                    "app-update-progress",
+                    AppUpdateProgress {
+                        stage: "downloading".into(),
+                        downloaded,
+                        total,
+                    },
+                );
+            },
+            move || {
+                let _ = app_for_finish.emit(
+                    "app-update-progress",
+                    AppUpdateProgress {
+                        stage: "installing".into(),
+                        downloaded,
+                        total: None,
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = app.emit(
+        "app-update-progress",
+        AppUpdateProgress {
+            stage: "restarting".into(),
+            downloaded,
+            total: None,
+        },
+    );
+    app.restart();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
@@ -1151,10 +1284,13 @@ pub fn run() {
         ble: ble_slot.clone(),
         log_running: Arc::new(AtomicBool::new(false)),
         ejecting: ejecting.clone(),
+        syncing: Arc::new(AtomicBool::new(false)),
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             None,
@@ -1250,6 +1386,9 @@ pub fn run() {
             save_custom_blaze_app,
             delete_custom_blaze_app,
             get_custom_apps_path,
+            get_app_version,
+            check_app_update,
+            install_app_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

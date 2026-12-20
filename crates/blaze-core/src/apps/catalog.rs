@@ -607,3 +607,61 @@ pub async fn install_catalog_app(
     let bytes = resp.bytes().await?.to_vec();
     write_uapp_to_transport(transport, &entry.watch_folder, &asset.file_name, &bytes)
 }
+
+pub const BLAZE_STABLE_UPDATER_URL: &str =
+    "https://github.com/glasspear/blaze/releases/latest/download/latest.json";
+
+/// Resolve the Tauri updater `latest.json` URL for the requested channel (`"stable"` or `"beta"`).
+/// For `"beta"`, picks the newest non-draft GitHub release that publishes a `latest.json` asset;
+/// falls back to the stable URL if offline or none is found.
+pub async fn resolve_blaze_update_manifest_url(channel: &str) -> String {
+    if channel.trim().eq_ignore_ascii_case("stable") {
+        return BLAZE_STABLE_UPDATER_URL.to_string();
+    }
+    let client = match reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .user_agent("BlazeWatchCompanion/0.2")
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return BLAZE_STABLE_UPDATER_URL.to_string(),
+    };
+    let resp = match client
+        .get("https://api.github.com/repos/glasspear/blaze/releases?per_page=10")
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        _ => return BLAZE_STABLE_UPDATER_URL.to_string(),
+    };
+    let releases: Value = match resp.json().await {
+        Ok(v) => v,
+        Err(_) => return BLAZE_STABLE_UPDATER_URL.to_string(),
+    };
+    let Some(arr) = releases.as_array() else {
+        return BLAZE_STABLE_UPDATER_URL.to_string();
+    };
+    for rel in arr {
+        if rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for asset in assets {
+            let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if name != "latest.json" {
+                continue;
+            }
+            if let Some(dl) = asset.get("browser_download_url").and_then(|v| v.as_str()) {
+                if dl.starts_with("https://github.com/glasspear/blaze/")
+                    || dl.starts_with("https://objects.githubusercontent.com/")
+                {
+                    return dl.to_string();
+                }
+            }
+        }
+    }
+    BLAZE_STABLE_UPDATER_URL.to_string()
+}
