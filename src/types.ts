@@ -315,6 +315,41 @@ export interface ActivitySummary {
   raw_format: string;
   uploaded_intervals: boolean;
   uploaded_smashrun: boolean;
+  gear_id?: string | null;
+}
+
+export type GearKind = "shoes" | "bike" | "other";
+export type GearSport = "road_run" | "trail_run" | "cycling" | "hiking" | "other";
+
+export interface GearItem {
+  id: string;
+  kind: GearKind;
+  brand: string;
+  model: string;
+  nickname: string;
+  initial_distance_m: number;
+  max_distance_m: number | null;
+  default_sport: GearSport | null;
+  retired: boolean;
+  retired_at: string | null;
+  notes: string;
+  created_at: string;
+  tracked_distance_m: number;
+  total_distance_m: number;
+  activity_count: number;
+}
+
+export interface GearInput {
+  id: string | null;
+  kind: GearKind;
+  brand: string;
+  model: string;
+  nickname: string;
+  initial_distance_m: number;
+  max_distance_m: number | null;
+  default_sport: GearSport | null;
+  retired: boolean;
+  notes: string;
 }
 
 export interface WeeklyTotal {

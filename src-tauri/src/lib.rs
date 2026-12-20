@@ -9,8 +9,8 @@ use blaze_core::apps::{
     list_watch_apps as core_list_watch_apps, AppDashboardData, CalendarAppBadge, WatchAppSummary,
 };
 use blaze_core::archive::{
-    import_from_path, ActivitySummary, AppSettings, ArchiveStore, BulkImportReport, IngestOutcome,
-    SecretStore, WeeklyTotal,
+    import_from_path, ActivitySummary, AppSettings, ArchiveStore, BulkImportReport, GearInput,
+    GearItem, IngestOutcome, SecretStore, WeeklyTotal,
 };
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{
@@ -389,6 +389,48 @@ fn delete_summary_activities(state: State<'_, AppState>) -> Result<usize, String
     let store = state.store.lock().map_err(|e| e.to_string())?;
     store
         .delete_summary_only_activities()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_gear(state: State<'_, AppState>) -> Result<Vec<GearItem>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.list_gear().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_gear(state: State<'_, AppState>, input: GearInput) -> Result<GearItem, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.save_gear(&input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_gear_retired(
+    state: State<'_, AppState>,
+    id: String,
+    retired: bool,
+) -> Result<GearItem, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .set_gear_retired(&id, retired)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_gear(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.delete_gear(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_activity_gear(
+    state: State<'_, AppState>,
+    activity_id: String,
+    gear_id: Option<String>,
+) -> Result<bool, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .set_activity_gear(&activity_id, gear_id.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -985,6 +1027,11 @@ pub fn run() {
             list_calendar_planned_workouts,
             refresh_calendar_planned_workouts,
             list_calendar_app_badges,
+            list_gear,
+            save_gear,
+            set_gear_retired,
+            delete_gear,
+            set_activity_gear,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

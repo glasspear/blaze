@@ -9,6 +9,7 @@ import {
   CalendarDays,
   Cpu,
   Download,
+  Footprints,
   LayoutGrid,
   RefreshCw,
   Search,
@@ -32,9 +33,11 @@ import {
 import { ActionMenu } from "./components/ActionMenu";
 import { AppDashboard } from "./components/AppDashboard";
 import { BlazeLogo } from "./components/BlazeLogo";
+import { GearView } from "./components/GearView";
 import { RouteMap } from "./components/RouteMap";
 import { TrainingCalendar } from "./components/TrainingCalendar";
 import { resolveAppIcon } from "./components/widgets/widgetPalette";
+import { gearDisplayName } from "./utils/gear";
 import type {
   AccentColor,
   ActivitySummary,
@@ -43,6 +46,7 @@ import type {
   BleWatchDevice,
   BleWatchInfo,
   BulkImportReport,
+  GearItem,
   InstalledApp,
   InstallResult,
   ParsedActivity,
@@ -71,7 +75,7 @@ import {
   localTodayIso,
 } from "./utils/format";
 
-type View = "calendar" | "workouts" | "activities" | "apps" | "devtools" | "settings";
+type View = "calendar" | "workouts" | "activities" | "gear" | "apps" | "devtools" | "settings";
 
 const DEFAULT_SETTINGS: AppSettings = {
   units: "km",
@@ -187,6 +191,7 @@ export default function App() {
   const [weeklyTotals, setWeeklyTotals] = useState<WeeklyTotal[]>([]);
   const [selectedActivity, setSelectedActivity] = useState<ActivitySummary | null>(null);
   const [activityDetail, setActivityDetail] = useState<ParsedActivity | null>(null);
+  const [gear, setGear] = useState<GearItem[]>([]);
 
   // Watch Apps state (Blaze Companion Protocol v1)
   const [watchApps, setWatchApps] = useState<WatchAppSummary[]>([]);
@@ -278,19 +283,39 @@ export default function App() {
 
   const refreshArchive = async () => {
     try {
-      const [acts, weekly, stubCount] = await Promise.all([
+      const [acts, weekly, stubCount, gearList] = await Promise.all([
         invoke<ActivitySummary[]>("list_activities"),
         invoke<WeeklyTotal[]>("get_weekly_totals"),
         invoke<number>("count_summary_activities"),
+        invoke<GearItem[]>("list_gear"),
       ]);
       setActivities(acts);
       setWeeklyTotals(weekly);
       setSummaryStubCount(stubCount);
-      if (selectedActivity && !acts.some((a) => a.id === selectedActivity.id)) {
-        setSelectedActivity(acts[0] ?? null);
-      } else if (!selectedActivity && acts.length > 0) {
+      setGear(gearList);
+      if (selectedActivity) {
+        const refreshed = acts.find((a) => a.id === selectedActivity.id);
+        setSelectedActivity(refreshed ?? acts[0] ?? null);
+      } else if (acts.length > 0) {
         setSelectedActivity(acts[0]);
       }
+    } catch (e) {
+      showToast("err", String(e));
+    }
+  };
+
+  const handleSetActivityGear = async (activityId: string, gearId: string | null) => {
+    try {
+      await invoke("set_activity_gear", { activityId, gearId });
+      setActivities((prev) =>
+        prev.map((a) => (a.id === activityId ? { ...a, gear_id: gearId } : a))
+      );
+      setSelectedActivity((prev) =>
+        prev && prev.id === activityId ? { ...prev, gear_id: gearId } : prev
+      );
+      const gearList = await invoke<GearItem[]>("list_gear");
+      setGear(gearList);
+      showToast("ok", gearId ? "Gear updated for activity." : "Gear cleared from activity.");
     } catch (e) {
       showToast("err", String(e));
     }
@@ -900,6 +925,12 @@ export default function App() {
             onClick={() => setView("activities")}
           >
             <Activity size={16} /> Activities
+          </button>
+          <button
+            className={`nav-btn ${view === "gear" ? "active" : ""}`}
+            onClick={() => setView("gear")}
+          >
+            <Footprints size={16} /> Gear
           </button>
           <button
             className={`nav-btn ${view === "devtools" ? "active" : ""}`}
@@ -1658,6 +1689,33 @@ export default function App() {
                       </div>
                     </div>
 
+                    <div className="activity-gear-row">
+                      <label htmlFor="activity-gear-select" className="muted">
+                        Gear
+                      </label>
+                      <select
+                        id="activity-gear-select"
+                        className="inline-input sm"
+                        value={selectedActivity.gear_id ?? ""}
+                        onChange={(e) =>
+                          handleSetActivityGear(
+                            selectedActivity.id,
+                            e.target.value ? e.target.value : null
+                          )
+                        }
+                      >
+                        <option value="">None</option>
+                        {gear
+                          .filter((g) => !g.retired || g.id === selectedActivity.gear_id)
+                          .map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {gearDisplayName(g)}
+                              {g.retired ? " (Retired)" : ""}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+
                     <div className="kpi-grid tabular">
                       <div className="kpi">
                         <label>Distance</label>
@@ -1831,6 +1889,15 @@ export default function App() {
               </div>
             </div>
           </>
+        )}
+
+        {view === "gear" && (
+          <GearView
+            gear={gear}
+            units={settings.units}
+            onChanged={refreshArchive}
+            onToast={showToast}
+          />
         )}
 
         {view === "apps" && (

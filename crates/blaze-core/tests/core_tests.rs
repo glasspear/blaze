@@ -1074,3 +1074,155 @@ async fn calendar_planned_cache_supports_multi_provider_and_week_start_setting()
     assert_eq!(nov.len(), 1);
     assert_eq!(nov[0].name, "November Long Run");
 }
+
+#[test]
+fn gear_crud_default_sport_auto_assign_and_wear_totals() {
+    use blaze_core::archive::{classify_gear_sport, GearInput};
+
+    assert_eq!(classify_gear_sport("running", "generic"), "road_run");
+    assert_eq!(classify_gear_sport("running", "trail"), "trail_run");
+    assert_eq!(classify_gear_sport("TrailRun", "generic"), "trail_run");
+    assert_eq!(classify_gear_sport("cycling", "indoor"), "cycling");
+    assert_eq!(classify_gear_sport("hiking", "generic"), "hiking");
+    assert_eq!(classify_gear_sport("training", "strength"), "other");
+
+    let data_dir = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+
+    let road = store
+        .save_gear(&GearInput {
+            id: None,
+            kind: "shoes".into(),
+            brand: "Saucony".into(),
+            model: "Endorphin Speed".into(),
+            nickname: "Road Trainers".into(),
+            initial_distance_m: 100_000.0,
+            max_distance_m: Some(600_000.0),
+            default_sport: Some("road_run".into()),
+            retired: false,
+            notes: String::new(),
+        })
+        .unwrap();
+
+    let trail = store
+        .save_gear(&GearInput {
+            id: None,
+            kind: "shoes".into(),
+            brand: "Hoka".into(),
+            model: "Speedgoat".into(),
+            nickname: "Trail Shoes".into(),
+            initial_distance_m: 50_000.0,
+            max_distance_m: Some(500_000.0),
+            default_sport: Some("trail_run".into()),
+            retired: false,
+            notes: String::new(),
+        })
+        .unwrap();
+
+    // Auto-assign road run vs trail run on ingest
+    let road_act = store
+        .ingest_remote_summary(
+            "intervals_icu",
+            "r1",
+            Some("2026-12-18T08:00:00Z"),
+            "Morning Road 10K",
+            "Run",
+            3_000_000,
+            3_000_000,
+            10_000.0,
+            Some(150),
+            Some(165),
+            Some(3.33),
+            Some(40.0),
+            Some(600),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(road_act.gear_id.as_deref(), Some(road.id.as_str()));
+
+    let trail_act = store
+        .ingest_remote_summary(
+            "intervals_icu",
+            "t1",
+            Some("2026-12-19T08:00:00Z"),
+            "Ridge Loop",
+            "TrailRun",
+            4_500_000,
+            4_500_000,
+            15_000.0,
+            Some(145),
+            Some(168),
+            Some(3.33),
+            Some(350.0),
+            Some(950),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(trail_act.gear_id.as_deref(), Some(trail.id.as_str()));
+
+    let gear = store.list_gear().unwrap();
+    let r_item = gear.iter().find(|g| g.id == road.id).unwrap();
+    assert_eq!(r_item.activity_count, 1);
+    assert!((r_item.tracked_distance_m - 10_000.0).abs() < 1e-6);
+    assert!((r_item.total_distance_m - 110_000.0).abs() < 1e-6);
+
+    // Reassign activity to trail shoe
+    assert!(store
+        .set_activity_gear(&road_act.id, Some(&trail.id))
+        .unwrap());
+    let gear2 = store.list_gear().unwrap();
+    assert_eq!(
+        gear2
+            .iter()
+            .find(|g| g.id == trail.id)
+            .unwrap()
+            .activity_count,
+        2
+    );
+    assert!(
+        (gear2
+            .iter()
+            .find(|g| g.id == trail.id)
+            .unwrap()
+            .total_distance_m
+            - 75_000.0)
+            .abs()
+            < 1e-6
+    );
+
+    // Adding a second road_run default clears the first road shoe's default
+    let road2 = store
+        .save_gear(&GearInput {
+            id: None,
+            kind: "shoes".into(),
+            brand: "Brooks".into(),
+            model: "Ghost".into(),
+            nickname: "Road #2".into(),
+            initial_distance_m: 0.0,
+            max_distance_m: Some(600_000.0),
+            default_sport: Some("road_run".into()),
+            retired: false,
+            notes: String::new(),
+        })
+        .unwrap();
+    assert_eq!(road2.default_sport.as_deref(), Some("road_run"));
+    let gear3 = store.list_gear().unwrap();
+    assert!(gear3
+        .iter()
+        .find(|g| g.id == road.id)
+        .unwrap()
+        .default_sport
+        .is_none());
+
+    // Retiring clears default_sport
+    let retired = store.set_gear_retired(&road2.id, true).unwrap();
+    assert!(retired.retired);
+    assert!(retired.default_sport.is_none());
+    assert!(retired.retired_at.is_some());
+
+    // Deleting gear nulls activities.gear_id without deleting activities
+    assert!(store.delete_gear(&trail.id).unwrap());
+    let acts = store.list_activities().unwrap();
+    assert_eq!(acts.len(), 2);
+    assert!(acts.iter().all(|a| a.gear_id.is_none()));
+}

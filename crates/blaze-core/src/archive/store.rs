@@ -90,6 +90,69 @@ pub struct ActivitySummary {
     pub uploaded_intervals: bool,
     #[serde(default)]
     pub uploaded_smashrun: bool,
+    #[serde(default)]
+    pub gear_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GearItem {
+    pub id: String,
+    pub kind: String,
+    pub brand: String,
+    pub model: String,
+    pub nickname: String,
+    pub initial_distance_m: f64,
+    pub max_distance_m: Option<f64>,
+    pub default_sport: Option<String>,
+    pub retired: bool,
+    pub retired_at: Option<String>,
+    pub notes: String,
+    pub created_at: String,
+    pub tracked_distance_m: f64,
+    pub total_distance_m: f64,
+    pub activity_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GearInput {
+    pub id: Option<String>,
+    pub kind: String,
+    pub brand: String,
+    pub model: String,
+    pub nickname: String,
+    pub initial_distance_m: f64,
+    pub max_distance_m: Option<f64>,
+    pub default_sport: Option<String>,
+    pub retired: bool,
+    pub notes: String,
+}
+
+/// Map an activity's `sport` and `subsport` to a gear default sport bucket.
+pub fn classify_gear_sport(sport: &str, subsport: &str) -> &'static str {
+    let combined = format!(
+        "{} {}",
+        sport.trim().to_ascii_lowercase(),
+        subsport.trim().to_ascii_lowercase()
+    );
+    if combined.contains("trail") {
+        "trail_run"
+    } else if combined.contains("run")
+        || combined.contains("treadmill")
+        || combined.contains("track")
+        || combined.contains("street")
+    {
+        "road_run"
+    } else if combined.contains("cycl")
+        || combined.contains("bik")
+        || combined.contains("ride")
+        || combined.contains("spin")
+    {
+        "cycling"
+    } else if combined.contains("hik") || combined.contains("walk") {
+        "hiking"
+    } else {
+        "other"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,7 +310,38 @@ impl ArchiveStore {
             );
             CREATE INDEX IF NOT EXISTS idx_planned_workouts_date
                 ON planned_workouts_cache(scheduled_date, provider_id);
+            CREATE TABLE IF NOT EXISTS gear (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                brand TEXT NOT NULL,
+                model TEXT NOT NULL,
+                nickname TEXT NOT NULL,
+                initial_distance_m REAL NOT NULL DEFAULT 0,
+                max_distance_m REAL,
+                default_sport TEXT,
+                retired INTEGER NOT NULL DEFAULT 0,
+                retired_at TEXT,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             ",
+        )?;
+        self.migrate_gear_column()?;
+        Ok(())
+    }
+
+    fn migrate_gear_column(&self) -> Result<()> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(activities)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if !cols.iter().any(|c| c == "gear_id") {
+            self.conn
+                .execute("ALTER TABLE activities ADD COLUMN gear_id TEXT", [])?;
+        }
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_activities_gear ON activities(gear_id)",
+            [],
         )?;
         Ok(())
     }
@@ -334,13 +428,14 @@ impl ArchiveStore {
             .iter()
             .any(|p| p.lat.is_some() && p.lon.is_some());
         let now = Utc::now().to_rfc3339();
+        let gear_id = self.find_default_gear_for_sport(&parsed.sport, &parsed.subsport)?;
 
         self.conn.execute(
             "INSERT INTO activities (
                 id, sha256, source_path, started_at, name, sport, subsport,
                 duration_ms, elapsed_ms, distance_m, avg_hr, max_hr, avg_speed_mps,
-                ascent_m, descent_m, calories, has_gps, has_workout, imported_at, raw_format
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                ascent_m, descent_m, calories, has_gps, has_workout, imported_at, raw_format, gear_id
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
             params![
                 id,
                 sha,
@@ -362,6 +457,7 @@ impl ArchiveStore {
                 if parsed.has_workout { 1 } else { 0 },
                 now,
                 raw_format,
+                gear_id,
             ],
         )?;
 
@@ -386,6 +482,7 @@ impl ArchiveStore {
             raw_format: raw_format.to_string(),
             uploaded_intervals: false,
             uploaded_smashrun: false,
+            gear_id,
         })
     }
 
@@ -396,7 +493,8 @@ impl ArchiveStore {
                     a.avg_speed_mps, a.ascent_m, a.descent_m, a.calories,
                     a.has_gps, a.has_workout, a.raw_format,
                     EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'intervals_icu'),
-                    EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'smashrun')
+                    EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'smashrun'),
+                    a.gear_id
              FROM activities a
              ORDER BY COALESCE(a.started_at, a.imported_at) DESC",
         )?;
@@ -422,6 +520,7 @@ impl ArchiveStore {
                 raw_format: r.get(17)?,
                 uploaded_intervals: r.get::<_, i64>(18)? != 0,
                 uploaded_smashrun: r.get::<_, i64>(19)? != 0,
+                gear_id: r.get(20)?,
             })
         })?;
         let mut out = Vec::new();
@@ -552,12 +651,13 @@ impl ArchiveStore {
         let started_at = parsed.started_at.map(|d| d.to_rfc3339());
         let now = Utc::now().to_rfc3339();
         let source_path = format!("{provider_id}://{remote_id}");
+        let gear_id = self.find_default_gear_for_sport(&parsed.sport, &parsed.subsport)?;
         self.conn.execute(
             "INSERT OR IGNORE INTO activities (
                 id, sha256, source_path, started_at, name, sport, subsport,
                 duration_ms, elapsed_ms, distance_m, avg_hr, max_hr, avg_speed_mps,
-                ascent_m, descent_m, calories, has_gps, has_workout, imported_at, raw_format
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                ascent_m, descent_m, calories, has_gps, has_workout, imported_at, raw_format, gear_id
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
             params![
                 id,
                 sha,
@@ -579,6 +679,7 @@ impl ArchiveStore {
                 0i64,
                 now,
                 "streams",
+                gear_id,
             ],
         )?;
         self.mark_uploaded(&id, provider_id, remote_id)?;
@@ -621,12 +722,13 @@ impl ArchiveStore {
         let id = uuid::Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let source_path = format!("{provider_id}://{remote_id}");
+        let gear_id = self.find_default_gear_for_sport(sport, "generic")?;
         self.conn.execute(
             "INSERT INTO activities (
                 id, sha256, source_path, started_at, name, sport, subsport,
                 duration_ms, elapsed_ms, distance_m, avg_hr, max_hr, avg_speed_mps,
-                ascent_m, descent_m, calories, has_gps, has_workout, imported_at, raw_format
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                ascent_m, descent_m, calories, has_gps, has_workout, imported_at, raw_format, gear_id
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
             params![
                 id,
                 sha,
@@ -648,6 +750,7 @@ impl ArchiveStore {
                 0i64,
                 now,
                 "remote",
+                gear_id,
             ],
         )?;
         self.mark_uploaded(&id, provider_id, remote_id)?;
@@ -673,6 +776,7 @@ impl ArchiveStore {
             raw_format: "remote".into(),
             uploaded_intervals: provider_id == "intervals_icu",
             uploaded_smashrun: provider_id == "smashrun",
+            gear_id,
         }))
     }
 
@@ -1513,5 +1617,246 @@ impl ArchiveStore {
             });
         }
         Ok(out)
+    }
+
+    pub fn find_default_gear_for_sport(
+        &self,
+        sport: &str,
+        subsport: &str,
+    ) -> Result<Option<String>> {
+        let bucket = classify_gear_sport(sport, subsport);
+        let id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM gear WHERE retired = 0 AND default_sport = ?1 LIMIT 1",
+                params![bucket],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(id)
+    }
+
+    pub fn list_gear(&self) -> Result<Vec<GearItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT g.id, g.kind, g.brand, g.model, g.nickname,
+                    g.initial_distance_m, g.max_distance_m, g.default_sport,
+                    g.retired, g.retired_at, g.notes, g.created_at,
+                    COALESCE(SUM(a.distance_m), 0.0),
+                    COUNT(a.id)
+             FROM gear g
+             LEFT JOIN activities a ON a.gear_id = g.id
+             GROUP BY g.id
+             ORDER BY g.retired ASC,
+                      LOWER(CASE WHEN TRIM(g.nickname) != '' THEN g.nickname ELSE g.brand || ' ' || g.model END) ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let initial_distance_m: f64 = r.get(5)?;
+            let tracked_distance_m: f64 = r.get(12)?;
+            Ok(GearItem {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                brand: r.get(2)?,
+                model: r.get(3)?,
+                nickname: r.get(4)?,
+                initial_distance_m,
+                max_distance_m: r.get(6)?,
+                default_sport: r.get(7)?,
+                retired: r.get::<_, i64>(8)? != 0,
+                retired_at: r.get(9)?,
+                notes: r.get(10)?,
+                created_at: r.get(11)?,
+                tracked_distance_m,
+                total_distance_m: initial_distance_m + tracked_distance_m,
+                activity_count: r.get::<_, i64>(13)?.max(0) as u32,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_gear(&self, input: &GearInput) -> Result<GearItem> {
+        let brand = input.brand.trim().to_string();
+        let model = input.model.trim().to_string();
+        let nickname = input.nickname.trim().to_string();
+        if nickname.is_empty() && brand.is_empty() && model.is_empty() {
+            return Err(crate::error::BlazeError::Command(
+                "Enter a nickname or brand/model for the gear item.".into(),
+            ));
+        }
+        let kind = match input.kind.trim().to_ascii_lowercase().as_str() {
+            "bike" => "bike",
+            "other" => "other",
+            _ => "shoes",
+        };
+        let initial_distance_m = if input.initial_distance_m.is_finite() {
+            input.initial_distance_m.max(0.0)
+        } else {
+            0.0
+        };
+        let max_distance_m = input.max_distance_m.filter(|v| v.is_finite() && *v > 0.0);
+        let default_sport = if input.retired {
+            None
+        } else {
+            input
+                .default_sport
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| {
+                    matches!(
+                        s.as_str(),
+                        "road_run" | "trail_run" | "cycling" | "hiking" | "other"
+                    )
+                })
+        };
+        let notes = input.notes.trim().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let tx = self.conn.unchecked_transaction()?;
+        let target_id = if let Some(ref existing_id) = input.id {
+            let trimmed = existing_id.trim();
+            if trimmed.is_empty() {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                trimmed.to_string()
+            }
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        };
+
+        if let Some(ref ds) = default_sport {
+            tx.execute(
+                "UPDATE gear SET default_sport = NULL WHERE default_sport = ?1 AND id != ?2",
+                params![ds, target_id],
+            )?;
+        }
+
+        let existing: Option<(i64, Option<String>)> = tx
+            .query_row(
+                "SELECT retired, retired_at FROM gear WHERE id = ?1",
+                params![target_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+
+        let retired_at: Option<String> = if input.retired {
+            match existing.as_ref() {
+                Some((1, Some(prev))) => Some(prev.clone()),
+                _ => Some(now.clone()),
+            }
+        } else {
+            None
+        };
+
+        if existing.is_some() {
+            tx.execute(
+                "UPDATE gear SET
+                    kind = ?2, brand = ?3, model = ?4, nickname = ?5,
+                    initial_distance_m = ?6, max_distance_m = ?7, default_sport = ?8,
+                    retired = ?9, retired_at = ?10, notes = ?11
+                 WHERE id = ?1",
+                params![
+                    target_id,
+                    kind,
+                    brand,
+                    model,
+                    nickname,
+                    initial_distance_m,
+                    max_distance_m,
+                    default_sport,
+                    if input.retired { 1 } else { 0 },
+                    retired_at,
+                    notes,
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO gear (
+                    id, kind, brand, model, nickname, initial_distance_m,
+                    max_distance_m, default_sport, retired, retired_at, notes, created_at
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                params![
+                    target_id,
+                    kind,
+                    brand,
+                    model,
+                    nickname,
+                    initial_distance_m,
+                    max_distance_m,
+                    default_sport,
+                    if input.retired { 1 } else { 0 },
+                    retired_at,
+                    notes,
+                    now,
+                ],
+            )?;
+        }
+        tx.commit()?;
+
+        self.list_gear()?
+            .into_iter()
+            .find(|g| g.id == target_id)
+            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+    }
+
+    pub fn set_gear_retired(&self, id: &str, retired: bool) -> Result<GearItem> {
+        let now = Utc::now().to_rfc3339();
+        let affected = if retired {
+            self.conn.execute(
+                "UPDATE gear SET retired = 1, default_sport = NULL,
+                    retired_at = COALESCE(retired_at, ?2)
+                 WHERE id = ?1",
+                params![id, now],
+            )?
+        } else {
+            self.conn.execute(
+                "UPDATE gear SET retired = 0, retired_at = NULL WHERE id = ?1",
+                params![id],
+            )?
+        };
+        if affected == 0 {
+            return Err(crate::error::BlazeError::NotFound(format!(
+                "Gear item '{id}' not found"
+            )));
+        }
+        self.list_gear()?
+            .into_iter()
+            .find(|g| g.id == id)
+            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+    }
+
+    pub fn delete_gear(&self, id: &str) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE activities SET gear_id = NULL WHERE gear_id = ?1",
+            params![id],
+        )?;
+        let deleted = tx.execute("DELETE FROM gear WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(deleted > 0)
+    }
+
+    pub fn set_activity_gear(&self, activity_id: &str, gear_id: Option<&str>) -> Result<bool> {
+        let normalized = gear_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(gid) = normalized {
+            let exists: Option<String> = self
+                .conn
+                .query_row("SELECT id FROM gear WHERE id = ?1", params![gid], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if exists.is_none() {
+                return Err(crate::error::BlazeError::NotFound(format!(
+                    "Gear item '{gid}' not found"
+                )));
+            }
+        }
+        let updated = self.conn.execute(
+            "UPDATE activities SET gear_id = ?2 WHERE id = ?1",
+            params![activity_id, normalized],
+        )?;
+        Ok(updated > 0)
     }
 }
