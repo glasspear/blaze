@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
@@ -80,6 +80,8 @@ export function RoutesView({
   const [syncingRoutes, setSyncingRoutes] = useState(false);
   const [search, setSearch] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
 
   const loadRoutes = async (preferId?: string | null) => {
     try {
@@ -117,7 +119,7 @@ export function RoutesView({
         if (!cancelled) setDetail(d);
       })
       .catch((e) => {
-        if (!cancelled) onToast("err", String(e));
+        if (!cancelled) onToastRef.current("err", String(e));
       })
       .finally(() => {
         if (!cancelled) setLoadingDetail(false);
@@ -125,7 +127,7 @@ export function RoutesView({
     return () => {
       cancelled = true;
     };
-  }, [selectedId, onToast]);
+  }, [selectedId]);
 
   const filteredRoutes = useMemo(() => {
     const q = search.trim().toLowerCase();

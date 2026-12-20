@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import L from "leaflet";
 import type { OsmRoadSegment, RouteCue, RoutePoint } from "../types";
 import { formatCueDistance, turnTypeLabel } from "../utils/routes";
@@ -20,7 +20,7 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-export function RoutePreviewMap({
+export const RoutePreviewMap = memo(function RoutePreviewMap({
   points,
   cues,
   roads,
@@ -132,4 +132,4 @@ export function RoutePreviewMap({
   }, [points, cues, roads, theme, accentHex, units]);
 
   return <div ref={containerRef} className="map-container" style={{ height: 300 }} />;
-}
+});

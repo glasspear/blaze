@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -299,7 +299,7 @@ export default function App() {
     document.documentElement.dataset.accent = settings.accent_color;
   }, [effectiveTheme, settings.accent_color]);
 
-  const showToast = (kind: "ok" | "err", text: string) => {
+  const showToast = useCallback((kind: "ok" | "err", text: string) => {
     setToast({ kind, text });
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -308,7 +308,7 @@ export default function App() {
       setToast(null);
       toastTimerRef.current = null;
     }, 6000);
-  };
+  }, []);
 
   // Auto-dismiss clean sync/pull/import banners after 9s (keep warning banners until dismissed)
   useEffect(() => {
@@ -541,7 +541,22 @@ export default function App() {
     }, 3000);
 
     const unlistenStatus = listen<WatchStatus>("watch-status", (ev) => {
-      setStatus(ev.payload);
+      const next = ev.payload;
+      setStatus((prev) =>
+        prev.usb_drive_mounted === next.usb_drive_mounted &&
+        prev.usb_drive_path === next.usb_drive_path &&
+        prev.usb_serial_available === next.usb_serial_available &&
+        prev.serial_port === next.serial_port &&
+        prev.firmware_version === next.firmware_version &&
+        prev.developer_mode === next.developer_mode &&
+        prev.ble_connected === next.ble_connected &&
+        prev.ble_name === next.ble_name &&
+        prev.ble_protocol_version === next.ble_protocol_version &&
+        prev.ble_battery_pct === next.ble_battery_pct &&
+        prev.ble_firmware === next.ble_firmware
+          ? prev
+          : next
+      );
     });
     const unlistenConnected = listen<WatchStatus>("watch-connected", () => {
       if (settingsRef.current.auto_sync_on_connect && !syncingRef.current) {
