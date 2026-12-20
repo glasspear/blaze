@@ -15,6 +15,7 @@ use crate::error::{BlazeError, Result};
 use crate::fit::workout_reader::decode_workout;
 
 const MAX_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TOTAL_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_BULK_FILES: usize = 20_000;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -219,12 +220,19 @@ fn import_zip(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
         }
     }
 
-    // Second pass: import activity entries
+    // Second pass: import activity entries with cumulative decompression budget
+    let mut cumulative_bytes: usize = 0;
     for i in 0..archive.len() {
         if report.scanned >= MAX_BULK_FILES {
             report
                 .errors
                 .push(format!("Reached max {MAX_BULK_FILES} files limit"));
+            break;
+        }
+        if cumulative_bytes >= MAX_TOTAL_ARCHIVE_BYTES {
+            report.errors.push(format!(
+                "Reached max cumulative decompressed archive budget ({MAX_TOTAL_ARCHIVE_BYTES} bytes)"
+            ));
             break;
         }
         let entry = match archive.by_index(i) {
@@ -247,7 +255,9 @@ fn import_zip(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
             continue;
         };
         report.scanned += 1;
-        let raw = match read_capped(entry, MAX_DECOMPRESSED_BYTES) {
+        let remaining_budget = MAX_TOTAL_ARCHIVE_BYTES.saturating_sub(cumulative_bytes);
+        let entry_cap = MAX_DECOMPRESSED_BYTES.min(remaining_budget);
+        let raw = match read_capped(entry, entry_cap) {
             Ok(b) => b,
             Err(e) => {
                 report.errors.push(format!("{name}: {e}"));
@@ -261,6 +271,13 @@ fn import_zip(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
                 continue;
             }
         };
+        cumulative_bytes = cumulative_bytes.saturating_add(bytes.len());
+        if cumulative_bytes > MAX_TOTAL_ARCHIVE_BYTES {
+            report.errors.push(format!(
+                "{name}: Archive exceeds max cumulative decompressed size ({MAX_TOTAL_ARCHIVE_BYTES} bytes)"
+            ));
+            break;
+        }
         let title = fallback_title(&name, &titles);
         let source = format!("zip://{}#{name}", path.display());
         ingest_one(store, fmt, &bytes, &source, &title, &mut report);
@@ -290,8 +307,8 @@ fn import_directory(store: &ArchiveStore, root: &Path) -> Result<BulkImportRepor
     let mut titles = HashMap::new();
     let csv_path = root.join("activities.csv");
     if csv_path.is_file() {
-        if let Ok(bytes) = fs::read(&csv_path) {
-            if bytes.len() <= MAX_DECOMPRESSED_BYTES {
+        if let Ok(file) = File::open(&csv_path) {
+            if let Ok(bytes) = read_capped(file, MAX_DECOMPRESSED_BYTES) {
                 titles = parse_strava_titles_csv(&String::from_utf8_lossy(&bytes));
             }
         }
@@ -315,7 +332,10 @@ fn import_directory(store: &ArchiveStore, root: &Path) -> Result<BulkImportRepor
             continue;
         };
         report.scanned += 1;
-        let raw = match fs::read(&fpath) {
+        let raw = match File::open(&fpath)
+            .map_err(BlazeError::from)
+            .and_then(|f| read_capped(f, MAX_DECOMPRESSED_BYTES))
+        {
             Ok(b) => b,
             Err(e) => {
                 report.errors.push(format!("{rel}: {e}"));
@@ -365,7 +385,7 @@ pub fn import_from_path(store: &ArchiveStore, path: &Path) -> Result<BulkImportR
         scanned: 1,
         ..Default::default()
     };
-    let raw = fs::read(path)?;
+    let raw = read_capped(File::open(path)?, MAX_DECOMPRESSED_BYTES)?;
     let bytes = decompress_if_needed(&raw, is_gz)?;
     let title = fallback_title(name, &HashMap::new());
     ingest_one(

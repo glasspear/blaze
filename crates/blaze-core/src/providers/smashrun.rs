@@ -344,10 +344,14 @@ pub struct SmashrunProvider {
 
 impl SmashrunProvider {
     pub fn new(access_token: String) -> Self {
+        Self::with_base_url(SMASHRUN_API_BASE.to_string(), access_token)
+    }
+
+    pub fn with_base_url(base_url: String, access_token: String) -> Self {
         Self {
             client: Client::new(),
             access_token: access_token.trim().to_string(),
-            base_url: SMASHRUN_API_BASE.to_string(),
+            base_url: base_url.trim_end_matches('/').to_string(),
         }
     }
 

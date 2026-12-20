@@ -92,6 +92,11 @@ fn coord_to_deg(rec: &FitDataRecord, name: &str) -> Option<f64> {
 }
 
 pub fn parse_activity_fit(bytes: &[u8], fallback_name: &str) -> Result<ParsedActivity> {
+    if bytes.len() < 14 {
+        return Err(BlazeError::Fit(
+            "Activity FIT file is empty or truncated".into(),
+        ));
+    }
     let mut cursor = std::io::Cursor::new(bytes);
     let records = fitparser::from_reader(&mut cursor)
         .map_err(|e| BlazeError::Fit(format!("Failed to parse activity FIT: {e}")))?;

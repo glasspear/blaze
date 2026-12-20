@@ -48,7 +48,7 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
-      - name: Static readability & security checks
+      - name: Static security & bloat checks
         shell: bash
         run: |
           if grep -rnE "dangerouslySetInnerHTML|innerHTML|\beval\(|new Function" src/; then
@@ -63,9 +63,20 @@ jobs:
             echo "ERROR: Forbidden .unwrap() found in production modules." >&2
             exit 1
           fi
+          if grep -rnE 'tokio\s*=\s*\{[^}]*"full"' Cargo.toml crates/*/Cargo.toml src-tauri/Cargo.toml; then
+            echo "ERROR: Forbidden tokio 'full' feature bundle detected." >&2
+            exit 1
+          fi
+          if grep -rnE '#\[allow\(dead_code\)\]' crates/ src-tauri/src/; then
+            echo "ERROR: Forbidden #[allow(dead_code)] detected." >&2
+            exit 1
+          fi
 
       - name: Audit runtime JS dependencies
         run: npm audit --omit=dev --audit-level=high
+
+      - name: Run frontend unit tests
+        run: npm test
 
       - name: Type-check and build frontend
         run: npm run build
@@ -75,3 +86,12 @@ jobs:
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+  security-audit:
+    name: Security Audit (RustSec)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
