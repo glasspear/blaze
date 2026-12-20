@@ -32,6 +32,20 @@ pub fn open_smashrun_explorer() -> Result<()> {
     })
 }
 
+/// Opens an allowlisted external analysis URL (Smashrun or Intervals.icu) in the default browser.
+pub fn open_external_url(url: &str) -> Result<()> {
+    if !url.starts_with("https://smashrun.com/") && !url.starts_with("https://intervals.icu/") {
+        return Err(BlazeError::Provider {
+            provider: "external".into(),
+            message: "Refusing to open non-allowlisted URL.".into(),
+        });
+    }
+    open::that(url).map_err(|e| BlazeError::Provider {
+        provider: "external".into(),
+        message: format!("Could not open browser: {e}"),
+    })
+}
+
 /// Smashrun only accepts running activities; non-running FIT files (e.g., Training,
 /// Cycling, Walking) are rejected by the API with HTTP 400.
 pub fn is_smashrun_supported_sport(sport: &str) -> bool {

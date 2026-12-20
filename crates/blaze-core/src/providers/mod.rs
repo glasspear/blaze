@@ -56,7 +56,7 @@ pub trait TrainingProvider: Send + Sync {
 
 pub use intervals::{IntervalsProvider, PastActivitiesBatch, RemoteActivitySummary};
 pub use smashrun::{
-    build_authorize_url, exchange_code_for_tokens, is_smashrun_supported_sport,
+    build_authorize_url, exchange_code_for_tokens, is_smashrun_supported_sport, open_external_url,
     open_smashrun_explorer, parse_oauth_callback_request, parse_smashrun_activity_detail,
     pull_smashrun_activities, refresh_smashrun_tokens, run_browser_oauth_flow,
     smashrun_redirect_uri, SmashrunProvider, SmashrunPullReport, SmashrunTokens,

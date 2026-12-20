@@ -22,6 +22,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub smashrun_client_id: String,
     #[serde(default)]
+    pub smashrun_username: String,
+    #[serde(default)]
     pub auto_upload_smashrun: bool,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
@@ -66,6 +68,7 @@ impl Default for AppSettings {
             auto_upload_intervals: true,
             intervals_athlete_id: "0".into(),
             smashrun_client_id: String::new(),
+            smashrun_username: String::new(),
             auto_upload_smashrun: false,
             theme_mode: default_theme_mode(),
             accent_color: default_accent_color(),
@@ -1189,6 +1192,22 @@ impl ArchiveStore {
             params![activity_id, provider_id, remote_id, now],
         )?;
         Ok(())
+    }
+
+    pub fn get_activity_remote_id(
+        &self,
+        activity_id: &str,
+        provider_id: &str,
+    ) -> Result<Option<String>> {
+        let id = self
+            .conn
+            .query_row(
+                "SELECT remote_id FROM activity_uploads WHERE activity_id = ?1 AND provider_id = ?2",
+                params![activity_id, provider_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(id)
     }
 
     pub fn pending_uploads(&self, provider_id: &str) -> Result<Vec<ActivitySummary>> {

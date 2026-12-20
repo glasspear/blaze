@@ -420,6 +420,42 @@ html, body, #root {
   text-overflow: ellipsis;
 }
 
+.activity-extras-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.activity-extra-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.activity-extra-chip span {
+  color: var(--muted);
+}
+
+.slice-stats-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--accent-border);
+}
+
+.chart-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .status-row {
   display: flex;
   align-items: center;

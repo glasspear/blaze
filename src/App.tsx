@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Cpu,
   Download,
+  ExternalLink,
   Footprints,
   LayoutDashboard,
   LayoutGrid,
@@ -28,14 +29,13 @@ import {
 import {
   Bar,
   BarChart,
-  Line,
-  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import { ActionMenu } from "./components/ActionMenu";
+import { ActivityCharts } from "./components/ActivityCharts";
 import { AppDashboard } from "./components/AppDashboard";
 import { BlazeAppsView } from "./components/BlazeAppsView";
 import { BlazeLogo } from "./components/BlazeLogo";
@@ -47,6 +47,11 @@ import { TrainingCalendar } from "./components/TrainingCalendar";
 import { TrainingZonesCard } from "./components/TrainingZonesCard";
 import { ZoneDistributionBars } from "./components/ZoneDistributionBars";
 import { resolveAppIcon } from "./components/widgets/widgetPalette";
+import {
+  computeActivityExtras,
+  formatElevationShort,
+  formatSplitDelta,
+} from "./utils/activityStats";
 import { gearDisplayName } from "./utils/gear";
 import { computeTrackpointZones, DEFAULT_TRAINING_ZONES } from "./utils/zones";
 import type {
@@ -215,7 +220,8 @@ export default function App() {
   // Activities state
   const [activities, setActivities] = useState<ActivitySummary[]>([]);
   const [activitySearch, setActivitySearch] = useState("");
-  const [activityChartMode, setActivityChartMode] = useState<"hr" | "pace">("hr");
+  const [hoverTrackIndex, setHoverTrackIndex] = useState<number | null>(null);
+  const [sliceRange, setSliceRange] = useState<[number, number] | null>(null);
   const [loadingActivity, setLoadingActivity] = useState(false);
   const [importingBulk, setImportingBulk] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<BulkImportProgress | null>(null);
@@ -603,8 +609,12 @@ export default function App() {
   useEffect(() => {
     if (!selectedActivity) {
       setActivityDetail(null);
+      setHoverTrackIndex(null);
+      setSliceRange(null);
       return;
     }
+    setHoverTrackIndex(null);
+    setSliceRange(null);
     let cancelled = false;
     setLoadingActivity(true);
     invoke<ParsedActivity>("get_activity_detail", { id: selectedActivity.id })
@@ -1092,20 +1102,10 @@ export default function App() {
     []
   );
 
-  const chartData = useMemo(() => {
-    if (!activityDetail) return [];
-    const step = Math.max(1, Math.floor(activityDetail.trackpoints.length / 180));
-    return activityDetail.trackpoints
-      .filter((_, idx) => idx % step === 0)
-      .map((tp) => ({
-        min: Number((tp.elapsed_s / 60).toFixed(1)),
-        hr: tp.hr,
-        pace:
-          tp.speed_mps && tp.speed_mps > 0.4
-            ? Number(((settings.units === "mi" ? 1609.344 : 1000) / tp.speed_mps / 60).toFixed(2))
-            : null,
-      }));
-  }, [activityDetail, settings.units]);
+  const activityExtras = useMemo(
+    () => (activityDetail ? computeActivityExtras(activityDetail, settings.units) : null),
+    [activityDetail, settings.units]
+  );
 
   const filteredLog = useMemo(() => {
     if (!devLogFilter.trim()) return devLogText;
@@ -1265,6 +1265,12 @@ export default function App() {
                 <LayoutDashboard size={15} /> Dashboard
               </button>
               <button
+                className={`nav-btn ${view === "activities" ? "active" : ""}`}
+                onClick={() => setView("activities")}
+              >
+                <Activity size={16} /> Activities
+              </button>
+              <button
                 className={`nav-btn ${view === "calendar" ? "active" : ""}`}
                 onClick={() => setView("calendar")}
               >
@@ -1281,12 +1287,6 @@ export default function App() {
                 onClick={() => setView("routes")}
               >
                 <Navigation size={16} /> Routes
-              </button>
-              <button
-                className={`nav-btn ${view === "activities" ? "active" : ""}`}
-                onClick={() => setView("activities")}
-              >
-                <Activity size={16} /> Activities
               </button>
               <button
                 className={`nav-btn ${view === "gear" ? "active" : ""}`}
@@ -2179,7 +2179,37 @@ export default function App() {
                           {formatDate(selectedActivity.started_at)} · {selectedActivity.sport}
                         </span>
                       </div>
-                      <div className="row">
+                      <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+                        {selectedActivity.uploaded_smashrun && (
+                          <button
+                            type="button"
+                            className="btn sm"
+                            title="Open deeper analysis on Smashrun"
+                            onClick={() => {
+                              invoke("open_activity_external", {
+                                activityId: selectedActivity.id,
+                                provider: "smashrun",
+                              }).catch((e) => showToast("err", String(e)));
+                            }}
+                          >
+                            Smashrun <ExternalLink size={12} />
+                          </button>
+                        )}
+                        {selectedActivity.uploaded_intervals && (
+                          <button
+                            type="button"
+                            className="btn sm"
+                            title="Open deeper analysis on Intervals.icu"
+                            onClick={() => {
+                              invoke("open_activity_external", {
+                                activityId: selectedActivity.id,
+                                provider: "intervals_icu",
+                              }).catch((e) => showToast("err", String(e)));
+                            }}
+                          >
+                            Intervals <ExternalLink size={12} />
+                          </button>
+                        )}
                         {selectedActivity.raw_format !== "remote" && (
                           <>
                             <ActionMenu
@@ -2365,6 +2395,60 @@ export default function App() {
                       </div>
                     </div>
 
+                    {activityExtras &&
+                      (activityExtras.ascentM !== null ||
+                        activityExtras.avgCadence !== null ||
+                        activityExtras.calories !== null ||
+                        activityExtras.decouplingPct !== null ||
+                        activityExtras.splitDeltaSecPerUnit !== null ||
+                        activityExtras.pausedMs > 0) && (
+                        <div className="activity-extras-row tabular">
+                          {(activityExtras.ascentM !== null || activityExtras.descentM !== null) && (
+                            <div className="activity-extra-chip">
+                              <span>Elev</span>
+                              <strong>
+                                +{formatElevationShort(activityExtras.ascentM, settings.units)} / -
+                                {formatElevationShort(activityExtras.descentM, settings.units)}
+                              </strong>
+                            </div>
+                          )}
+                          {activityExtras.avgCadence !== null && (
+                            <div className="activity-extra-chip">
+                              <span>Cadence</span>
+                              <strong>
+                                {activityExtras.avgCadence} {activityExtras.cadenceUnit}
+                              </strong>
+                            </div>
+                          )}
+                          {activityExtras.calories !== null && (
+                            <div className="activity-extra-chip">
+                              <span>Calories</span>
+                              <strong>{activityExtras.calories} kcal</strong>
+                            </div>
+                          )}
+                          {activityExtras.decouplingPct !== null && (
+                            <div className="activity-extra-chip" title="Aerobic HR/pace drift between 1st and 2nd half">
+                              <span>Aerobic Drift</span>
+                              <strong>{activityExtras.decouplingPct}%</strong>
+                            </div>
+                          )}
+                          {activityExtras.splitDeltaSecPerUnit !== null && (
+                            <div className="activity-extra-chip" title="2nd half pace vs 1st half pace">
+                              <span>Split</span>
+                              <strong>
+                                {formatSplitDelta(activityExtras.splitDeltaSecPerUnit, settings.units)}
+                              </strong>
+                            </div>
+                          )}
+                          {activityExtras.pausedMs > 0 && (
+                            <div className="activity-extra-chip">
+                              <span>Paused</span>
+                              <strong>{formatDurationMs(activityExtras.pausedMs)}</strong>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                     {selectedActivity.raw_format === "remote" && (
                       <div className="banner">
                         Summary only from Intervals.icu. Re-run <strong>Backfill from Intervals.icu</strong> to upgrade this activity with GPS route, HR chart, and splits.
@@ -2376,66 +2460,20 @@ export default function App() {
                         points={activityDetail.trackpoints}
                         theme={effectiveTheme}
                         accentHex={accentHex}
+                        hoverIndex={hoverTrackIndex}
+                        highlightRange={sliceRange}
                       />
                     )}
 
-                    {chartData.length > 1 && (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        <div className="row" style={{ justifyContent: "space-between" }}>
-                          <strong style={{ fontSize: 13 }}>
-                            {activityChartMode === "hr" ? "Heart Rate (bpm)" : `Pace (min/${settings.units})`}
-                          </strong>
-                          <div className="tabs">
-                            <button
-                              className={`tab ${activityChartMode === "hr" ? "active" : ""}`}
-                              onClick={() => setActivityChartMode("hr")}
-                            >
-                              HR
-                            </button>
-                            <button
-                              className={`tab ${activityChartMode === "pace" ? "active" : ""}`}
-                              onClick={() => setActivityChartMode("pace")}
-                            >
-                              Pace
-                            </button>
-                          </div>
-                        </div>
-                        <div style={{ width: "100%", height: 180 }}>
-                          <ResponsiveContainer>
-                            <LineChart data={chartData}>
-                              <XAxis dataKey="min" stroke="var(--muted)" fontSize={11} unit="m" />
-                              <YAxis
-                                stroke="var(--muted)"
-                                fontSize={11}
-                                reversed={activityChartMode === "pace"}
-                              />
-                              <Tooltip
-                                cursor={{ stroke: "var(--border-hover)", strokeDasharray: "3 3" }}
-                                contentStyle={{
-                                  background: "var(--tooltip-bg)",
-                                  border: "1px solid var(--border)",
-                                  borderRadius: 8,
-                                  color: "var(--text)",
-                                }}
-                              />
-                              <Line
-                                type="monotone"
-                                dataKey={activityChartMode}
-                                stroke={activityChartMode === "hr" ? "#ef4444" : accentHex}
-                                dot={false}
-                                strokeWidth={2}
-                                name={
-                                  activityChartMode === "hr"
-                                    ? "HR (bpm)"
-                                    : `Pace (min/${settings.units})`
-                                }
-                                connectNulls
-                              />
-                            </LineChart>
-                          </ResponsiveContainer>
-                        </div>
-                      </div>
-                    )}
+                    <ActivityCharts
+                      trackpoints={activityDetail.trackpoints}
+                      sport={selectedActivity.sport}
+                      units={settings.units}
+                      accentHex={accentHex}
+                      sliceRange={sliceRange}
+                      onHoverIndex={setHoverTrackIndex}
+                      onSliceRangeChange={setSliceRange}
+                    />
 
                     {(detailZones.hrSeconds.some((v) => v > 0) || hasDetailPaceZones) && (
                       <div className="detail-zones-block">

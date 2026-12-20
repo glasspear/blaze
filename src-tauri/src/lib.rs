@@ -19,7 +19,7 @@ use blaze_core::archive::{
 };
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{
-    is_smashrun_supported_sport, open_smashrun_explorer,
+    is_smashrun_supported_sport, open_external_url, open_smashrun_explorer,
     pull_smashrun_activities as core_pull_smashrun, refresh_smashrun_tokens,
     run_browser_oauth_flow, smashrun_redirect_uri, IntervalsProvider, PlannedWorkout,
     ProviderAccount, SmashrunProvider, SmashrunPullReport, SmashrunTokens, TrainingProvider,
@@ -586,10 +586,19 @@ async fn smashrun_oauth_connect(
         .await
         .map_err(|e| e.to_string())?;
     save_smashrun_tokens(&tokens)?;
-    SmashrunProvider::new(tokens.access_token)
+    let acc = SmashrunProvider::new(tokens.access_token)
         .test_connection()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if !acc.name.trim().is_empty() && acc.name != "Smashrun Athlete" {
+        if let Ok(store) = state.store.lock() {
+            if let Ok(mut settings) = store.get_settings() {
+                settings.smashrun_username = acc.name.trim().to_string();
+                let _ = store.save_settings(&settings);
+            }
+        }
+    }
+    Ok(acc)
 }
 
 #[tauri::command]
@@ -602,7 +611,78 @@ async fn smashrun_test_connection(state: State<'_, AppState>) -> Result<Provider
             .smashrun_client_id
     };
     let provider = resolve_smashrun_provider(&client_id).await?;
-    provider.test_connection().await.map_err(|e| e.to_string())
+    let acc = provider
+        .test_connection()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !acc.name.trim().is_empty() && acc.name != "Smashrun Athlete" {
+        if let Ok(store) = state.store.lock() {
+            if let Ok(mut settings) = store.get_settings() {
+                settings.smashrun_username = acc.name.trim().to_string();
+                let _ = store.save_settings(&settings);
+            }
+        }
+    }
+    Ok(acc)
+}
+
+#[tauri::command]
+async fn open_activity_external(
+    state: State<'_, AppState>,
+    activity_id: String,
+    provider: String,
+) -> Result<String, String> {
+    if provider != "smashrun" && provider != "intervals_icu" {
+        return Err(format!("Unsupported provider: {provider}"));
+    }
+    let (remote_id, client_id, mut smashrun_username) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let rid = store
+            .get_activity_remote_id(&activity_id, &provider)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Activity has not been synced with {provider}."))?;
+        let s = store.get_settings().map_err(|e| e.to_string())?;
+        (rid, s.smashrun_client_id, s.smashrun_username)
+    };
+    let safe_id = remote_id.trim();
+    if safe_id.is_empty()
+        || !safe_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid remote activity ID.".into());
+    }
+    let url = if provider == "intervals_icu" {
+        format!("https://intervals.icu/activities/{safe_id}")
+    } else {
+        if smashrun_username.trim().is_empty() {
+            if let Ok(sr) = resolve_smashrun_provider(&client_id).await {
+                if let Ok(acc) = sr.test_connection().await {
+                    if !acc.name.trim().is_empty() && acc.name != "Smashrun Athlete" {
+                        smashrun_username = acc.name.trim().to_string();
+                        if let Ok(store) = state.store.lock() {
+                            if let Ok(mut settings) = store.get_settings() {
+                                settings.smashrun_username = smashrun_username.clone();
+                                let _ = store.save_settings(&settings);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let safe_user: String = smashrun_username
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_' || *c == '-')
+            .collect();
+        if safe_user.is_empty() {
+            "https://smashrun.com/".to_string()
+        } else {
+            format!("https://smashrun.com/{safe_user}/run/{safe_id}")
+        }
+    };
+    open_external_url(&url).map_err(|e| e.to_string())?;
+    Ok(url)
 }
 
 #[tauri::command]
@@ -1364,6 +1444,7 @@ pub fn run() {
             smashrun_disconnect,
             pull_smashrun_activities,
             upload_activity_to_smashrun,
+            open_activity_external,
             list_calendar_planned_workouts,
             refresh_calendar_planned_workouts,
             list_calendar_app_badges,

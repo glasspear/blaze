@@ -52,6 +52,7 @@ export interface AppSettings {
   auto_upload_intervals: boolean;
   intervals_athlete_id: string;
   smashrun_client_id: string;
+  smashrun_username?: string;
   auto_upload_smashrun: boolean;
   theme_mode: ThemeMode;
   accent_color: AccentColor;
