@@ -266,10 +266,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
           mkdir -p release-assets
-          gh release download "$TAG" --dir release-assets --pattern '*' --skip-existing
+          gh release download "$TAG" --repo "$REPO" --dir release-assets --pattern '*' --skip-existing
           rm -f release-assets/SHA256SUMS.txt
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
-          gh release upload "$TAG" release-assets/SHA256SUMS.txt --clobber
+          gh release upload "$TAG" release-assets/SHA256SUMS.txt --repo "$REPO" --clobber
