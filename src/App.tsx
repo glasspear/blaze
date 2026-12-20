@@ -12,6 +12,7 @@ import {
   Cpu,
   Download,
   Footprints,
+  LayoutDashboard,
   LayoutGrid,
   Navigation,
   Package,
@@ -38,6 +39,7 @@ import { ActionMenu } from "./components/ActionMenu";
 import { AppDashboard } from "./components/AppDashboard";
 import { BlazeAppsView } from "./components/BlazeAppsView";
 import { BlazeLogo } from "./components/BlazeLogo";
+import { DashboardView } from "./components/DashboardView";
 import { GearView } from "./components/GearView";
 import { RouteMap } from "./components/RouteMap";
 import { RoutesView } from "./components/RoutesView";
@@ -90,7 +92,7 @@ import {
   localTodayIso,
 } from "./utils/format";
 
-type View = "calendar" | "workouts" | "routes" | "activities" | "gear" | "blaze_apps" | "apps" | "devtools" | "settings";
+type View = "dashboard" | "calendar" | "workouts" | "routes" | "activities" | "gear" | "blaze_apps" | "apps" | "devtools" | "settings";
 
 const DEFAULT_SETTINGS: AppSettings = {
   units: "km",
@@ -137,7 +139,7 @@ function useSystemTheme(): "dark" | "light" {
 
 export default function App() {
   const systemTheme = useSystemTheme();
-  const [view, setView] = useState<View>("calendar");
+  const [view, setView] = useState<View>("dashboard");
   const [status, setStatus] = useState<WatchStatus>({
     usb_drive_mounted: false,
     usb_drive_path: null,
@@ -1257,6 +1259,12 @@ export default function App() {
           {navSections.core && (
             <>
               <button
+                className={`nav-btn ${view === "dashboard" ? "active" : ""}`}
+                onClick={() => setView("dashboard")}
+              >
+                <LayoutDashboard size={15} /> Dashboard
+              </button>
+              <button
                 className={`nav-btn ${view === "calendar" ? "active" : ""}`}
                 onClick={() => setView("calendar")}
               >
@@ -1424,6 +1432,28 @@ export default function App() {
       </aside>
 
       <main className="main">
+        {view === "dashboard" && (
+          <DashboardView
+            activities={activities}
+            watchWorkouts={workouts}
+            watchApps={watchApps}
+            gear={gear}
+            aggregateZones={aggregateZones}
+            settings={settings}
+            effectiveTheme={effectiveTheme}
+            accentHex={accentHex}
+            onOpenActivity={(act) => {
+              setSelectedActivity(act);
+              setView("activities");
+            }}
+            onNavigate={(nextView) => setView(nextView)}
+            onOpenWatchApp={(appId) => {
+              setSelectedAppId(appId);
+              setView("apps");
+            }}
+          />
+        )}
+
         {view === "calendar" && (
           <TrainingCalendar
             activities={activities}

@@ -1,0 +1,749 @@
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Activity,
+  ArrowRight,
+  Calendar,
+  Footprints,
+  Navigation,
+  RotateCcw,
+  SlidersHorizontal,
+  Watch,
+} from "lucide-react";
+import type {
+  ActivitySummary,
+  AggregateZoneDistribution,
+  AppDashboardData,
+  AppSettings,
+  GearItem,
+  PlannedWorkout,
+  StoredRouteSummary,
+  WatchAppSummary,
+  WatchWorkoutItem,
+} from "../types";
+import {
+  formatDate,
+  formatDistance,
+  formatDurationMs,
+  formatPace,
+  formatStepEnd,
+  localTodayIso,
+} from "../utils/format";
+import { addDays, computeProgramTotals, formatLongDayHeading } from "../utils/calendar";
+import {
+  computeWeekComparison,
+  DEFAULT_DASHBOARD_PREFS,
+  extractWatchAppGlanceMetrics,
+  loadDashboardPrefs,
+  saveDashboardPrefs,
+  selectUpcomingWorkouts,
+  type DashboardPrefs,
+} from "../utils/dashboard";
+import { gearDisplayName, gearWearPercent, gearWearStatus } from "../utils/gear";
+import { resolveAppIcon, resolveWidgetColor } from "./widgets/widgetPalette";
+import { ZoneDistributionBars } from "./ZoneDistributionBars";
+
+interface DashboardViewProps {
+  activities: ActivitySummary[];
+  watchWorkouts: WatchWorkoutItem[];
+  watchApps: WatchAppSummary[];
+  gear: GearItem[];
+  aggregateZones: AggregateZoneDistribution | null;
+  settings: AppSettings;
+  effectiveTheme: "dark" | "light";
+  accentHex: string;
+  onOpenActivity: (activity: ActivitySummary) => void;
+  onNavigate: (view: "calendar" | "workouts" | "routes" | "activities" | "gear") => void;
+  onOpenWatchApp: (appId: string) => void;
+}
+
+function isRunningSport(sport: string): boolean {
+  const s = sport.trim().toLowerCase();
+  return s.includes("run") || s === "treadmill" || s === "track" || s === "street";
+}
+
+export function DashboardView({
+  activities,
+  watchWorkouts,
+  watchApps,
+  gear,
+  aggregateZones,
+  settings,
+  effectiveTheme,
+  accentHex,
+  onOpenActivity,
+  onNavigate,
+  onOpenWatchApp,
+}: DashboardViewProps) {
+  const todayIso = localTodayIso();
+  const [prefs, setPrefs] = useState<DashboardPrefs>(() => loadDashboardPrefs());
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [planned, setPlanned] = useState<PlannedWorkout[]>([]);
+  const [appDashboards, setAppDashboards] = useState<Record<string, AppDashboardData>>({});
+  const [routes, setRoutes] = useState<StoredRouteSummary[]>([]);
+  const [zoneMode, setZoneMode] = useState<"hr" | "pace">("hr");
+
+  const updatePrefs = (next: DashboardPrefs) => {
+    setPrefs(next);
+    saveDashboardPrefs(next);
+  };
+
+  const weekStats = useMemo(
+    () =>
+      computeWeekComparison(
+        activities,
+        todayIso,
+        settings.week_starts_on === "sunday" ? "sunday" : "monday"
+      ),
+    [activities, todayIso, settings.week_starts_on]
+  );
+
+  // Load cached planned workouts covering this week + next 3 weeks (offline-first).
+  useEffect(() => {
+    let cancelled = false;
+    invoke<PlannedWorkout[]>("list_calendar_planned_workouts", {
+      oldest: weekStats.weekStart,
+      newest: addDays(todayIso, 21),
+    })
+      .then((rows) => {
+        if (!cancelled) setPlanned(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setPlanned([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [weekStats.weekStart, todayIso, watchWorkouts.length]);
+
+  const enabledApps = useMemo(() => {
+    const idSet = new Set(prefs.enabledWatchAppIds);
+    return watchApps.filter((a) => idSet.has(a.app_id));
+  }, [watchApps, prefs.enabledWatchAppIds]);
+
+  // Lazily fetch dashboard data only for Watch Insights apps pinned by the user.
+  useEffect(() => {
+    if (enabledApps.length === 0) return;
+    let cancelled = false;
+    for (const app of enabledApps) {
+      if (appDashboards[app.app_id]) continue;
+      invoke<AppDashboardData>("get_app_dashboard", {
+        appId: app.app_id,
+        daysBack: 30,
+      })
+        .then((d) => {
+          if (!cancelled) {
+            setAppDashboards((prev) => ({ ...prev, [app.app_id]: d }));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [enabledApps, appDashboards]);
+
+  // Lazily fetch synced routes only when the Routes card is enabled.
+  useEffect(() => {
+    if (!prefs.showRoutes) return;
+    let cancelled = false;
+    invoke<StoredRouteSummary[]>("list_routes")
+      .then((rows) => {
+        if (!cancelled) setRoutes(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setRoutes([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [prefs.showRoutes]);
+
+  const upcomingData = useMemo(
+    () => selectUpcomingWorkouts(planned, watchWorkouts, todayIso, 3),
+    [planned, watchWorkouts, todayIso]
+  );
+
+  const plannedDaySet = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of planned) {
+      if (p.date) s.add(p.date);
+    }
+    for (const w of watchWorkouts) {
+      if (w.scheduled_date) s.add(w.scheduled_date);
+    }
+    return s;
+  }, [planned, watchWorkouts]);
+
+  const recentActivities = useMemo(() => activities.slice(0, 5), [activities]);
+
+  const activeGear = useMemo(() => {
+    return gear
+      .filter((g) => !g.retired)
+      .sort((a, b) => {
+        const pa = a.max_distance_m ? a.total_distance_m / a.max_distance_m : 0;
+        const pb = b.max_distance_m ? b.total_distance_m / b.max_distance_m : 0;
+        return pb - pa;
+      })
+      .slice(0, 4);
+  }, [gear]);
+
+  const syncedRoutes = useMemo(() => routes.filter((r) => r.sync_to_watch), [routes]);
+
+  const toggleWatchApp = (appId: string) => {
+    const exists = prefs.enabledWatchAppIds.includes(appId);
+    const nextIds = exists
+      ? prefs.enabledWatchAppIds.filter((id) => id !== appId)
+      : [...prefs.enabledWatchAppIds, appId];
+    updatePrefs({ ...prefs, enabledWatchAppIds: nextIds });
+  };
+
+  const anyCardVisible =
+    prefs.showThisWeek ||
+    prefs.showUpcomingWorkout ||
+    prefs.showRecentActivities ||
+    prefs.showZones ||
+    prefs.showGear ||
+    prefs.showRoutes ||
+    enabledApps.length > 0;
+
+  const featuredWorkout = upcomingData.today[0] ?? upcomingData.upcoming[0] ?? null;
+  const moreUpcoming = upcomingData.today[0]
+    ? upcomingData.upcoming.slice(0, 2)
+    : upcomingData.upcoming.slice(1, 3);
+
+  const maxDayDist = Math.max(1, ...weekStats.days.map((d) => d.distanceM));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="page-header">
+        <div>
+          <h2>Dashboard</h2>
+          <p>{formatLongDayHeading(todayIso)} · At-a-glance training overview</p>
+        </div>
+        <button
+          type="button"
+          className={`btn ${customizeOpen ? "primary" : ""}`}
+          onClick={() => setCustomizeOpen((o) => !o)}
+        >
+          <SlidersHorizontal size={14} /> Customize
+        </button>
+      </div>
+
+      {customizeOpen && (
+        <div className="card dash-customize-panel">
+          <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+            <strong style={{ fontSize: 13 }}>Customize Dashboard</strong>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() =>
+                updatePrefs({ ...DEFAULT_DASHBOARD_PREFS, enabledWatchAppIds: [] })
+              }
+            >
+              <RotateCcw size={12} /> Reset defaults
+            </button>
+          </div>
+          <div>
+            <div className="muted" style={{ fontSize: 11, fontWeight: 600, marginBottom: 6 }}>
+              CORE &amp; OPTIONAL CARDS
+            </div>
+            <div className="dash-customize-grid">
+              {(
+                [
+                  ["showThisWeek", "This Week Snapshot"],
+                  ["showUpcomingWorkout", "Today & Upcoming Workouts"],
+                  ["showRecentActivities", "Recent Activities"],
+                  ["showZones", "Training Zones (30d)"],
+                  ["showGear", "Active Gear Mileage"],
+                  ["showRoutes", "Synced Routes"],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="dash-check-label">
+                  <input
+                    type="checkbox"
+                    checked={prefs[key]}
+                    onChange={(e) => updatePrefs({ ...prefs, [key]: e.target.checked })}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="muted" style={{ fontSize: 11, fontWeight: 600, marginBottom: 6 }}>
+              WATCH INSIGHTS TILES
+            </div>
+            {watchApps.length === 0 ? (
+              <div className="muted" style={{ fontSize: 12 }}>
+                Sync a Watch Insights app (like Mend) to pin its metrics here.
+              </div>
+            ) : (
+              <div className="dash-customize-grid">
+                {watchApps.map((app) => (
+                  <label key={app.app_id} className="dash-check-label">
+                    <input
+                      type="checkbox"
+                      checked={prefs.enabledWatchAppIds.includes(app.app_id)}
+                      onChange={() => toggleWatchApp(app.app_id)}
+                    />
+                    <span>{app.name}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!anyCardVisible ? (
+        <div className="card empty-state">
+          <strong>Your dashboard is empty</strong>
+          <p className="muted">Choose the cards and Watch Insights tiles you want to see.</p>
+          <button
+            type="button"
+            className="btn primary sm"
+            onClick={() => setCustomizeOpen(true)}
+          >
+            <SlidersHorizontal size={13} /> Customize Dashboard
+          </button>
+        </div>
+      ) : (
+        <div className="dash-grid">
+          {prefs.showThisWeek && (
+            <section className="card dash-card dash-card-wide">
+              <div className="dash-card-head">
+                <div className="row" style={{ gap: 8 }}>
+                  <h3 style={{ margin: 0 }}>This Week</h3>
+                  {weekStats.distanceDeltaPct !== null && (
+                    <span
+                      className={`pill ${
+                        weekStats.distanceDeltaPct >= 0 ? "ok" : "warn"
+                      }`}
+                    >
+                      {weekStats.distanceDeltaPct >= 0 ? "▲" : "▼"}{" "}
+                      {Math.abs(weekStats.distanceDeltaPct)}% vs last wk
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="dash-section-link"
+                  onClick={() => onNavigate("calendar")}
+                >
+                  Calendar <ArrowRight size={13} />
+                </button>
+              </div>
+              <div className="kpi-grid tabular">
+                <div className="kpi">
+                  <label>Distance</label>
+                  <strong>{formatDistance(weekStats.thisWeek.distanceM, settings.units)}</strong>
+                </div>
+                <div className="kpi">
+                  <label>Moving Time</label>
+                  <strong>{formatDurationMs(weekStats.thisWeek.durationMs)}</strong>
+                </div>
+                <div className="kpi">
+                  <label>Activities</label>
+                  <strong>{weekStats.thisWeek.count}</strong>
+                </div>
+                <div className="kpi">
+                  <label>Elevation</label>
+                  <strong>{Math.round(weekStats.thisWeek.ascentM)} m</strong>
+                </div>
+              </div>
+              <div className="dash-week-strip">
+                {weekStats.days.map((d) => {
+                  const pct =
+                    d.distanceM > 0
+                      ? Math.max(18, Math.round((d.distanceM / maxDayDist) * 100))
+                      : 0;
+                  const hasPlanned = plannedDaySet.has(d.dayIso);
+                  return (
+                    <button
+                      key={d.dayIso}
+                      type="button"
+                      className={`dash-day-cell ${d.isToday ? "today" : ""}`}
+                      onClick={() => onNavigate("calendar")}
+                      title={`${d.dayIso}${
+                        d.count > 0
+                          ? ` · ${formatDistance(d.distanceM, settings.units)}`
+                          : hasPlanned
+                          ? " · Workout scheduled"
+                          : ""
+                      }`}
+                    >
+                      <span className="dash-day-label">{d.shortLabel}</span>
+                      <div className="dash-day-bar-track">
+                        {pct > 0 && (
+                          <div
+                            className="dash-day-bar-fill"
+                            style={{ height: `${pct}%`, background: accentHex }}
+                          />
+                        )}
+                      </div>
+                      <span className="dash-day-value tabular">
+                        {d.count > 0
+                          ? (
+                              settings.units === "mi"
+                                ? d.distanceM / 1609.344
+                                : d.distanceM / 1000
+                            ).toFixed(1)
+                          : "—"}
+                      </span>
+                      <span
+                        className="dash-day-dot"
+                        style={{ opacity: hasPlanned ? 1 : 0, background: accentHex }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {prefs.showUpcomingWorkout && (
+            <section className="card dash-card">
+              <div className="dash-card-head">
+                <h3 style={{ margin: 0 }}>Today &amp; Upcoming</h3>
+                <div className="row" style={{ gap: 10 }}>
+                  <button
+                    type="button"
+                    className="dash-section-link"
+                    onClick={() => onNavigate("workouts")}
+                  >
+                    Workouts <ArrowRight size={13} />
+                  </button>
+                </div>
+              </div>
+              {!featuredWorkout ? (
+                <div className="muted" style={{ fontSize: 13 }}>
+                  No upcoming scheduled workouts cached yet. Connect Intervals.icu or sync your
+                  watch to populate your plan.
+                </div>
+              ) : (
+                <>
+                  {(() => {
+                    const totals = computeProgramTotals(featuredWorkout.program);
+                    const isToday = featuredWorkout.date === todayIso;
+                    return (
+                      <div className="dash-featured-workout">
+                        <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                          <span className={`pill ${isToday ? "accent" : ""}`}>
+                            <Calendar size={11} />
+                            {isToday ? "Today" : featuredWorkout.date}
+                          </span>
+                          <div className="row" style={{ gap: 6 }}>
+                            <span className="pill">{featuredWorkout.sport}</span>
+                            {featuredWorkout.onWatch && (
+                              <span className="pill ok">
+                                <Watch size={11} /> On Watch
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <strong style={{ fontSize: 16 }}>{featuredWorkout.name}</strong>
+                        <div className="muted tabular" style={{ fontSize: 12 }}>
+                          {totals.timeMs > 0
+                            ? formatDurationMs(totals.timeMs)
+                            : totals.distM > 0
+                            ? formatDistance(totals.distM, settings.units)
+                            : `${featuredWorkout.program.steps.length} step(s)`}
+                          {totals.timeMs > 0 && totals.distM > 0
+                            ? ` · ${formatDistance(totals.distM, settings.units)}`
+                            : ""}
+                        </div>
+                        {featuredWorkout.program.steps.length > 0 && (
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            {featuredWorkout.program.steps.slice(0, 3).map((st, i) => (
+                              <span key={i} className="pill" style={{ fontWeight: 500 }}>
+                                {st.intensity}: {formatStepEnd(st.end, settings.units)}
+                              </span>
+                            ))}
+                            {featuredWorkout.program.steps.length > 3 && (
+                              <span className="muted" style={{ fontSize: 11 }}>
+                                +{featuredWorkout.program.steps.length - 3} more
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                  {moreUpcoming.length > 0 && (
+                    <div className="dash-mini-list">
+                      {moreUpcoming.map((w) => (
+                        <div key={w.id} className="dash-mini-row">
+                          <div style={{ minWidth: 0 }}>
+                            <div className="dash-truncate" style={{ fontSize: 13, fontWeight: 600 }}>
+                              {w.name}
+                            </div>
+                            <div className="muted" style={{ fontSize: 11 }}>
+                              {w.date} · {w.sport}
+                            </div>
+                          </div>
+                          {w.onWatch && (
+                            <span className="pill ok" style={{ flexShrink: 0 }}>
+                              On Watch
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          )}
+
+          {prefs.showRecentActivities && (
+            <section className="card dash-card">
+              <div className="dash-card-head">
+                <h3 style={{ margin: 0 }}>Recent Activities</h3>
+                <button
+                  type="button"
+                  className="dash-section-link"
+                  onClick={() => onNavigate("activities")}
+                >
+                  All Activities <ArrowRight size={13} />
+                </button>
+              </div>
+              {recentActivities.length === 0 ? (
+                <div className="muted" style={{ fontSize: 13 }}>
+                  No archived activities yet. Sync your watch or import a FIT/TCX/GPX file.
+                </div>
+              ) : (
+                <div className="dash-mini-list">
+                  {recentActivities.map((act) => (
+                    <button
+                      key={act.id}
+                      type="button"
+                      className="dash-activity-row"
+                      onClick={() => onOpenActivity(act)}
+                    >
+                      <div style={{ minWidth: 0, textAlign: "left" }}>
+                        <div className="dash-truncate" style={{ fontSize: 13, fontWeight: 600 }}>
+                          {act.name}
+                        </div>
+                        <div className="muted" style={{ fontSize: 11 }}>
+                          {formatDate(act.started_at)} · {act.sport}
+                          {act.avg_hr ? ` · ${act.avg_hr} bpm` : ""}
+                        </div>
+                      </div>
+                      <div className="tabular" style={{ textAlign: "right", flexShrink: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                          {formatDistance(act.distance_m, settings.units)}
+                        </div>
+                        <div className="muted" style={{ fontSize: 11 }}>
+                          {formatDurationMs(act.duration_ms)}
+                          {isRunningSport(act.sport) && act.avg_speed_mps
+                            ? ` · ${formatPace(act.avg_speed_mps, settings.units)}`
+                            : ""}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {enabledApps.map((app) => {
+            const Icon = resolveAppIcon(app.icon);
+            const appAccent = resolveWidgetColor(app.accent, effectiveTheme, accentHex, 0);
+            const dash = appDashboards[app.app_id];
+            const metrics = dash
+              ? extractWatchAppGlanceMetrics(dash, effectiveTheme, accentHex, 4)
+              : [];
+            return (
+              <section key={app.app_id} className="card dash-card">
+                <div className="dash-card-head">
+                  <div className="row" style={{ gap: 8, minWidth: 0 }}>
+                    <Icon size={16} style={{ color: appAccent, flexShrink: 0 }} />
+                    <h3 className="dash-truncate" style={{ margin: 0 }}>
+                      {app.name}
+                    </h3>
+                    {app.latest_day && (
+                      <span className="pill" style={{ flexShrink: 0 }}>
+                        {app.latest_day}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="dash-section-link"
+                    onClick={() => onOpenWatchApp(app.app_id)}
+                  >
+                    Open <ArrowRight size={13} />
+                  </button>
+                </div>
+                {!dash ? (
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    Loading latest metrics...
+                  </div>
+                ) : (
+                  <div className="dash-kpi-mini-grid tabular">
+                    {metrics.map((m, idx) => (
+                      <div key={`${m.label}-${idx}`} className="kpi">
+                        <label>{m.label}</label>
+                        <strong style={{ color: m.color, fontSize: 18 }}>{m.value}</strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+
+          {prefs.showZones && (
+            <section className="card dash-card">
+              <div className="dash-card-head">
+                <div className="row" style={{ gap: 8 }}>
+                  <Activity size={15} className="muted" />
+                  <h3 style={{ margin: 0 }}>Training Zones (30d)</h3>
+                </div>
+                <div className="tabs">
+                  <button
+                    type="button"
+                    className={`tab ${zoneMode === "hr" ? "active" : ""}`}
+                    onClick={() => setZoneMode("hr")}
+                  >
+                    HR
+                  </button>
+                  <button
+                    type="button"
+                    className={`tab ${zoneMode === "pace" ? "active" : ""}`}
+                    onClick={() => setZoneMode("pace")}
+                  >
+                    Pace
+                  </button>
+                </div>
+              </div>
+              {aggregateZones ? (
+                <ZoneDistributionBars
+                  mode={zoneMode}
+                  seconds={
+                    zoneMode === "hr" ? aggregateZones.hr_seconds : aggregateZones.pace_seconds
+                  }
+                  zones={settings.zones}
+                  units={settings.units}
+                />
+              ) : (
+                <div className="muted" style={{ fontSize: 13 }}>
+                  No zone data yet. Sync activities with HR or GPS pace.
+                </div>
+              )}
+              <button
+                type="button"
+                className="dash-section-link"
+                style={{ alignSelf: "flex-end" }}
+                onClick={() => onNavigate("activities")}
+              >
+                Explore Activities <ArrowRight size={13} />
+              </button>
+            </section>
+          )}
+
+          {prefs.showGear && (
+            <section className="card dash-card">
+              <div className="dash-card-head">
+                <div className="row" style={{ gap: 8 }}>
+                  <Footprints size={15} className="muted" />
+                  <h3 style={{ margin: 0 }}>Active Gear</h3>
+                </div>
+                <button
+                  type="button"
+                  className="dash-section-link"
+                  onClick={() => onNavigate("gear")}
+                >
+                  Gear <ArrowRight size={13} />
+                </button>
+              </div>
+              {activeGear.length === 0 ? (
+                <div className="muted" style={{ fontSize: 13 }}>
+                  No active gear yet. Add your running shoes or bike to track wear.
+                </div>
+              ) : (
+                <div className="dash-mini-list">
+                  {activeGear.map((g) => {
+                    const rawPct = gearWearPercent(g.total_distance_m, g.max_distance_m);
+                    const wearStatus = gearWearStatus(g.total_distance_m, g.max_distance_m);
+                    const pct = rawPct !== null ? Math.min(100, Math.round(rawPct)) : null;
+                    return (
+                      <div key={g.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <div className="row" style={{ justifyContent: "space-between", fontSize: 13 }}>
+                          <span className="dash-truncate" style={{ fontWeight: 600 }}>
+                            {gearDisplayName(g)}
+                          </span>
+                          <span className="muted tabular" style={{ fontSize: 12, flexShrink: 0 }}>
+                            {formatDistance(g.total_distance_m, settings.units)}
+                            {g.max_distance_m
+                              ? ` / ${formatDistance(g.max_distance_m, settings.units)}`
+                              : ""}
+                          </span>
+                        </div>
+                        {pct !== null && (
+                          <div className="sync-progress-bar">
+                            <div
+                              className="sync-progress-fill"
+                              style={{
+                                width: `${pct}%`,
+                                background:
+                                  wearStatus === "due"
+                                    ? "#ef4444"
+                                    : wearStatus === "warn"
+                                    ? "#f59e0b"
+                                    : accentHex,
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {prefs.showRoutes && (
+            <section className="card dash-card">
+              <div className="dash-card-head">
+                <div className="row" style={{ gap: 8 }}>
+                  <Navigation size={15} className="muted" />
+                  <h3 style={{ margin: 0 }}>Synced Routes</h3>
+                  <span className="pill">{syncedRoutes.length}</span>
+                </div>
+                <button
+                  type="button"
+                  className="dash-section-link"
+                  onClick={() => onNavigate("routes")}
+                >
+                  Routes <ArrowRight size={13} />
+                </button>
+              </div>
+              {syncedRoutes.length === 0 ? (
+                <div className="muted" style={{ fontSize: 13 }}>
+                  No routes marked to sync to your watch yet.
+                </div>
+              ) : (
+                <div className="dash-mini-list">
+                  {syncedRoutes.slice(0, 4).map((r) => (
+                    <div key={r.id} className="dash-mini-row">
+                      <span className="dash-truncate" style={{ fontSize: 13, fontWeight: 600 }}>
+                        {r.name}
+                      </span>
+                      <span className="muted tabular" style={{ fontSize: 12, flexShrink: 0 }}>
+                        {formatDistance(r.distance_m, settings.units)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

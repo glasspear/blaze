@@ -1,0 +1,250 @@
+import type {
+  ActivitySummary,
+  AppDashboardData,
+  PlannedWorkout,
+  WatchWorkoutItem,
+  WorkoutProgram,
+} from "../types";
+import { formatMetricValue } from "./format";
+import { addDays, buildSingleWeek, getActivityLocalDay, parseIsoDate } from "./calendar";
+import { resolveWidgetColor } from "../components/widgets/widgetPalette";
+
+export interface DashboardPrefs {
+  showThisWeek: boolean;
+  showUpcomingWorkout: boolean;
+  showRecentActivities: boolean;
+  showZones: boolean;
+  showGear: boolean;
+  showRoutes: boolean;
+  enabledWatchAppIds: string[];
+}
+
+export const DASHBOARD_PREFS_KEY = "blaze.dashboard.prefs.v1";
+
+export const DEFAULT_DASHBOARD_PREFS: DashboardPrefs = {
+  showThisWeek: true,
+  showUpcomingWorkout: true,
+  showRecentActivities: true,
+  showZones: false,
+  showGear: false,
+  showRoutes: false,
+  enabledWatchAppIds: [],
+};
+
+export function loadDashboardPrefs(): DashboardPrefs {
+  try {
+    const raw = window.localStorage.getItem(DASHBOARD_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_DASHBOARD_PREFS, enabledWatchAppIds: [] };
+    const parsed = JSON.parse(raw) as Partial<DashboardPrefs>;
+    return {
+      showThisWeek: parsed.showThisWeek ?? DEFAULT_DASHBOARD_PREFS.showThisWeek,
+      showUpcomingWorkout:
+        parsed.showUpcomingWorkout ?? DEFAULT_DASHBOARD_PREFS.showUpcomingWorkout,
+      showRecentActivities:
+        parsed.showRecentActivities ?? DEFAULT_DASHBOARD_PREFS.showRecentActivities,
+      showZones: parsed.showZones ?? DEFAULT_DASHBOARD_PREFS.showZones,
+      showGear: parsed.showGear ?? DEFAULT_DASHBOARD_PREFS.showGear,
+      showRoutes: parsed.showRoutes ?? DEFAULT_DASHBOARD_PREFS.showRoutes,
+      enabledWatchAppIds: Array.isArray(parsed.enabledWatchAppIds)
+        ? parsed.enabledWatchAppIds.filter((id): id is string => typeof id === "string")
+        : [],
+    };
+  } catch {
+    return { ...DEFAULT_DASHBOARD_PREFS, enabledWatchAppIds: [] };
+  }
+}
+
+export function saveDashboardPrefs(prefs: DashboardPrefs): void {
+  try {
+    window.localStorage.setItem(DASHBOARD_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export interface WeekDayBucket {
+  dayIso: string;
+  shortLabel: string;
+  isToday: boolean;
+  distanceM: number;
+  count: number;
+}
+
+export interface WeekComparison {
+  weekStart: string;
+  weekEnd: string;
+  thisWeek: {
+    distanceM: number;
+    durationMs: number;
+    count: number;
+    ascentM: number;
+  };
+  lastWeek: {
+    distanceM: number;
+    durationMs: number;
+    count: number;
+  };
+  distanceDeltaPct: number | null;
+  days: WeekDayBucket[];
+}
+
+const SHORT_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+export function computeWeekComparison(
+  activities: ActivitySummary[],
+  todayIso: string,
+  weekStartsOn: "monday" | "sunday"
+): WeekComparison {
+  const thisWeekDays = buildSingleWeek(todayIso, weekStartsOn)[0];
+  const weekStart = thisWeekDays[0];
+  const weekEnd = thisWeekDays[6];
+  const lastWeekStart = addDays(weekStart, -7);
+  const lastWeekEnd = addDays(weekStart, -1);
+
+  const dayMap = new Map<string, WeekDayBucket>();
+  for (const iso of thisWeekDays) {
+    const dow = parseIsoDate(iso).getDay();
+    dayMap.set(iso, {
+      dayIso: iso,
+      shortLabel: SHORT_WEEKDAYS[dow] ?? "",
+      isToday: iso === todayIso,
+      distanceM: 0,
+      count: 0,
+    });
+  }
+
+  const thisWeek = { distanceM: 0, durationMs: 0, count: 0, ascentM: 0 };
+  const lastWeek = { distanceM: 0, durationMs: 0, count: 0 };
+
+  for (const act of activities) {
+    const day = getActivityLocalDay(act.started_at);
+    if (!day) continue;
+    if (day >= weekStart && day <= weekEnd) {
+      thisWeek.distanceM += act.distance_m;
+      thisWeek.durationMs += act.duration_ms;
+      thisWeek.count += 1;
+      thisWeek.ascentM += act.ascent_m ?? 0;
+      const bucket = dayMap.get(day);
+      if (bucket) {
+        bucket.distanceM += act.distance_m;
+        bucket.count += 1;
+      }
+    } else if (day >= lastWeekStart && day <= lastWeekEnd) {
+      lastWeek.distanceM += act.distance_m;
+      lastWeek.durationMs += act.duration_ms;
+      lastWeek.count += 1;
+    }
+  }
+
+  const distanceDeltaPct =
+    lastWeek.distanceM > 0
+      ? Math.round(((thisWeek.distanceM - lastWeek.distanceM) / lastWeek.distanceM) * 100)
+      : null;
+
+  return {
+    weekStart,
+    weekEnd,
+    thisWeek,
+    lastWeek,
+    distanceDeltaPct,
+    days: thisWeekDays.map((iso) => dayMap.get(iso)!),
+  };
+}
+
+export interface UpcomingWorkoutSummary {
+  id: string;
+  date: string;
+  name: string;
+  sport: string;
+  onWatch: boolean;
+  program: WorkoutProgram;
+}
+
+export function selectUpcomingWorkouts(
+  planned: PlannedWorkout[],
+  watchWorkouts: WatchWorkoutItem[],
+  todayIso: string,
+  limit = 4
+): { today: UpcomingWorkoutSummary[]; upcoming: UpcomingWorkoutSummary[] } {
+  const byKey = new Map<string, UpcomingWorkoutSummary>();
+
+  const normKey = (date: string, name: string) =>
+    `${date}::${name.trim().toLowerCase().replace(/\s+/g, " ")}`;
+
+  for (const p of planned) {
+    if (!p.date || p.date < todayIso) continue;
+    const key = normKey(p.date, p.name);
+    byKey.set(key, {
+      id: `${p.provider_id}:${p.external_event_id}`,
+      date: p.date,
+      name: p.name,
+      sport: p.sport,
+      onWatch: false,
+      program: p.program,
+    });
+  }
+
+  for (const w of watchWorkouts) {
+    if (!w.scheduled_date || w.scheduled_date < todayIso) continue;
+    const key = normKey(w.scheduled_date, w.name);
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.onWatch = true;
+    } else {
+      byKey.set(key, {
+        id: `watch:${w.watch_path}`,
+        date: w.scheduled_date,
+        name: w.name,
+        sport: w.sport,
+        onWatch: true,
+        program: w.program,
+      });
+    }
+  }
+
+  const sorted = Array.from(byKey.values()).sort((a, b) =>
+    a.date === b.date ? a.name.localeCompare(b.name) : a.date.localeCompare(b.date)
+  );
+
+  const today = sorted.filter((w) => w.date === todayIso);
+  const upcoming = sorted.filter((w) => w.date > todayIso).slice(0, limit);
+  return { today, upcoming };
+}
+
+export interface WatchAppGlanceMetric {
+  label: string;
+  value: string;
+  color?: string;
+}
+
+export function extractWatchAppGlanceMetrics(
+  data: AppDashboardData,
+  theme: "dark" | "light",
+  accentHex: string,
+  maxItems = 4
+): WatchAppGlanceMetric[] {
+  const out: WatchAppGlanceMetric[] = [];
+  for (const widget of data.manifest.widgets) {
+    if (widget.type !== "kpi_row") continue;
+    for (let idx = 0; idx < widget.items.length; idx++) {
+      if (out.length >= maxItems) return out;
+      const item = widget.items[idx];
+      const snap = data.snapshots[item.stream];
+      const rows = data.streams[item.stream];
+      const latest = rows && rows.length > 0 ? rows[rows.length - 1] : undefined;
+      const raw = snap?.[item.field] ?? latest?.[item.field];
+      const value = formatMetricValue(raw, item.format, item.unit, item.labels);
+      const color = item.color ? resolveWidgetColor(item.color, theme, accentHex, idx) : undefined;
+      out.push({ label: item.label, value, color });
+    }
+  }
+  if (out.length === 0) {
+    return [
+      {
+        label: "Records",
+        value: data.summary.total_records.toLocaleString(),
+      },
+    ];
+  }
+  return out;
+}
