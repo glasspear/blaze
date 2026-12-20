@@ -1349,6 +1349,30 @@ impl ArchiveStore {
         Ok(())
     }
 
+    pub fn clear_provider_synced_workouts(&self, provider_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT watch_path FROM synced_workouts WHERE provider_id = ?1")?;
+        let rows = stmt.query_map(params![provider_id], |r| r.get::<_, String>(0))?;
+        let mut paths = Vec::new();
+        for r in rows {
+            paths.push(r?);
+        }
+        self.conn.execute(
+            "DELETE FROM synced_workouts WHERE provider_id = ?1",
+            params![provider_id],
+        )?;
+        Ok(paths)
+    }
+
+    pub fn clear_provider_planned_workouts(&self, provider_id: &str) -> Result<usize> {
+        let deleted = self.conn.execute(
+            "DELETE FROM planned_workouts_cache WHERE provider_id = ?1",
+            params![provider_id],
+        )?;
+        Ok(deleted)
+    }
+
     pub fn get_settings(&self) -> Result<AppSettings> {
         let mut s = AppSettings::default();
         let mut stmt = self.conn.prepare("SELECT key, value FROM settings")?;

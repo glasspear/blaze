@@ -935,11 +935,43 @@ fn has_intervals_key() -> bool {
     load_intervals_key().is_some()
 }
 
+fn remove_provider_workouts(
+    state: &State<'_, AppState>,
+    provider_id: &str,
+) -> Result<usize, String> {
+    let (removed, watch_paths) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let removed = store
+            .clear_provider_planned_workouts(provider_id)
+            .map_err(|e| e.to_string())?;
+        let watch_paths = store
+            .clear_provider_synced_workouts(provider_id)
+            .map_err(|e| e.to_string())?;
+        (removed, watch_paths)
+    };
+    if !watch_paths.is_empty() {
+        if let Ok(transport) = active_transport(state) {
+            for p in watch_paths {
+                let _ = transport.delete_file(&p);
+            }
+        }
+    }
+    Ok(removed)
+}
+
 #[tauri::command]
-fn clear_intervals_key() -> Result<(), String> {
+fn clear_intervals_key(
+    state: State<'_, AppState>,
+    remove_workouts: Option<bool>,
+) -> Result<usize, String> {
     secret_store()?
         .clear_intervals_api_key()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if remove_workouts.unwrap_or(false) {
+        remove_provider_workouts(&state, "intervals_icu")
+    } else {
+        Ok(0)
+    }
 }
 
 #[tauri::command]
@@ -956,10 +988,18 @@ fn save_trainasone_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn clear_trainasone_url() -> Result<(), String> {
+fn clear_trainasone_url(
+    state: State<'_, AppState>,
+    remove_workouts: Option<bool>,
+) -> Result<usize, String> {
     secret_store()?
         .clear_trainasone_ics_url()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if remove_workouts.unwrap_or(false) {
+        remove_provider_workouts(&state, "trainasone")
+    } else {
+        Ok(0)
+    }
 }
 
 #[tauri::command]

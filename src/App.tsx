@@ -176,6 +176,7 @@ export default function App() {
   const [taoConnStatus, setTaoConnStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null
   );
+  const [confirmDisconnectTao, setConfirmDisconnectTao] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [syncing, setSyncing] = useState(false);
   const syncingRef = useRef(false);
@@ -3549,19 +3550,58 @@ export default function App() {
                 >
                   Test Feed
                 </button>
-                {hasTrainAsOne && (
+                {hasTrainAsOne && !confirmDisconnectTao && (
                   <button
                     type="button"
                     className="btn"
-                    onClick={async () => {
-                      await invoke("clear_trainasone_url");
-                      setHasTrainAsOne(false);
-                      setTaoConnStatus(null);
-                      showToast("ok", "Disconnected TrainAsONE calendar feed.");
-                    }}
+                    onClick={() => setConfirmDisconnectTao(true)}
                   >
                     Disconnect
                   </button>
+                )}
+                {hasTrainAsOne && confirmDisconnectTao && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ borderColor: "var(--err)", color: "var(--err-text)" }}
+                      onClick={async () => {
+                        const removed = await invoke<number>("clear_trainasone_url", {
+                          removeWorkouts: true,
+                        });
+                        setHasTrainAsOne(false);
+                        setConfirmDisconnectTao(false);
+                        setTaoConnStatus(null);
+                        await refreshWorkouts();
+                        showToast(
+                          "ok",
+                          `Disconnected TrainAsONE and removed ${removed} scheduled workout(s).`
+                        );
+                      }}
+                    >
+                      Disconnect &amp; Remove Workouts
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={async () => {
+                        await invoke("clear_trainasone_url", { removeWorkouts: false });
+                        setHasTrainAsOne(false);
+                        setConfirmDisconnectTao(false);
+                        setTaoConnStatus(null);
+                        showToast("ok", "Disconnected TrainAsONE (kept scheduled workouts).");
+                      }}
+                    >
+                      Keep Workouts
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setConfirmDisconnectTao(false)}
+                    >
+                      Cancel
+                    </button>
+                  </>
                 )}
               </div>
               {taoConnStatus && (

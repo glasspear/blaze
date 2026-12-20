@@ -101,3 +101,58 @@ fn secret_store_roundtrips_trainasone_ics_url() {
     store.clear_trainasone_ics_url().unwrap();
     assert_eq!(store.get_trainasone_ics_url(), None);
 }
+
+#[test]
+fn clear_provider_planned_workouts_is_scoped_to_provider() {
+    use blaze_core::archive::ArchiveStore;
+    use blaze_core::fit::model::{FitSport, FitSubSport, WorkoutProgram};
+    use blaze_core::providers::PlannedWorkout;
+
+    let dir = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(dir.path().to_path_buf()).unwrap();
+    let prog = WorkoutProgram {
+        name: "Easy Run".into(),
+        description: String::new(),
+        sport: FitSport::Running,
+        sub_sport: FitSubSport::Generic,
+        steps: Vec::new(),
+        degraded: false,
+    };
+    let make = |pid: &str, id: &str| PlannedWorkout {
+        provider_id: pid.into(),
+        external_event_id: id.into(),
+        date: NaiveDate::from_ymd_opt(2026, 12, 21),
+        name: format!("{pid} workout"),
+        description: String::new(),
+        sport: "Run".into(),
+        program: prog.clone(),
+        raw_fit: None,
+        degraded_notes: Vec::new(),
+    };
+
+    store
+        .replace_planned_workouts_range(
+            "trainasone",
+            "2026-12-20",
+            "2026-12-25",
+            &[make("trainasone", "t1")],
+        )
+        .unwrap();
+    store
+        .replace_planned_workouts_range(
+            "intervals_icu",
+            "2026-12-20",
+            "2026-12-25",
+            &[make("intervals_icu", "i1")],
+        )
+        .unwrap();
+
+    let removed = store.clear_provider_planned_workouts("trainasone").unwrap();
+    assert_eq!(removed, 1);
+
+    let remaining = store
+        .list_planned_workouts_range("2026-12-20", "2026-12-25")
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].provider_id, "intervals_icu");
+}
