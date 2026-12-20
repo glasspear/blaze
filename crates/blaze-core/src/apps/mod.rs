@@ -1,7 +1,13 @@
+pub mod catalog;
 pub mod ingest;
 pub mod manifest;
 pub mod query;
 
+pub use catalog::{
+    builtin_catalog, custom_apps_path, delete_custom_app, inspect_catalog, install_catalog_app,
+    load_merged_catalog, parse_uapp_version, resolve_local_uapp, upsert_custom_app,
+    write_uapp_to_transport, AppCatalogEntry, CatalogAppView,
+};
 pub use ingest::{sync_watch_apps, AppSyncReport};
 pub use manifest::{
     validate_and_resolve_stream_path, BlazeAppManifest, KpiItemSpec, QuadrantLabelsSpec,

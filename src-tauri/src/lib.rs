@@ -4,9 +4,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use blaze_core::apps::{
+    custom_apps_path as core_custom_apps_path, delete_custom_app as core_delete_custom_app,
     export_stream_csv, export_stream_json, get_app_dashboard as core_get_app_dashboard,
+    inspect_catalog as core_inspect_catalog, install_catalog_app as core_install_catalog_app,
     list_calendar_app_badges as core_list_calendar_app_badges,
-    list_watch_apps as core_list_watch_apps, AppDashboardData, CalendarAppBadge, WatchAppSummary,
+    list_watch_apps as core_list_watch_apps, upsert_custom_app as core_upsert_custom_app,
+    AppCatalogEntry, AppDashboardData, CalendarAppBadge, CatalogAppView, WatchAppSummary,
 };
 use blaze_core::archive::{
     import_from_path, ActivitySummary, AggregateZoneDistribution, AppSettings, ArchiveStore,
@@ -1073,6 +1076,66 @@ fn sync_routes_now(state: State<'_, AppState>) -> Result<RouteSyncReport, String
     core_sync_routes(transport.as_ref(), &store).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn list_blaze_apps(
+    check_github: bool,
+    state: State<'_, AppState>,
+) -> Result<Vec<CatalogAppView>, String> {
+    let data_dir = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.data_dir().to_path_buf()
+    };
+    let transport = active_transport(&state).ok();
+    Ok(core_inspect_catalog(&data_dir, transport.as_deref(), check_github).await)
+}
+
+#[tauri::command]
+async fn install_blaze_app(
+    id: String,
+    local_override: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<InstallResult, String> {
+    let data_dir = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.data_dir().to_path_buf()
+    };
+    let transport = active_transport(&state)?;
+    core_install_catalog_app(
+        &data_dir,
+        transport.as_ref(),
+        &id,
+        local_override.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_custom_blaze_app(
+    entry: AppCatalogEntry,
+    state: State<'_, AppState>,
+) -> Result<Vec<AppCatalogEntry>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    core_upsert_custom_app(store.data_dir(), entry).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_custom_blaze_app(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<AppCatalogEntry>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    core_delete_custom_app(store.data_dir(), &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_custom_apps_path(state: State<'_, AppState>) -> Result<String, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    Ok(core_custom_apps_path(store.data_dir())
+        .to_string_lossy()
+        .to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
@@ -1177,6 +1240,11 @@ pub fn run() {
             set_route_sync,
             delete_route,
             sync_routes_now,
+            list_blaze_apps,
+            install_blaze_app,
+            save_custom_blaze_app,
+            delete_custom_blaze_app,
+            get_custom_apps_path,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

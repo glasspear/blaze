@@ -14,6 +14,7 @@ import {
   Footprints,
   LayoutGrid,
   Navigation,
+  Package,
   RefreshCw,
   Search,
   Settings,
@@ -35,6 +36,7 @@ import {
 } from "recharts";
 import { ActionMenu } from "./components/ActionMenu";
 import { AppDashboard } from "./components/AppDashboard";
+import { BlazeAppsView } from "./components/BlazeAppsView";
 import { BlazeLogo } from "./components/BlazeLogo";
 import { GearView } from "./components/GearView";
 import { RouteMap } from "./components/RouteMap";
@@ -54,6 +56,7 @@ import type {
   BleWatchDevice,
   BleWatchInfo,
   BulkImportReport,
+  CatalogAppView,
   GearItem,
   InstalledApp,
   InstallResult,
@@ -83,7 +86,7 @@ import {
   localTodayIso,
 } from "./utils/format";
 
-type View = "calendar" | "workouts" | "routes" | "activities" | "gear" | "apps" | "devtools" | "settings";
+type View = "calendar" | "workouts" | "routes" | "activities" | "gear" | "blaze_apps" | "apps" | "devtools" | "settings";
 
 const DEFAULT_SETTINGS: AppSettings = {
   units: "km",
@@ -207,7 +210,12 @@ export default function App() {
   const [aggregateZones, setAggregateZones] = useState<AggregateZoneDistribution | null>(null);
   const [detailZoneMode, setDetailZoneMode] = useState<"hr" | "pace">("hr");
 
-  // Watch Apps state (Blaze Companion Protocol v1)
+  // Blaze Apps catalog state (built-in + private custom_apps.json)
+  const [blazeApps, setBlazeApps] = useState<CatalogAppView[]>([]);
+  const [selectedBlazeAppId, setSelectedBlazeAppId] = useState<string | null>(null);
+  const [checkingBlazeApps, setCheckingBlazeApps] = useState(false);
+
+  // Watch Insights state (Blaze Companion Protocol v1)
   const [watchApps, setWatchApps] = useState<WatchAppSummary[]>([]);
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
   const [appDaysBack, setAppDaysBack] = useState<number>(30);
@@ -292,6 +300,23 @@ export default function App() {
       }
     } catch {
       // Keep UI quiet on empty/initial state
+    }
+  };
+
+  const refreshBlazeApps = async (checkGithub = false) => {
+    setCheckingBlazeApps(true);
+    try {
+      const list = await invoke<CatalogAppView[]>("list_blaze_apps", {
+        checkGithub,
+      });
+      setBlazeApps(list);
+      if (list.length > 0 && !selectedBlazeAppId) {
+        setSelectedBlazeAppId(list[0].entry.id);
+      }
+    } catch {
+      // Keep UI quiet if unavailable
+    } finally {
+      setCheckingBlazeApps(false);
     }
   };
 
@@ -430,6 +455,11 @@ export default function App() {
   }, []);
 
   const watchConnected = status.usb_drive_mounted || status.ble_connected;
+
+  useEffect(() => {
+    void refreshBlazeApps(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchConnected]);
 
   useEffect(() => {
     if (watchConnected) {
@@ -845,6 +875,20 @@ export default function App() {
       .catch(() => {});
   }, [zoneDaysBack, activities.length, settings.zones]);
 
+  const weeklyChartData = useMemo(
+    () =>
+      weeklyTotals.map((w) => ({
+        week: w.week_label,
+        dist: Number(
+          (settings.units === "mi"
+            ? w.distance_m / 1609.344
+            : w.distance_m / 1000
+          ).toFixed(1)
+        ),
+      })),
+    [weeklyTotals, settings.units]
+  );
+
   const chartData = useMemo(() => {
     if (!activityDetail) return [];
     const step = Math.max(1, Math.floor(activityDetail.trackpoints.length / 180));
@@ -1014,7 +1058,63 @@ export default function App() {
           </button>
 
           <div className="nav-section-label" style={{ marginTop: 10 }}>
-            Watch Apps
+            Blaze Apps
+          </div>
+          {blazeApps.length === 0 ? (
+            <button
+              className={`nav-btn ${view === "blaze_apps" ? "active" : ""}`}
+              onClick={() => setView("blaze_apps")}
+            >
+              <Package size={16} /> Blaze Run
+            </button>
+          ) : (
+            blazeApps.map((app) => {
+              const isActive = view === "blaze_apps" && selectedBlazeAppId === app.entry.id;
+              const dotColor =
+                app.status === "installed"
+                  ? "var(--ok)"
+                  : app.status === "update_available"
+                  ? "var(--warn)"
+                  : "var(--muted)";
+              return (
+                <button
+                  key={app.entry.id}
+                  className={`nav-btn ${isActive ? "active" : ""}`}
+                  style={{ justifyContent: "space-between" }}
+                  onClick={() => {
+                    setSelectedBlazeAppId(app.entry.id);
+                    setView("blaze_apps");
+                  }}
+                >
+                  <span className="row" style={{ gap: 8, overflow: "hidden" }}>
+                    <Package size={15} />
+                    <span
+                      style={{
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {app.entry.name}
+                    </span>
+                  </span>
+                  <span
+                    title={app.status.replace("_", " ")}
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: "50%",
+                      background: dotColor,
+                      flexShrink: 0,
+                    }}
+                  />
+                </button>
+              );
+            })
+          )}
+
+          <div className="nav-section-label" style={{ marginTop: 10 }}>
+            Watch Insights
           </div>
           {watchApps.length === 0 ? (
             <button
@@ -1506,17 +1606,7 @@ export default function App() {
                 </div>
                 <div style={{ width: "100%", height: 140 }}>
                   <ResponsiveContainer>
-                    <BarChart
-                      data={weeklyTotals.map((w) => ({
-                        week: w.week_label,
-                        dist: Number(
-                          (settings.units === "mi"
-                            ? w.distance_m / 1609.344
-                            : w.distance_m / 1000
-                          ).toFixed(1)
-                        ),
-                      }))}
-                    >
+                    <BarChart data={weeklyChartData}>
                       <XAxis dataKey="week" stroke="var(--muted)" fontSize={11} />
                       <YAxis stroke="var(--muted)" fontSize={11} />
                       <Tooltip
@@ -1540,6 +1630,7 @@ export default function App() {
                         fill={accentHex}
                         radius={[4, 4, 0, 0]}
                         maxBarSize={44}
+                        isAnimationActive={false}
                       />
                     </BarChart>
                   </ResponsiveContainer>
@@ -1673,15 +1764,28 @@ export default function App() {
               </div>
 
               <div className="card split-detail-sticky">
-                {loadingActivity ? (
-                  <p className="muted">Loading activity...</p>
-                ) : !selectedActivity || !activityDetail ? (
-                  <p className="muted">Select an activity to view its map, charts, and splits.</p>
+                {!selectedActivity || !activityDetail ? (
+                  loadingActivity ? (
+                    <p className="muted">Loading activity...</p>
+                  ) : (
+                    <p className="muted">Select an activity to view its map, charts, and splits.</p>
+                  )
                 ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 14,
+                      opacity: loadingActivity ? 0.65 : 1,
+                      transition: "opacity 120ms ease",
+                    }}
+                  >
                     <div className="row" style={{ justifyContent: "space-between" }}>
                       <div>
-                        <h3 style={{ margin: 0 }}>{selectedActivity.name}</h3>
+                        <div className="row" style={{ gap: 8 }}>
+                          <h3 style={{ margin: 0 }}>{selectedActivity.name}</h3>
+                          {loadingActivity && <span className="pill">Loading...</span>}
+                        </div>
                         <span className="muted">
                           {formatDate(selectedActivity.started_at)} · {selectedActivity.sport}
                         </span>
@@ -2076,6 +2180,18 @@ export default function App() {
             gear={gear}
             units={settings.units}
             onChanged={refreshArchive}
+            onToast={showToast}
+          />
+        )}
+
+        {view === "blaze_apps" && (
+          <BlazeAppsView
+            apps={blazeApps}
+            selectedAppId={selectedBlazeAppId}
+            watchConnected={watchConnected}
+            checkingUpdates={checkingBlazeApps}
+            onRefresh={refreshBlazeApps}
+            onSelectApp={setSelectedBlazeAppId}
             onToast={showToast}
           />
         )}

@@ -441,6 +441,32 @@ export interface RouteSyncReport {
   warnings: string[];
 }
 
+export interface AppCatalogEntry {
+  id: string;
+  name: string;
+  app_id: string;
+  watch_folder: string;
+  app_type: string;
+  description: string;
+  github_repo: string | null;
+  asset_prefix: string | null;
+  local_uapp_path: string | null;
+  is_private: boolean;
+}
+
+export interface CatalogAppView {
+  entry: AppCatalogEntry;
+  status: "installed" | "update_available" | "not_installed" | "watch_disconnected";
+  installed_file: string | null;
+  installed_version: string | null;
+  installed_crc32: number | null;
+  available_source: "local" | "github" | "none";
+  available_version: string | null;
+  available_file: string | null;
+  available_download_url: string | null;
+  available_crc32: number | null;
+}
+
 export interface WeeklyTotal {
   week_label: string;
   distance_m: number;

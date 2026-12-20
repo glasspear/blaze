@@ -5,6 +5,7 @@ pub mod cues;
 pub mod model;
 pub mod osm;
 pub mod parser;
+pub mod provider;
 pub mod uroute;
 
 pub use cues::synthesize_turn_cues;
@@ -16,6 +17,7 @@ pub use osm::{
     fetch_osm_corridor, fetch_osm_corridor_from_url, parse_overpass_json, DEFAULT_CORRIDOR_M,
 };
 pub use parser::parse_route_file;
+pub use provider::{RemoteRouteSummary, RouteProvider};
 pub use uroute::{
     compile_uroute, decode_uroute, DecodedUroute, UROUTE_CUE_SIZE, UROUTE_HEADER_SIZE,
     UROUTE_MAGIC, UROUTE_ROAD_PT_SIZE, UROUTE_ROAD_SEG_SIZE, UROUTE_TRACK_PT_SIZE, UROUTE_VERSION,

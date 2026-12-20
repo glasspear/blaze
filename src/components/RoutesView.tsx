@@ -232,16 +232,16 @@ export function RoutesView({
   const syncedCount = routes.filter((r) => r.sync_to_watch).length;
 
   return (
-    <div className="page">
+    <>
       <div className="page-header">
         <div>
           <h2>Routes</h2>
-          <p className="muted">
-            Import RunGo TCX or GPX courses, cache OpenStreetMap road corridors, and sync compact{" "}
+          <p>
+            Import RunGo TCX or GPX courses, cache OSM road corridors, and sync{" "}
             <code>.uroute</code> files to Blaze Run.
           </p>
         </div>
-        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+        <div className="row" style={{ gap: 8, flexShrink: 0, flexWrap: "nowrap" }}>
           <span className="pill">{syncedCount} synced</span>
           <button
             type="button"
@@ -475,6 +475,6 @@ export function RoutesView({
           )}
         </div>
       </div>
-    </div>
+    </>
   );
 }
