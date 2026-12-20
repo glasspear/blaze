@@ -2035,76 +2035,6 @@ export default function App() {
               </div>
             )}
 
-            {activities.length > 0 && (
-              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div className="collapsible-head">
-                  <button
-                    type="button"
-                    className="collapsible-toggle"
-                    onClick={() => setZoneSummaryOpen((o) => !o)}
-                    aria-expanded={zoneSummaryOpen}
-                  >
-                    {zoneSummaryOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    <strong>Zone Distribution</strong>
-                    <span className="muted tabular" style={{ fontWeight: 400 }}>
-                      {zoneSummaryMode === "hr"
-                        ? `${aggregateZones?.hr_activity_count ?? 0} HR activities`
-                        : `${aggregateZones?.pace_activity_count ?? 0} running activities`}
-                      {" · "}past {zoneDaysBack}d
-                    </span>
-                  </button>
-                  {zoneSummaryOpen && (
-                    <div className="row" style={{ gap: 6 }}>
-                      <div className="tabs">
-                        {([7, 30, 90] as const).map((d) => (
-                          <button
-                            key={d}
-                            className={`tab ${zoneDaysBack === d ? "active" : ""}`}
-                            onClick={() => setZoneDaysBack(d)}
-                          >
-                            {d}d
-                          </button>
-                        ))}
-                      </div>
-                      <div className="tabs">
-                        <button
-                          className={`tab ${zoneSummaryMode === "hr" ? "active" : ""}`}
-                          onClick={() => setZoneSummaryMode("hr")}
-                        >
-                          HR
-                        </button>
-                        <button
-                          className={`tab ${zoneSummaryMode === "pace" ? "active" : ""}`}
-                          onClick={() => setZoneSummaryMode("pace")}
-                        >
-                          Pace
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {zoneSummaryOpen && (
-                  <ZoneDistributionBars
-                    mode={zoneSummaryMode}
-                    seconds={
-                      zoneSummaryMode === "hr"
-                        ? aggregateZones?.hr_seconds ?? [0, 0, 0, 0, 0]
-                        : aggregateZones?.pace_seconds ?? [0, 0, 0, 0, 0]
-                    }
-                    zones={settings.zones}
-                    units={settings.units}
-                    showIntensitySplit
-                    emptyMessage={
-                      zoneSummaryMode === "hr"
-                        ? `No heart rate samples archived in the past ${zoneDaysBack} days.`
-                        : `No running pace samples archived in the past ${zoneDaysBack} days.`
-                    }
-                  />
-                )}
-              </div>
-            )}
-
             <div className="split-grid">
               <div className="list split-list-scroll">
                 {activities.length > 0 && (
@@ -2597,6 +2527,76 @@ export default function App() {
                 )}
               </div>
             </div>
+
+            {activities.length > 0 && (
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div className="collapsible-head">
+                  <button
+                    type="button"
+                    className="collapsible-toggle"
+                    onClick={() => setZoneSummaryOpen((o) => !o)}
+                    aria-expanded={zoneSummaryOpen}
+                  >
+                    {zoneSummaryOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    <strong>Zone Distribution</strong>
+                    <span className="muted tabular" style={{ fontWeight: 400 }}>
+                      {zoneSummaryMode === "hr"
+                        ? `${aggregateZones?.hr_activity_count ?? 0} HR activities`
+                        : `${aggregateZones?.pace_activity_count ?? 0} running activities`}
+                      {" · "}past {zoneDaysBack}d
+                    </span>
+                  </button>
+                  {zoneSummaryOpen && (
+                    <div className="row" style={{ gap: 6 }}>
+                      <div className="tabs">
+                        {([7, 30, 90] as const).map((d) => (
+                          <button
+                            key={d}
+                            className={`tab ${zoneDaysBack === d ? "active" : ""}`}
+                            onClick={() => setZoneDaysBack(d)}
+                          >
+                            {d}d
+                          </button>
+                        ))}
+                      </div>
+                      <div className="tabs">
+                        <button
+                          className={`tab ${zoneSummaryMode === "hr" ? "active" : ""}`}
+                          onClick={() => setZoneSummaryMode("hr")}
+                        >
+                          HR
+                        </button>
+                        <button
+                          className={`tab ${zoneSummaryMode === "pace" ? "active" : ""}`}
+                          onClick={() => setZoneSummaryMode("pace")}
+                        >
+                          Pace
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {zoneSummaryOpen && (
+                  <ZoneDistributionBars
+                    mode={zoneSummaryMode}
+                    seconds={
+                      zoneSummaryMode === "hr"
+                        ? aggregateZones?.hr_seconds ?? [0, 0, 0, 0, 0]
+                        : aggregateZones?.pace_seconds ?? [0, 0, 0, 0, 0]
+                    }
+                    zones={settings.zones}
+                    units={settings.units}
+                    showIntensitySplit
+                    emptyMessage={
+                      zoneSummaryMode === "hr"
+                        ? `No heart rate samples archived in the past ${zoneDaysBack} days.`
+                        : `No running pace samples archived in the past ${zoneDaysBack} days.`
+                    }
+                  />
+                )}
+              </div>
+            )}
           </>
         )}
 
