@@ -1,10 +1,15 @@
 pub mod bulk_import;
 pub mod secrets;
 pub mod store;
+pub mod zones;
 
 pub use bulk_import::{import_from_path, BulkImportReport};
 pub use secrets::SecretStore;
 pub use store::{
     classify_gear_sport, ActivitySummary, AppSettings, ArchiveStore, GearInput, GearItem,
     IngestOutcome, SyncedWorkoutRecord, WeeklyTotal,
+};
+pub use zones::{
+    compute_activity_zones, hr_zones_from_lthr, hr_zones_from_max_hr, pace_zones_from_threshold,
+    ActivityZoneSeconds, AggregateZoneDistribution, TrainingZones,
 };

@@ -9,8 +9,8 @@ use blaze_core::apps::{
     list_watch_apps as core_list_watch_apps, AppDashboardData, CalendarAppBadge, WatchAppSummary,
 };
 use blaze_core::archive::{
-    import_from_path, ActivitySummary, AppSettings, ArchiveStore, BulkImportReport, GearInput,
-    GearItem, IngestOutcome, SecretStore, WeeklyTotal,
+    import_from_path, ActivitySummary, AggregateZoneDistribution, AppSettings, ArchiveStore,
+    BulkImportReport, GearInput, GearItem, IngestOutcome, SecretStore, TrainingZones, WeeklyTotal,
 };
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{
@@ -431,6 +431,43 @@ fn set_activity_gear(
     let store = state.store.lock().map_err(|e| e.to_string())?;
     store
         .set_activity_gear(&activity_id, gear_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_aggregate_zones(
+    state: State<'_, AppState>,
+    days_back: u32,
+) -> Result<AggregateZoneDistribution, String> {
+    let data_dir = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.data_dir().to_path_buf()
+    };
+    let today = Local::now().date_naive();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = ArchiveStore::open_at(data_dir).map_err(|e| e.to_string())?;
+        store
+            .aggregate_zones(days_back, today)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pull_intervals_zones(state: State<'_, AppState>) -> Result<TrainingZones, String> {
+    let key = load_intervals_key().ok_or_else(|| "No Intervals.icu API key saved.".to_string())?;
+    let athlete_id = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .get_settings()
+            .map_err(|e| e.to_string())?
+            .intervals_athlete_id
+    };
+    let provider = IntervalsProvider::new(athlete_id, key);
+    provider
+        .fetch_training_zones()
+        .await
         .map_err(|e| e.to_string())
 }
 
@@ -1032,6 +1069,8 @@ pub fn run() {
             set_gear_retired,
             delete_gear,
             set_activity_gear,
+            get_aggregate_zones,
+            pull_intervals_zones,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

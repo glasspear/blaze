@@ -58,7 +58,21 @@ async fn intervals_provider_handles_401_and_valid_responses() {
             (
                 200,
                 "OK",
-                json!({ "id": "i123", "name": "Test Runner" }).to_string(),
+                json!({
+                    "id": "i123",
+                    "name": "Test Runner",
+                    "sportSettings": [
+                        {
+                            "types": ["Run"],
+                            "max_hr": 192,
+                            "lthr": 172,
+                            "hr_zones": [140, 152, 162, 172, 192],
+                            "threshold_pace": 3.7037,
+                            "pace_zones": [78, 88, 95, 101]
+                        }
+                    ]
+                })
+                .to_string(),
             )
         } else if path.starts_with("/athlete/0/events") {
             (
@@ -102,6 +116,11 @@ async fn intervals_provider_handles_401_and_valid_responses() {
         .unwrap();
     assert_eq!(planned.len(), 1);
     assert_eq!(planned[0].name, "Easy Aerobic 30m");
+
+    let zones = ok_provider.fetch_training_zones().await.unwrap();
+    assert_eq!(zones.hr_max, 192);
+    assert_eq!(zones.hr_zones, [140, 152, 162, 172]);
+    assert_eq!(zones.threshold_pace_sec_per_km, 270);
 
     let bad_provider = IntervalsProvider::with_base_url(base_url, "i999".into(), "bad".into());
     let err = bad_provider

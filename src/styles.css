@@ -1509,3 +1509,181 @@ select:focus-visible {
 .activity-gear-row select {
   min-width: 180px;
 }
+
+/* HR & Pace Training Zones */
+.collapsible-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.collapsible-toggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.detail-zones-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.intensity-split-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.intensity-split-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.intensity-seg.easy { background: #3b82f6; }
+.intensity-seg.moderate { background: #eab308; }
+.intensity-seg.hard { background: #ef4444; }
+
+.intensity-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+}
+
+.intensity-legend-item strong {
+  color: var(--text);
+}
+
+.intensity-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.intensity-dot.easy { background: #3b82f6; }
+.intensity-dot.moderate { background: #eab308; }
+.intensity-dot.hard { background: #ef4444; }
+
+.zone-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.zone-row {
+  display: grid;
+  grid-template-columns: 36px 145px minmax(0, 1fr) 64px 42px;
+  gap: 10px;
+  align-items: center;
+  font-size: 12.5px;
+}
+
+.zone-meta {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  min-width: 0;
+}
+
+.zone-meta strong {
+  font-size: 12.5px;
+}
+
+.zone-meta .muted {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zone-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.zone-badge.z1 { background: rgba(148, 163, 184, 0.16); color: #94a3b8; border-color: rgba(148, 163, 184, 0.35); }
+.zone-badge.z2 { background: rgba(59, 130, 246, 0.16); color: #3b82f6; border-color: rgba(59, 130, 246, 0.35); }
+.zone-badge.z3 { background: rgba(34, 197, 94, 0.16); color: #22c55e; border-color: rgba(34, 197, 94, 0.35); }
+.zone-badge.z4 { background: rgba(245, 158, 11, 0.16); color: #f59e0b; border-color: rgba(245, 158, 11, 0.35); }
+.zone-badge.z5 { background: rgba(239, 68, 68, 0.16); color: #ef4444; border-color: rgba(239, 68, 68, 0.35); }
+
+.zone-bar-track {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.zone-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.zone-bar-fill.z1 { background: #94a3b8; }
+.zone-bar-fill.z2 { background: #3b82f6; }
+.zone-bar-fill.z3 { background: #22c55e; }
+.zone-bar-fill.z4 { background: #f59e0b; }
+.zone-bar-fill.z5 { background: #ef4444; }
+
+.zone-dur {
+  text-align: right;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.zone-pct {
+  text-align: right;
+  font-size: 11.5px;
+}
+
+.zone-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.zone-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.zone-preview-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 720px) {
+  .zone-row {
+    grid-template-columns: 36px 110px minmax(0, 1fr) 56px 36px;
+    gap: 6px;
+  }
+}

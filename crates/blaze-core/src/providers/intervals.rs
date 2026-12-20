@@ -982,3 +982,115 @@ impl TrainingProvider for IntervalsProvider {
         })
     }
 }
+
+/// Extract running HR & Pace training zones from an Intervals.icu `/athlete/{id}` JSON response.
+pub fn parse_intervals_athlete_zones(body: &Value) -> Option<crate::archive::TrainingZones> {
+    let settings = body.get("sportSettings")?.as_array()?;
+    let chosen = settings
+        .iter()
+        .find(|entry| {
+            entry
+                .get("types")
+                .and_then(|t| t.as_array())
+                .map(|arr| {
+                    arr.iter().any(|v| {
+                        v.as_str()
+                            .map(|s| s.eq_ignore_ascii_case("run"))
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false)
+        })
+        .or_else(|| {
+            settings
+                .iter()
+                .find(|entry| entry.get("hr_zones").and_then(|v| v.as_array()).is_some())
+        })?;
+
+    let mut zones = crate::archive::TrainingZones::default();
+
+    if let Some(m) = chosen.get("max_hr").and_then(|v| v.as_u64()) {
+        if (100..=240).contains(&m) {
+            zones.hr_max = m as u16;
+        }
+    }
+    if let Some(l) = chosen.get("lthr").and_then(|v| v.as_u64()) {
+        if (80..=230).contains(&l) {
+            zones.hr_lthr = l as u16;
+        }
+    }
+
+    let raw_hr: Vec<u16> = chosen
+        .get("hr_zones")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_u64().filter(|&n| (60..=240).contains(&n)))
+                .map(|n| n as u16)
+                .collect()
+        })
+        .unwrap_or_default();
+    if raw_hr.len() >= 4 {
+        zones.hr_zones = [raw_hr[0], raw_hr[1], raw_hr[2], raw_hr[3]];
+    } else if chosen.get("lthr").and_then(|v| v.as_u64()).is_some() {
+        zones.hr_zones = crate::archive::hr_zones_from_lthr(zones.hr_lthr);
+    } else if chosen.get("max_hr").and_then(|v| v.as_u64()).is_some() {
+        zones.hr_zones = crate::archive::hr_zones_from_max_hr(zones.hr_max);
+    }
+
+    if let Some(tp_mps) = chosen.get("threshold_pace").and_then(|v| v.as_f64()) {
+        if tp_mps.is_finite() && (1.0..=8.5).contains(&tp_mps) {
+            let sec_per_km = (1000.0 / tp_mps).round() as u32;
+            zones.threshold_pace_sec_per_km = sec_per_km;
+            let raw_pace_pct: Vec<f64> = chosen
+                .get("pace_zones")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_f64().filter(|&n| n > 30.0 && n < 250.0))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if raw_pace_pct.len() >= 4 {
+                zones.pace_zones_sec_per_km = [
+                    (sec_per_km as f64 / (raw_pace_pct[0] / 100.0)).round() as u32,
+                    (sec_per_km as f64 / (raw_pace_pct[1] / 100.0)).round() as u32,
+                    (sec_per_km as f64 / (raw_pace_pct[2] / 100.0)).round() as u32,
+                    (sec_per_km as f64 / (raw_pace_pct[3] / 100.0)).round() as u32,
+                ];
+            } else {
+                zones.pace_zones_sec_per_km = crate::archive::pace_zones_from_threshold(sec_per_km);
+            }
+        }
+    }
+
+    Some(zones.normalized())
+}
+
+impl IntervalsProvider {
+    pub async fn fetch_training_zones(&self) -> Result<crate::archive::TrainingZones> {
+        let url = format!("{}/athlete/{}", self.base_url, self.athlete_id);
+        let resp = self
+            .client
+            .get(&url)
+            .basic_auth("API_KEY", Some(&self.api_key))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(BlazeError::Provider {
+                provider: self.display_name().into(),
+                message: format!(
+                    "HTTP {}: failed to fetch Intervals.icu zones",
+                    resp.status()
+                ),
+            });
+        }
+        let body: Value = resp.json().await?;
+        parse_intervals_athlete_zones(&body).ok_or_else(|| BlazeError::Provider {
+            provider: self.display_name().into(),
+            message: "No HR or Pace zone settings found on your Intervals.icu athlete profile."
+                .into(),
+        })
+    }
+}

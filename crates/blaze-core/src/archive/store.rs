@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,8 @@ pub struct AppSettings {
     pub auto_sync_on_connect: bool,
     #[serde(default = "default_week_starts_on")]
     pub week_starts_on: String,
+    #[serde(default)]
+    pub zones: crate::archive::zones::TrainingZones,
 }
 
 fn default_theme_mode() -> String {
@@ -63,6 +65,7 @@ impl Default for AppSettings {
             accent_color: default_accent_color(),
             auto_sync_on_connect: default_auto_sync(),
             week_starts_on: default_week_starts_on(),
+            zones: crate::archive::zones::TrainingZones::default(),
         }
     }
 }
@@ -323,6 +326,20 @@ impl ArchiveStore {
                 retired_at TEXT,
                 notes TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS activity_zones_cache (
+                activity_id TEXT PRIMARY KEY,
+                zones_sig TEXT NOT NULL,
+                hr_z1_s INTEGER NOT NULL,
+                hr_z2_s INTEGER NOT NULL,
+                hr_z3_s INTEGER NOT NULL,
+                hr_z4_s INTEGER NOT NULL,
+                hr_z5_s INTEGER NOT NULL,
+                pace_z1_s INTEGER NOT NULL,
+                pace_z2_s INTEGER NOT NULL,
+                pace_z3_s INTEGER NOT NULL,
+                pace_z4_s INTEGER NOT NULL,
+                pace_z5_s INTEGER NOT NULL
             );
             ",
         )?;
@@ -601,6 +618,7 @@ impl ArchiveStore {
                 parsed.calories.map(|v| v as i64),
             ],
         )?;
+        self.invalidate_activity_zones_cache(activity_id);
         Ok(true)
     }
 
@@ -644,6 +662,7 @@ impl ArchiveStore {
                     parsed.calories.map(|v| v as i64),
                 ],
             )?;
+            self.invalidate_activity_zones_cache(id);
             return Ok(true);
         }
 
@@ -865,6 +884,7 @@ impl ArchiveStore {
                 parsed.calories.map(|v| v as i64),
             ],
         )?;
+        self.invalidate_activity_zones_cache(existing_id);
         self.list_activities()?
             .into_iter()
             .find(|a| a.id == existing_id)
@@ -991,6 +1011,7 @@ impl ArchiveStore {
             "DELETE FROM activity_uploads WHERE activity_id = ?1",
             params![id],
         )?;
+        self.invalidate_activity_zones_cache(id);
         self.conn
             .execute("DELETE FROM activities WHERE id = ?1", params![id])?;
 
@@ -1238,6 +1259,12 @@ impl ArchiveStore {
                 "week_starts_on" if v == "monday" || v == "sunday" => {
                     s.week_starts_on = v;
                 }
+                "training_zones_json" => {
+                    if let Ok(z) = serde_json::from_str::<crate::archive::zones::TrainingZones>(&v)
+                    {
+                        s.zones = z.normalized();
+                    }
+                }
                 _ => {}
             }
         }
@@ -1288,6 +1315,10 @@ impl ArchiveStore {
                     "monday"
                 }
                 .to_string(),
+            ),
+            (
+                "training_zones_json",
+                serde_json::to_string(&s.zones.normalized()).unwrap_or_default(),
             ),
         ];
         for (k, v) in pairs {
@@ -1858,5 +1889,124 @@ impl ArchiveStore {
             params![activity_id, normalized],
         )?;
         Ok(updated > 0)
+    }
+
+    fn invalidate_activity_zones_cache(&self, activity_id: &str) {
+        let _ = self.conn.execute(
+            "DELETE FROM activity_zones_cache WHERE activity_id = ?1",
+            params![activity_id],
+        );
+    }
+
+    pub fn aggregate_zones(
+        &self,
+        days_back: u32,
+        today: NaiveDate,
+    ) -> Result<crate::archive::zones::AggregateZoneDistribution> {
+        let settings = self.get_settings()?;
+        let zones = settings.zones.normalized();
+        let sig = zones.signature();
+        let cutoff = (today - Duration::days(days_back.max(1) as i64))
+            .format("%Y-%m-%d")
+            .to_string();
+
+        let activities = self.list_activities()?;
+        let mut out = crate::archive::zones::AggregateZoneDistribution {
+            days_back,
+            ..Default::default()
+        };
+
+        for act in activities {
+            if act.raw_format == "remote" {
+                continue;
+            }
+            let Some(ref started_at) = act.started_at else {
+                continue;
+            };
+            if started_at.len() < 10 || started_at[..10] < cutoff[..] {
+                continue;
+            }
+
+            let cached: Option<([u64; 5], [u64; 5])> = self
+                .conn
+                .query_row(
+                    "SELECT hr_z1_s, hr_z2_s, hr_z3_s, hr_z4_s, hr_z5_s,
+                            pace_z1_s, pace_z2_s, pace_z3_s, pace_z4_s, pace_z5_s
+                     FROM activity_zones_cache
+                     WHERE activity_id = ?1 AND zones_sig = ?2",
+                    params![act.id, sig],
+                    |r| {
+                        Ok((
+                            [
+                                r.get::<_, i64>(0)?.max(0) as u64,
+                                r.get::<_, i64>(1)?.max(0) as u64,
+                                r.get::<_, i64>(2)?.max(0) as u64,
+                                r.get::<_, i64>(3)?.max(0) as u64,
+                                r.get::<_, i64>(4)?.max(0) as u64,
+                            ],
+                            [
+                                r.get::<_, i64>(5)?.max(0) as u64,
+                                r.get::<_, i64>(6)?.max(0) as u64,
+                                r.get::<_, i64>(7)?.max(0) as u64,
+                                r.get::<_, i64>(8)?.max(0) as u64,
+                                r.get::<_, i64>(9)?.max(0) as u64,
+                            ],
+                        ))
+                    },
+                )
+                .optional()?;
+
+            let (hr, pace) = if let Some(pair) = cached {
+                pair
+            } else {
+                let Ok(detail) = self.load_activity_detail(&act.id) else {
+                    continue;
+                };
+                let computed = crate::archive::zones::compute_activity_zones(
+                    &detail.trackpoints,
+                    &act.sport,
+                    &zones,
+                );
+                let _ = self.conn.execute(
+                    "INSERT OR REPLACE INTO activity_zones_cache (
+                        activity_id, zones_sig,
+                        hr_z1_s, hr_z2_s, hr_z3_s, hr_z4_s, hr_z5_s,
+                        pace_z1_s, pace_z2_s, pace_z3_s, pace_z4_s, pace_z5_s
+                    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                    params![
+                        act.id,
+                        sig,
+                        computed.hr_seconds[0] as i64,
+                        computed.hr_seconds[1] as i64,
+                        computed.hr_seconds[2] as i64,
+                        computed.hr_seconds[3] as i64,
+                        computed.hr_seconds[4] as i64,
+                        computed.pace_seconds[0] as i64,
+                        computed.pace_seconds[1] as i64,
+                        computed.pace_seconds[2] as i64,
+                        computed.pace_seconds[3] as i64,
+                        computed.pace_seconds[4] as i64,
+                    ],
+                );
+                (computed.hr_seconds, computed.pace_seconds)
+            };
+
+            let hr_sum: u64 = hr.iter().sum();
+            let pace_sum: u64 = pace.iter().sum();
+            if hr_sum > 0 {
+                out.hr_activity_count += 1;
+                for i in 0..5 {
+                    out.hr_seconds[i] += hr[i];
+                }
+            }
+            if pace_sum > 0 {
+                out.pace_activity_count += 1;
+                for i in 0..5 {
+                    out.pace_seconds[i] += pace[i];
+                }
+            }
+        }
+
+        Ok(out)
     }
 }

@@ -7,6 +7,8 @@ import {
   Bluetooth,
   Calendar,
   CalendarDays,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Download,
   Footprints,
@@ -36,11 +38,15 @@ import { BlazeLogo } from "./components/BlazeLogo";
 import { GearView } from "./components/GearView";
 import { RouteMap } from "./components/RouteMap";
 import { TrainingCalendar } from "./components/TrainingCalendar";
+import { TrainingZonesCard } from "./components/TrainingZonesCard";
+import { ZoneDistributionBars } from "./components/ZoneDistributionBars";
 import { resolveAppIcon } from "./components/widgets/widgetPalette";
 import { gearDisplayName } from "./utils/gear";
+import { computeTrackpointZones, DEFAULT_TRAINING_ZONES } from "./utils/zones";
 import type {
   AccentColor,
   ActivitySummary,
+  AggregateZoneDistribution,
   AppDashboardData,
   AppSettings,
   BleWatchDevice,
@@ -89,6 +95,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   accent_color: "pine",
   auto_sync_on_connect: true,
   week_starts_on: "monday",
+  zones: DEFAULT_TRAINING_ZONES,
 };
 
 const ACCENTS: { id: AccentColor; label: string; dark: string; light: string }[] = [
@@ -192,6 +199,11 @@ export default function App() {
   const [selectedActivity, setSelectedActivity] = useState<ActivitySummary | null>(null);
   const [activityDetail, setActivityDetail] = useState<ParsedActivity | null>(null);
   const [gear, setGear] = useState<GearItem[]>([]);
+  const [zoneSummaryOpen, setZoneSummaryOpen] = useState(true);
+  const [zoneDaysBack, setZoneDaysBack] = useState<7 | 30 | 90>(30);
+  const [zoneSummaryMode, setZoneSummaryMode] = useState<"hr" | "pace">("hr");
+  const [aggregateZones, setAggregateZones] = useState<AggregateZoneDistribution | null>(null);
+  const [detailZoneMode, setDetailZoneMode] = useState<"hr" | "pace">("hr");
 
   // Watch Apps state (Blaze Companion Protocol v1)
   const [watchApps, setWatchApps] = useState<WatchAppSummary[]>([]);
@@ -373,7 +385,14 @@ export default function App() {
     invoke<WatchStatus>("get_watch_status").then(setStatus).catch(() => {});
     invoke<AppSettings>("get_settings")
       .then((s) => {
-        const merged = { ...DEFAULT_SETTINGS, ...s };
+        const merged: AppSettings = {
+          ...DEFAULT_SETTINGS,
+          ...s,
+          zones: {
+            ...DEFAULT_TRAINING_ZONES,
+            ...(s.zones ?? {}),
+          },
+        };
         setSettings(merged);
         setSavedSettingsSnapshot(JSON.stringify(merged));
       })
@@ -785,6 +804,40 @@ export default function App() {
         (a.started_at ?? "").toLowerCase().includes(q)
     );
   }, [activities, activitySearch]);
+
+  const detailZones = useMemo(() => {
+    if (!activityDetail || !selectedActivity) {
+      return { hrSeconds: [0, 0, 0, 0, 0], paceSeconds: [0, 0, 0, 0, 0] };
+    }
+    return computeTrackpointZones(
+      activityDetail.trackpoints,
+      selectedActivity.sport,
+      settings.zones
+    );
+  }, [activityDetail, selectedActivity, settings.zones]);
+
+  const hasDetailPaceZones = useMemo(
+    () =>
+      Boolean(selectedActivity && isRunningSport(selectedActivity.sport)) &&
+      detailZones.paceSeconds.some((v) => v > 0),
+    [selectedActivity, detailZones]
+  );
+
+  useEffect(() => {
+    if (!hasDetailPaceZones && detailZoneMode === "pace") {
+      setDetailZoneMode("hr");
+    }
+  }, [hasDetailPaceZones, detailZoneMode]);
+
+  useEffect(() => {
+    if (activities.length === 0) {
+      setAggregateZones(null);
+      return;
+    }
+    invoke<AggregateZoneDistribution>("get_aggregate_zones", { daysBack: zoneDaysBack })
+      .then(setAggregateZones)
+      .catch(() => {});
+  }, [zoneDaysBack, activities.length, settings.zones]);
 
   const chartData = useMemo(() => {
     if (!activityDetail) return [];
@@ -1482,6 +1535,76 @@ export default function App() {
               </div>
             )}
 
+            {activities.length > 0 && (
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div className="collapsible-head">
+                  <button
+                    type="button"
+                    className="collapsible-toggle"
+                    onClick={() => setZoneSummaryOpen((o) => !o)}
+                    aria-expanded={zoneSummaryOpen}
+                  >
+                    {zoneSummaryOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    <strong>Zone Distribution</strong>
+                    <span className="muted tabular" style={{ fontWeight: 400 }}>
+                      {zoneSummaryMode === "hr"
+                        ? `${aggregateZones?.hr_activity_count ?? 0} HR activities`
+                        : `${aggregateZones?.pace_activity_count ?? 0} running activities`}
+                      {" · "}past {zoneDaysBack}d
+                    </span>
+                  </button>
+                  {zoneSummaryOpen && (
+                    <div className="row" style={{ gap: 6 }}>
+                      <div className="tabs">
+                        {([7, 30, 90] as const).map((d) => (
+                          <button
+                            key={d}
+                            className={`tab ${zoneDaysBack === d ? "active" : ""}`}
+                            onClick={() => setZoneDaysBack(d)}
+                          >
+                            {d}d
+                          </button>
+                        ))}
+                      </div>
+                      <div className="tabs">
+                        <button
+                          className={`tab ${zoneSummaryMode === "hr" ? "active" : ""}`}
+                          onClick={() => setZoneSummaryMode("hr")}
+                        >
+                          HR
+                        </button>
+                        <button
+                          className={`tab ${zoneSummaryMode === "pace" ? "active" : ""}`}
+                          onClick={() => setZoneSummaryMode("pace")}
+                        >
+                          Pace
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {zoneSummaryOpen && (
+                  <ZoneDistributionBars
+                    mode={zoneSummaryMode}
+                    seconds={
+                      zoneSummaryMode === "hr"
+                        ? aggregateZones?.hr_seconds ?? [0, 0, 0, 0, 0]
+                        : aggregateZones?.pace_seconds ?? [0, 0, 0, 0, 0]
+                    }
+                    zones={settings.zones}
+                    units={settings.units}
+                    showIntensitySplit
+                    emptyMessage={
+                      zoneSummaryMode === "hr"
+                        ? `No heart rate samples archived in the past ${zoneDaysBack} days.`
+                        : `No running pace samples archived in the past ${zoneDaysBack} days.`
+                    }
+                  />
+                )}
+              </div>
+            )}
+
             <div className="split-grid">
               <div className="list split-list-scroll">
                 {activities.length > 0 && (
@@ -1806,6 +1929,41 @@ export default function App() {
                             </LineChart>
                           </ResponsiveContainer>
                         </div>
+                      </div>
+                    )}
+
+                    {(detailZones.hrSeconds.some((v) => v > 0) || hasDetailPaceZones) && (
+                      <div className="detail-zones-block">
+                        <div className="row" style={{ justifyContent: "space-between" }}>
+                          <strong style={{ fontSize: 13 }}>Time in Zones</strong>
+                          {hasDetailPaceZones && (
+                            <div className="tabs">
+                              <button
+                                className={`tab ${detailZoneMode === "hr" ? "active" : ""}`}
+                                onClick={() => setDetailZoneMode("hr")}
+                              >
+                                HR
+                              </button>
+                              <button
+                                className={`tab ${detailZoneMode === "pace" ? "active" : ""}`}
+                                onClick={() => setDetailZoneMode("pace")}
+                              >
+                                Pace
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <ZoneDistributionBars
+                          mode={hasDetailPaceZones ? detailZoneMode : "hr"}
+                          seconds={
+                            hasDetailPaceZones && detailZoneMode === "pace"
+                              ? detailZones.paceSeconds
+                              : detailZones.hrSeconds
+                          }
+                          zones={settings.zones}
+                          units={settings.units}
+                          emptyMessage="No zone samples recorded for this activity."
+                        />
                       </div>
                     )}
 
@@ -2211,6 +2369,16 @@ export default function App() {
                 Launch Blaze automatically at login
               </label>
             </div>
+
+            <TrainingZonesCard
+              zones={settings.zones}
+              units={settings.units}
+              hasIntervalsKey={hasKey}
+              onSaveZones={async (nextZones, toastMsg) => {
+                await persistSettings({ ...settings, zones: nextZones }, toastMsg);
+              }}
+              onToast={showToast}
+            />
 
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div className="row" style={{ justifyContent: "space-between" }}>

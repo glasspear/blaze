@@ -1226,3 +1226,107 @@ fn gear_crud_default_sport_auto_assign_and_wear_totals() {
     assert_eq!(acts.len(), 2);
     assert!(acts.iter().all(|a| a.gear_id.is_none()));
 }
+
+#[test]
+fn training_zones_compute_cache_invalidation_and_intervals_parser() {
+    use blaze_core::archive::{
+        compute_activity_zones, hr_zones_from_lthr, hr_zones_from_max_hr,
+        pace_zones_from_threshold, TrainingZones,
+    };
+    use blaze_core::providers::intervals::parse_intervals_athlete_zones;
+
+    // Presets produce strictly monotonic boundaries
+    assert_eq!(hr_zones_from_max_hr(200), [120, 140, 160, 180]);
+    assert_eq!(hr_zones_from_lthr(170), [138, 151, 160, 170]);
+    let pace = pace_zones_from_threshold(270);
+    assert!(pace[0] > pace[1] && pace[1] > pace[2] && pace[2] > pace[3]);
+
+    let zones = TrainingZones::default();
+    let t0 = Utc::now();
+    let pts = vec![
+        TrackPoint {
+            timestamp: Some(t0),
+            elapsed_s: 0.0,
+            lat: None,
+            lon: None,
+            distance_m: Some(0.0),
+            speed_mps: Some(2.8), // ~5:57/km -> Z1 pace
+            altitude_m: None,
+            hr: Some(130), // Z1 HR
+            cadence: None,
+        },
+        TrackPoint {
+            timestamp: Some(t0 + chrono::Duration::seconds(10)),
+            elapsed_s: 10.0,
+            lat: None,
+            lon: None,
+            distance_m: Some(30.0),
+            speed_mps: Some(3.75), // ~4:27/km -> Z5 pace
+            altitude_m: None,
+            hr: Some(175), // Z5 HR
+            cadence: None,
+        },
+    ];
+
+    let run_z = compute_activity_zones(&pts, "running", &zones);
+    assert_eq!(run_z.hr_seconds, [10, 0, 0, 0, 10]);
+    assert_eq!(run_z.pace_seconds, [10, 0, 0, 0, 10]);
+
+    // Non-running activity ignores pace zones
+    let bike_z = compute_activity_zones(&pts, "cycling", &zones);
+    assert_eq!(bike_z.hr_seconds, [10, 0, 0, 0, 10]);
+    assert_eq!(bike_z.pace_seconds, [0, 0, 0, 0, 0]);
+
+    // Aggregate cache computes and invalidates cleanly when zones change
+    let data_dir = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+    let fit_bytes = build_sample_activity_fit();
+    let added = store
+        .ingest_fit_bytes(&fit_bytes, "test.fit", "Sample Run")
+        .unwrap()
+        .unwrap();
+    let act_date = chrono::DateTime::parse_from_rfc3339(added.started_at.as_deref().unwrap())
+        .unwrap()
+        .date_naive();
+    let agg1 = store.aggregate_zones(30, act_date).unwrap();
+    assert_eq!(agg1.hr_activity_count, 1);
+    assert!(agg1.hr_seconds.iter().sum::<u64>() > 0);
+
+    // Changing HR thresholds forces recompute under new signature
+    let mut settings = store.get_settings().unwrap();
+    settings.zones.hr_zones = [200, 210, 220, 230];
+    store.save_settings(&settings).unwrap();
+    let agg2 = store.aggregate_zones(30, act_date).unwrap();
+    assert_eq!(agg2.hr_seconds[0], agg2.hr_seconds.iter().sum::<u64>());
+
+    // Intervals.icu sportSettings parser
+    let profile = json!({
+        "id": "i123",
+        "sportSettings": [
+            {
+                "types": ["Ride"],
+                "max_hr": 185,
+                "lthr": 165,
+                "hr_zones": [130, 145, 155, 165, 185]
+            },
+            {
+                "types": ["Run", "VirtualRun"],
+                "max_hr": 196,
+                "lthr": 176,
+                "hr_zones": [149, 158, 166, 176, 181, 186, 196],
+                "threshold_pace": 3.846,
+                "pace_zones": [77.5, 87.7, 94.3, 100.0, 103.4, 111.5, 999.0]
+            }
+        ]
+    });
+    let parsed = parse_intervals_athlete_zones(&profile).unwrap();
+    assert_eq!(parsed.hr_max, 196);
+    assert_eq!(parsed.hr_lthr, 176);
+    assert_eq!(parsed.hr_zones, [149, 158, 166, 176]);
+    assert_eq!(parsed.threshold_pace_sec_per_km, 260);
+    assert!(
+        parsed.pace_zones_sec_per_km[0] > parsed.pace_zones_sec_per_km[1]
+            && parsed.pace_zones_sec_per_km[1] > parsed.pace_zones_sec_per_km[2]
+            && parsed.pace_zones_sec_per_km[2] > parsed.pace_zones_sec_per_km[3]
+    );
+}

@@ -29,6 +29,22 @@ export interface WatchStatus {
 export type ThemeMode = "system" | "dark" | "light";
 export type AccentColor = "pine" | "alpine" | "violet" | "teal" | "orange" | "red";
 
+export interface TrainingZones {
+  hr_max: number;
+  hr_lthr: number;
+  hr_zones: [number, number, number, number];
+  threshold_pace_sec_per_km: number;
+  pace_zones_sec_per_km: [number, number, number, number];
+}
+
+export interface AggregateZoneDistribution {
+  days_back: number;
+  hr_seconds: [number, number, number, number, number];
+  pace_seconds: [number, number, number, number, number];
+  hr_activity_count: number;
+  pace_activity_count: number;
+}
+
 export interface AppSettings {
   units: "km" | "mi";
   sync_days_ahead: number;
@@ -41,6 +57,7 @@ export interface AppSettings {
   accent_color: AccentColor;
   auto_sync_on_connect: boolean;
   week_starts_on: "monday" | "sunday";
+  zones: TrainingZones;
 }
 
 export interface PullRemoteReport {
