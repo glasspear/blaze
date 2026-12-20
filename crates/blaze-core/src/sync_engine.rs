@@ -12,6 +12,7 @@ use crate::fit::model::WorkoutProgram;
 use crate::fit::workout_reader::decode_workout;
 use crate::fit::workout_writer::{encode_workout, encode_workout_with_timestamp};
 use crate::providers::{PlannedWorkout, SmashrunProvider, TrainingProvider};
+use crate::routes::{compile_uroute, RouteSyncReport};
 use crate::transport::WatchTransport;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +42,9 @@ pub struct SyncReport {
     pub workouts_removed: usize,
     pub apps_synced: usize,
     pub app_records_ingested: usize,
+    pub routes_pushed: usize,
+    pub routes_unchanged: usize,
+    pub routes_removed: usize,
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
 }
@@ -623,6 +627,94 @@ pub async fn sync_all_with_smashrun(
         }
     }
 
+    // 4. Sync enabled `.uroute` files to `/Apps/SharedData/routes/`
+    match sync_routes(transport, store) {
+        Ok(rr) => {
+            report.routes_pushed = rr.pushed;
+            report.routes_unchanged = rr.unchanged;
+            report.routes_removed = rr.removed;
+            report.warnings.extend(rr.warnings);
+        }
+        Err(e) => report.warnings.push(format!("Route sync: {e}")),
+    }
+
     let _ = Local::now(); // explicit local date reference
+    Ok(report)
+}
+
+const WATCH_ROUTES_DIR: &str = "/Apps/SharedData/routes";
+const MANAGED_ROUTES_MANIFEST: &str = "/Apps/SharedData/routes/.blaze_managed.json";
+
+/// Compile and sync enabled routes as compact `.uroute` binaries into `/Apps/SharedData/routes/`.
+/// Unmanaged files in that directory are left untouched.
+pub fn sync_routes(
+    transport: &dyn WatchTransport,
+    store: &ArchiveStore,
+) -> Result<RouteSyncReport> {
+    let mut report = RouteSyncReport::default();
+    let synced = store.list_synced_routes_detail()?;
+
+    // Load previously managed filenames (if present).
+    let prev_managed: HashSet<String> = transport
+        .read_file(MANAGED_ROUTES_MANIFEST)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default();
+
+    if synced.is_empty() && prev_managed.is_empty() {
+        return Ok(report);
+    }
+
+    transport.mkdir_all(WATCH_ROUTES_DIR)?;
+
+    let mut active_files: HashSet<String> = HashSet::new();
+    for route in &synced {
+        let file_name = format!("{}.uroute", route.summary.slug);
+        let watch_path = format!("{WATCH_ROUTES_DIR}/{file_name}");
+        let bytes = match compile_uroute(route) {
+            Ok(b) => b,
+            Err(e) => {
+                report
+                    .warnings
+                    .push(format!("Compile route '{}': {e}", route.summary.name));
+                continue;
+            }
+        };
+
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(&bytes);
+        let local_crc = hasher.finalize();
+        let local_len = bytes.len() as u64;
+
+        let needs_write = match transport.digest_crc32(&watch_path) {
+            Ok((remote_len, remote_crc)) => remote_len != local_len || remote_crc != local_crc,
+            Err(_) => true,
+        };
+
+        active_files.insert(file_name);
+        if needs_write {
+            transport.write_file(&watch_path, &bytes)?;
+            report.pushed += 1;
+        } else {
+            report.unchanged += 1;
+        }
+    }
+
+    // Remove `.uroute` files previously managed by Blaze that were unchecked or deleted.
+    for old_file in &prev_managed {
+        if !active_files.contains(old_file) {
+            let old_path = format!("{WATCH_ROUTES_DIR}/{old_file}");
+            if transport.delete_file(&old_path).is_ok() {
+                report.removed += 1;
+            }
+        }
+    }
+
+    let mut manifest_list: Vec<String> = active_files.into_iter().collect();
+    manifest_list.sort();
+    let manifest_bytes = serde_json::to_vec(&manifest_list)?;
+    transport.write_file(MANAGED_ROUTES_MANIFEST, &manifest_bytes)?;
+
     Ok(report)
 }

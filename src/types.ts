@@ -105,6 +105,9 @@ export interface SyncReport {
   workouts_removed: number;
   apps_synced: number;
   app_records_ingested: number;
+  routes_pushed: number;
+  routes_unchanged: number;
+  routes_removed: number;
   warnings: string[];
   errors: string[];
 }
@@ -367,6 +370,75 @@ export interface GearInput {
   default_sport: GearSport | null;
   retired: boolean;
   notes: string;
+}
+
+export type TurnType =
+  | "straight"
+  | "slight_left"
+  | "left"
+  | "sharp_left"
+  | "slight_right"
+  | "right"
+  | "sharp_right"
+  | "u_turn"
+  | "summit"
+  | "water"
+  | "info"
+  | "finish";
+
+export type OsmRoadClass = "path" | "minor" | "major" | "waterway";
+
+export interface RoutePoint {
+  lat: number;
+  lon: number;
+  ele_m: number | null;
+  cum_dist_m: number;
+}
+
+export interface RouteCue {
+  dist_m: number;
+  lat: number;
+  lon: number;
+  track_idx: number;
+  turn_type: TurnType;
+  text: string;
+  from_course_point: boolean;
+}
+
+export interface OsmRoadSegment {
+  name: string | null;
+  class: OsmRoadClass;
+  points: [number, number][];
+}
+
+export interface StoredRouteSummary {
+  id: string;
+  slug: string;
+  name: string;
+  source_format: string;
+  distance_m: number;
+  ascent_m: number;
+  descent_m: number;
+  cue_count: number;
+  road_segment_count: number;
+  has_course_points: boolean;
+  osm_status: string;
+  sync_to_watch: boolean;
+  created_at: string;
+}
+
+export interface StoredRouteDetail {
+  summary: StoredRouteSummary;
+  points: RoutePoint[];
+  cues: RouteCue[];
+  roads: OsmRoadSegment[];
+}
+
+export interface RouteSyncReport {
+  pushed: number;
+  unchanged: number;
+  removed: number;
+  warnings: string[];
 }
 
 export interface WeeklyTotal {

@@ -13,6 +13,7 @@ import {
   Download,
   Footprints,
   LayoutGrid,
+  Navigation,
   RefreshCw,
   Search,
   Settings,
@@ -37,6 +38,7 @@ import { AppDashboard } from "./components/AppDashboard";
 import { BlazeLogo } from "./components/BlazeLogo";
 import { GearView } from "./components/GearView";
 import { RouteMap } from "./components/RouteMap";
+import { RoutesView } from "./components/RoutesView";
 import { TrainingCalendar } from "./components/TrainingCalendar";
 import { TrainingZonesCard } from "./components/TrainingZonesCard";
 import { ZoneDistributionBars } from "./components/ZoneDistributionBars";
@@ -81,7 +83,7 @@ import {
   localTodayIso,
 } from "./utils/format";
 
-type View = "calendar" | "workouts" | "activities" | "gear" | "apps" | "devtools" | "settings";
+type View = "calendar" | "workouts" | "routes" | "activities" | "gear" | "apps" | "devtools" | "settings";
 
 const DEFAULT_SETTINGS: AppSettings = {
   units: "km",
@@ -370,9 +372,13 @@ export default function App() {
       }
       const appMsg =
         rep.apps_synced > 0 ? ` · ${rep.apps_synced} app(s) (${rep.app_records_ingested} rec)` : "";
+      const routeMsg =
+        rep.routes_pushed > 0 || rep.routes_removed > 0
+          ? ` · Routes +${rep.routes_pushed}/-${rep.routes_removed}`
+          : "";
       showToast(
         rep.errors.length ? "err" : "ok",
-        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}${appMsg}`
+        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}${appMsg}${routeMsg}`
       );
     } catch (e) {
       showToast("err", String(e));
@@ -972,6 +978,12 @@ export default function App() {
             onClick={() => setView("workouts")}
           >
             <CalendarDays size={16} /> Workouts
+          </button>
+          <button
+            className={`nav-btn ${view === "routes" ? "active" : ""}`}
+            onClick={() => setView("routes")}
+          >
+            <Navigation size={16} /> Routes
           </button>
           <button
             className={`nav-btn ${view === "activities" ? "active" : ""}`}
@@ -2047,6 +2059,16 @@ export default function App() {
               </div>
             </div>
           </>
+        )}
+
+        {view === "routes" && (
+          <RoutesView
+            units={settings.units}
+            theme={effectiveTheme}
+            accentHex={accentHex}
+            watchConnected={watchConnected}
+            onToast={showToast}
+          />
         )}
 
         {view === "gear" && (

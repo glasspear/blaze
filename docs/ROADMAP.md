@@ -13,6 +13,7 @@ All phases target **stock UNA Watch firmware** — zero firmware flashing requir
 - **Blaze Companion Protocol v1 (Watch App Dashboards):** Auto-discovery and trend dashboards (`kpi_row`, `state_strip`, `line_chart`, `bar_chart`, `quadrant`, `calendar_heatmap`, `table`) plus CSV/JSON export for third-party UNA Watch apps (e.g., Mend recovery & training load).
 - **USB Serial Dev Tools:** Pure Rust `dev` console client (`dev apps`, `dev launch/stop`, `dev mem`, live logs, safe `.uapp` sideloader).
 - **Desktop Polish & CI/CD:** Dark/Light/System themes + 6 accent schemes, owner-only `0600` local `SecretStore`, Launch at Login, auto-sync on USB plug-in, cross-platform CI (macOS, Linux, Windows), and automated rolling `dev` / `v*` GitHub Releases.
+- **RunGo Routes, Offline OSM Maps & Turn-by-Turn (`Blaze Run`):** Dedicated `Routes` tab importing RunGo TCX (preserving custom `<CoursePoint>` turn prompts) and GPX courses, Overpass API OSM road/trail/waterway corridor caching with offline fallback, automatic turn cue synthesis with street names, compact binary `.uroute` v1 compiler & CRC32-checked USB/BLE sync to `/Apps/SharedData/routes/`, paired with the `Blaze Run` companion watch app (`C50AB15D9FDC197B`, forked from `una-sdk/Examples/Apps/RunLVGL`) featuring heading-up vector maps, turn & off-course popups, Auto-Zoom + manual override, and silent-by-default buzzer with distinct haptic turn patterns.
 
 ## P1 — Training Hub Analytics & Providers
 - **Interactive Hover-Linked Map, Elevation & Interval Slicing** ([#27](https://github.com/glasspear/blaze/issues/27)) — Synced map cursor on chart hover, elevation profile, and drag-select interval stats.
@@ -29,8 +30,3 @@ All phases target **stock UNA Watch firmware** — zero firmware flashing requir
 ## P3 — Data-Driven Custom Watch Face ([#11](https://github.com/glasspear/blaze/issues/11))
 - Single sideloaded `APP_TYPE "Clockface"` `.uapp` reading `face.json`
 - Watch Face Designer tab in Blaze (tweak layouts, colors, and data slots without recompiling)
-
-## P4 — RunGo Routes, Offline OSM Maps & Turn-by-Turn ([#10](https://github.com/glasspear/blaze/issues/10))
-- Import RunGo TCX (preserving custom `<CoursePoint>` turn prompts) and GPX
-- Local OpenStreetMap road corridor clipping into compact binary `.uroute` files in `/Apps/SharedData/routes/`
-- Heading-up route map + directional buzzer/vibro turn cues in the custom Run `.uapp`

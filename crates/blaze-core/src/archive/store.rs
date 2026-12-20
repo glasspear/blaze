@@ -341,6 +341,24 @@ impl ArchiveStore {
                 pace_z4_s INTEGER NOT NULL,
                 pace_z5_s INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS routes (
+                id TEXT PRIMARY KEY,
+                slug TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                source_format TEXT NOT NULL,
+                distance_m REAL NOT NULL,
+                ascent_m REAL NOT NULL,
+                descent_m REAL NOT NULL,
+                cue_count INTEGER NOT NULL,
+                road_segment_count INTEGER NOT NULL,
+                has_course_points INTEGER NOT NULL DEFAULT 0,
+                osm_status TEXT NOT NULL DEFAULT 'none',
+                sync_to_watch INTEGER NOT NULL DEFAULT 1,
+                track_json TEXT NOT NULL,
+                cues_json TEXT NOT NULL,
+                roads_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             ",
         )?;
         self.migrate_gear_column()?;
@@ -2007,6 +2025,242 @@ impl ArchiveStore {
             }
         }
 
+        Ok(out)
+    }
+
+    // --- Planned Routes (`.uroute` watch navigation) -------------------------
+
+    fn unique_route_slug(&self, base_name: &str) -> Result<String> {
+        let base = crate::routes::slugify_route_name(base_name);
+        let mut candidate = base.clone();
+        let mut suffix = 2u32;
+        loop {
+            let exists: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM routes WHERE slug = ?1",
+                    params![candidate],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Ok(candidate);
+            }
+            candidate = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+    }
+
+    pub fn save_route(
+        &self,
+        parsed: &crate::routes::ParsedRoute,
+        cues: &[crate::routes::RouteCue],
+        roads: &[crate::routes::OsmRoadSegment],
+        osm_status: &str,
+    ) -> Result<crate::routes::StoredRouteDetail> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let slug = self.unique_route_slug(&parsed.name)?;
+        let now = Utc::now().to_rfc3339();
+        let track_json = serde_json::to_string(&parsed.points)?;
+        let cues_json = serde_json::to_string(cues)?;
+        let roads_json = serde_json::to_string(roads)?;
+
+        self.conn.execute(
+            "INSERT INTO routes (
+                id, slug, name, source_format, distance_m, ascent_m, descent_m,
+                cue_count, road_segment_count, has_course_points, osm_status,
+                sync_to_watch, track_json, cues_json, roads_json, created_at
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,?12,?13,?14,?15)",
+            params![
+                id,
+                slug,
+                parsed.name,
+                parsed.source_format,
+                parsed.distance_m,
+                parsed.ascent_m,
+                parsed.descent_m,
+                cues.len() as i64,
+                roads.len() as i64,
+                if parsed.has_course_points { 1 } else { 0 },
+                osm_status,
+                track_json,
+                cues_json,
+                roads_json,
+                now,
+            ],
+        )?;
+
+        Ok(crate::routes::StoredRouteDetail {
+            summary: crate::routes::StoredRouteSummary {
+                id,
+                slug,
+                name: parsed.name.clone(),
+                source_format: parsed.source_format.clone(),
+                distance_m: parsed.distance_m,
+                ascent_m: parsed.ascent_m,
+                descent_m: parsed.descent_m,
+                cue_count: cues.len(),
+                road_segment_count: roads.len(),
+                has_course_points: parsed.has_course_points,
+                osm_status: osm_status.to_string(),
+                sync_to_watch: true,
+                created_at: now,
+            },
+            points: parsed.points.clone(),
+            cues: cues.to_vec(),
+            roads: roads.to_vec(),
+        })
+    }
+
+    pub fn list_routes(&self) -> Result<Vec<crate::routes::StoredRouteSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, slug, name, source_format, distance_m, ascent_m, descent_m,
+                    cue_count, road_segment_count, has_course_points, osm_status,
+                    sync_to_watch, created_at
+             FROM routes
+             ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(crate::routes::StoredRouteSummary {
+                    id: r.get(0)?,
+                    slug: r.get(1)?,
+                    name: r.get(2)?,
+                    source_format: r.get(3)?,
+                    distance_m: r.get(4)?,
+                    ascent_m: r.get(5)?,
+                    descent_m: r.get(6)?,
+                    cue_count: r.get::<_, i64>(7)? as usize,
+                    road_segment_count: r.get::<_, i64>(8)? as usize,
+                    has_course_points: r.get::<_, i64>(9)? != 0,
+                    osm_status: r.get(10)?,
+                    sync_to_watch: r.get::<_, i64>(11)? != 0,
+                    created_at: r.get(12)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_route_detail(&self, id: &str) -> Result<crate::routes::StoredRouteDetail> {
+        let (summary, track_json, cues_json, roads_json): (
+            crate::routes::StoredRouteSummary,
+            String,
+            String,
+            String,
+        ) = self
+            .conn
+            .query_row(
+                "SELECT id, slug, name, source_format, distance_m, ascent_m, descent_m,
+                        cue_count, road_segment_count, has_course_points, osm_status,
+                        sync_to_watch, created_at, track_json, cues_json, roads_json
+                 FROM routes
+                 WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok((
+                        crate::routes::StoredRouteSummary {
+                            id: r.get(0)?,
+                            slug: r.get(1)?,
+                            name: r.get(2)?,
+                            source_format: r.get(3)?,
+                            distance_m: r.get(4)?,
+                            ascent_m: r.get(5)?,
+                            descent_m: r.get(6)?,
+                            cue_count: r.get::<_, i64>(7)? as usize,
+                            road_segment_count: r.get::<_, i64>(8)? as usize,
+                            has_course_points: r.get::<_, i64>(9)? != 0,
+                            osm_status: r.get(10)?,
+                            sync_to_watch: r.get::<_, i64>(11)? != 0,
+                            created_at: r.get(12)?,
+                        },
+                        r.get(13)?,
+                        r.get(14)?,
+                        r.get(15)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| crate::error::BlazeError::NotFound(format!("Route '{id}' not found")))?;
+
+        let points = serde_json::from_str(&track_json)?;
+        let cues = serde_json::from_str(&cues_json)?;
+        let roads = serde_json::from_str(&roads_json)?;
+
+        Ok(crate::routes::StoredRouteDetail {
+            summary,
+            points,
+            cues,
+            roads,
+        })
+    }
+
+    pub fn set_route_sync(&self, id: &str, sync_to_watch: bool) -> Result<()> {
+        let affected = self.conn.execute(
+            "UPDATE routes SET sync_to_watch = ?2 WHERE id = ?1",
+            params![id, if sync_to_watch { 1 } else { 0 }],
+        )?;
+        if affected == 0 {
+            return Err(crate::error::BlazeError::NotFound(format!(
+                "Route '{id}' not found"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn update_route_osm(
+        &self,
+        id: &str,
+        roads: &[crate::routes::OsmRoadSegment],
+        osm_status: &str,
+        cues: &[crate::routes::RouteCue],
+    ) -> Result<crate::routes::StoredRouteDetail> {
+        let roads_json = serde_json::to_string(roads)?;
+        let cues_json = serde_json::to_string(cues)?;
+        let affected = self.conn.execute(
+            "UPDATE routes
+             SET roads_json = ?2, road_segment_count = ?3, osm_status = ?4,
+                 cues_json = ?5, cue_count = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                roads_json,
+                roads.len() as i64,
+                osm_status,
+                cues_json,
+                cues.len() as i64,
+            ],
+        )?;
+        if affected == 0 {
+            return Err(crate::error::BlazeError::NotFound(format!(
+                "Route '{id}' not found"
+            )));
+        }
+        self.get_route_detail(id)
+    }
+
+    pub fn delete_route(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM routes WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn list_synced_routes_detail(&self) -> Result<Vec<crate::routes::StoredRouteDetail>> {
+        let ids: Vec<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id FROM routes WHERE sync_to_watch = 1 ORDER BY created_at DESC",
+            )?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows
+        };
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Ok(detail) = self.get_route_detail(&id) {
+                out.push(detail);
+            }
+        }
         Ok(out)
     }
 }

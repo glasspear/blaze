@@ -20,11 +20,15 @@ use blaze_core::providers::{
     ProviderAccount, SmashrunProvider, SmashrunPullReport, SmashrunTokens, TrainingProvider,
     DEFAULT_REDIRECT_PORT,
 };
+use blaze_core::routes::{
+    fetch_osm_corridor, parse_route_file, synthesize_turn_cues, RouteSyncReport, StoredRouteDetail,
+    StoredRouteSummary, DEFAULT_CORRIDOR_M,
+};
 use blaze_core::sync_engine::{
     list_watch_workouts, preview_intervals_workouts as core_preview_intervals,
     pull_intervals_activities as core_pull_intervals, push_local_workout_fit,
     refresh_planned_workouts_range as core_refresh_planned_workouts_range, sync_all_with_smashrun,
-    PullRemoteReport, SyncReport, WatchWorkoutItem,
+    sync_routes as core_sync_routes, PullRemoteReport, SyncReport, WatchWorkoutItem,
 };
 use blaze_core::transport::usb_serial::{
     find_watch_serial_ports, install_uapp_to_drive, InstallResult, InstalledApp, WatchDevInfo,
@@ -974,6 +978,101 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+fn list_routes(state: State<'_, AppState>) -> Result<Vec<StoredRouteSummary>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.list_routes().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_route_detail(id: String, state: State<'_, AppState>) -> Result<StoredRouteDetail, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.get_route_detail(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_route_file(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<StoredRouteDetail, String> {
+    let p = PathBuf::from(&path);
+    let file_name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "route.tcx".to_string());
+    let bytes = std::fs::read(&p).map_err(|e| format!("Failed to read route file: {e}"))?;
+    let parsed = parse_route_file(&file_name, &bytes).map_err(|e| e.to_string())?;
+
+    // Fetch surrounding OSM road corridor; gracefully fall back to breadcrumb-only if offline.
+    let (roads, osm_status) = match fetch_osm_corridor(&parsed.points, DEFAULT_CORRIDOR_M).await {
+        Ok(segs) if !segs.is_empty() => (segs, "cached"),
+        Ok(_) => (Vec::new(), "none"),
+        Err(_) => (Vec::new(), "offline"),
+    };
+
+    let cues = if parsed.has_course_points {
+        parsed.cues.clone()
+    } else {
+        synthesize_turn_cues(&parsed.points, &roads)
+    };
+
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .save_route(&parsed, &cues, &roads, osm_status)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn refresh_route_osm(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<StoredRouteDetail, String> {
+    let existing = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.get_route_detail(&id).map_err(|e| e.to_string())?
+    };
+
+    let roads = fetch_osm_corridor(&existing.points, DEFAULT_CORRIDOR_M)
+        .await
+        .map_err(|e| format!("Overpass fetch failed: {e}"))?;
+    let osm_status = if roads.is_empty() { "none" } else { "cached" };
+    let cues = if existing.summary.has_course_points {
+        existing.cues.clone()
+    } else {
+        synthesize_turn_cues(&existing.points, &roads)
+    };
+
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .update_route_osm(&id, &roads, osm_status, &cues)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_route_sync(
+    id: String,
+    sync_to_watch: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .set_route_sync(&id, sync_to_watch)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_route(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.delete_route(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn sync_routes_now(state: State<'_, AppState>) -> Result<RouteSyncReport, String> {
+    let transport = active_transport(&state)?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    core_sync_routes(transport.as_ref(), &store).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
@@ -1071,6 +1170,13 @@ pub fn run() {
             set_activity_gear,
             get_aggregate_zones,
             pull_intervals_zones,
+            list_routes,
+            get_route_detail,
+            import_route_file,
+            refresh_route_osm,
+            set_route_sync,
+            delete_route,
+            sync_routes_now,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");
