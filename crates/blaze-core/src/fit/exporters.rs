@@ -155,12 +155,12 @@ pub fn import_tcx(xml: &str, fallback_name: &str) -> Result<ParsedActivity> {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 let local = name.rsplit(':').next().unwrap_or(&name).to_string();
                 if local == "Activity" {
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"Sport" {
-                            sport = String::from_utf8_lossy(&attr.value).to_lowercase();
+                        if attr.key.as_ref() == "Sport" {
+                            sport = attr.value.to_lowercase();
                         }
                     }
                 } else if local == "Trackpoint" {
@@ -181,8 +181,9 @@ pub fn import_tcx(xml: &str, fallback_name: &str) -> Result<ParsedActivity> {
                 current_tag = local;
             }
             Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
-                let local = name.rsplit(':').next().unwrap_or(&name);
+                let name_val = e.name();
+                let name = name_val.as_ref();
+                let local = name.rsplit(':').next().unwrap_or(name);
                 if local == "Trackpoint" {
                     if let Some(mut tp) = current_tp.take() {
                         if started_at.is_none() {
@@ -199,10 +200,7 @@ pub fn import_tcx(xml: &str, fallback_name: &str) -> Result<ParsedActivity> {
                 current_tag.clear();
             }
             Ok(Event::Text(t)) => {
-                let text = t
-                    .unescape()
-                    .map_err(|e| BlazeError::Xml(e.to_string()))?
-                    .into_owned();
+                let text = t.xml10_content().into_owned();
                 if let Some(ref mut tp) = current_tp {
                     match current_tag.as_str() {
                         "Time" => {
@@ -299,8 +297,9 @@ pub fn import_gpx(xml: &str, fallback_name: &str) -> Result<ParsedActivity> {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let raw = String::from_utf8_lossy(e.name().as_ref()).to_string();
-                let local = raw.rsplit(':').next().unwrap_or(&raw).to_string();
+                let raw_val = e.name();
+                let raw = raw_val.as_ref();
+                let local = raw.rsplit(':').next().unwrap_or(raw).to_string();
                 if local == "trk" {
                     in_trk = true;
                 } else if local == "trkpt" {
@@ -308,8 +307,8 @@ pub fn import_gpx(xml: &str, fallback_name: &str) -> Result<ParsedActivity> {
                     let mut lon = None;
                     for attr in e.attributes().flatten() {
                         match attr.key.as_ref() {
-                            b"lat" => lat = String::from_utf8_lossy(&attr.value).parse().ok(),
-                            b"lon" => lon = String::from_utf8_lossy(&attr.value).parse().ok(),
+                            "lat" => lat = attr.value.parse().ok(),
+                            "lon" => lon = attr.value.parse().ok(),
                             _ => {}
                         }
                     }
@@ -328,15 +327,16 @@ pub fn import_gpx(xml: &str, fallback_name: &str) -> Result<ParsedActivity> {
                 current_tag = local;
             }
             Ok(Event::Empty(e)) => {
-                let raw = String::from_utf8_lossy(e.name().as_ref()).to_string();
-                let local = raw.rsplit(':').next().unwrap_or(&raw);
+                let raw_val = e.name();
+                let raw = raw_val.as_ref();
+                let local = raw.rsplit(':').next().unwrap_or(raw);
                 if local == "trkpt" {
                     let mut lat = None;
                     let mut lon = None;
                     for attr in e.attributes().flatten() {
                         match attr.key.as_ref() {
-                            b"lat" => lat = String::from_utf8_lossy(&attr.value).parse().ok(),
-                            b"lon" => lon = String::from_utf8_lossy(&attr.value).parse().ok(),
+                            "lat" => lat = attr.value.parse().ok(),
+                            "lon" => lon = attr.value.parse().ok(),
                             _ => {}
                         }
                     }
@@ -354,8 +354,9 @@ pub fn import_gpx(xml: &str, fallback_name: &str) -> Result<ParsedActivity> {
                 }
             }
             Ok(Event::End(e)) => {
-                let raw = String::from_utf8_lossy(e.name().as_ref()).to_string();
-                let local = raw.rsplit(':').next().unwrap_or(&raw);
+                let raw_val = e.name();
+                let raw = raw_val.as_ref();
+                let local = raw.rsplit(':').next().unwrap_or(raw);
                 if local == "trkpt" {
                     if let Some(tp) = current_tp.take() {
                         trackpoints.push(tp);
@@ -366,10 +367,7 @@ pub fn import_gpx(xml: &str, fallback_name: &str) -> Result<ParsedActivity> {
                 current_tag.clear();
             }
             Ok(Event::Text(t)) => {
-                let text = t
-                    .unescape()
-                    .map_err(|e| BlazeError::Xml(e.to_string()))?
-                    .into_owned();
+                let text = t.xml10_content().into_owned();
                 if let Some(ref mut tp) = current_tp {
                     match current_tag.as_str() {
                         "time" => {

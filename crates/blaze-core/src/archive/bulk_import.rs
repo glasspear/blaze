@@ -207,7 +207,10 @@ fn import_zip(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
         let Ok(entry) = archive.by_index(i) else {
             continue;
         };
-        let name = entry.name().to_string();
+        let Ok(name_cow) = entry.name() else {
+            continue;
+        };
+        let name = name_cow.into_owned();
         if entry.is_dir() || !is_safe_archive_entry(&name) {
             continue;
         }
@@ -242,7 +245,13 @@ fn import_zip(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
                 continue;
             }
         };
-        let name = entry.name().to_string();
+        let name = match entry.name() {
+            Ok(n) => n.into_owned(),
+            Err(e) => {
+                report.errors.push(format!("Zip entry #{i} name: {e}"));
+                continue;
+            }
+        };
         if entry.is_dir() {
             continue;
         }
