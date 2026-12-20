@@ -86,7 +86,7 @@ export function QuadrantWidget({
               <ReferenceLine x={xMid} stroke="var(--border-hover)" strokeDasharray="4 4" />
               <ReferenceLine y={yMid} stroke="var(--border-hover)" strokeDasharray="4 4" />
               <Tooltip
-                cursor={{ strokeDasharray: "3 3" }}
+                cursor={{ stroke: "var(--border-hover)", strokeDasharray: "3 3" }}
                 contentStyle={{
                   background: "var(--tooltip-bg)",
                   border: "1px solid var(--border)",

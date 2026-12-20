@@ -1424,6 +1424,13 @@ export default function App() {
                       <XAxis dataKey="week" stroke="var(--muted)" fontSize={11} />
                       <YAxis stroke="var(--muted)" fontSize={11} />
                       <Tooltip
+                        cursor={{
+                          fill:
+                            effectiveTheme === "light"
+                              ? "rgba(15, 23, 42, 0.06)"
+                              : "rgba(255, 255, 255, 0.06)",
+                          radius: 6,
+                        }}
                         contentStyle={{
                           background: "var(--tooltip-bg)",
                           border: "1px solid var(--border)",
@@ -1431,7 +1438,13 @@ export default function App() {
                           color: "var(--text)",
                         }}
                       />
-                      <Bar dataKey="dist" fill={accentHex} radius={[4, 4, 0, 0]} />
+                      <Bar
+                        dataKey="dist"
+                        name={`Distance (${settings.units})`}
+                        fill={accentHex}
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={44}
+                      />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -1711,6 +1724,7 @@ export default function App() {
                                 reversed={activityChartMode === "pace"}
                               />
                               <Tooltip
+                                cursor={{ stroke: "var(--border-hover)", strokeDasharray: "3 3" }}
                                 contentStyle={{
                                   background: "var(--tooltip-bg)",
                                   border: "1px solid var(--border)",

@@ -134,6 +134,7 @@ export function StateStripWidget({
                 <XAxis dataKey="time" stroke="var(--muted)" fontSize={11} />
                 <YAxis stroke="var(--muted)" fontSize={11} width={40} />
                 <Tooltip
+                  cursor={{ stroke: "var(--border-hover)", strokeDasharray: "3 3" }}
                   contentStyle={{
                     background: "var(--tooltip-bg)",
                     border: "1px solid var(--border)",

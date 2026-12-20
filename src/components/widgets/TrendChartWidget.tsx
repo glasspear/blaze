@@ -36,6 +36,11 @@ export function TrendChartWidget({
   theme,
   accentHex,
 }: Props) {
+  const barCursorFill =
+    theme === "light" ? "rgba(15, 23, 42, 0.06)" : "rgba(255, 255, 255, 0.06)";
+  const lineCursorStroke =
+    theme === "light" ? "rgba(15, 23, 42, 0.22)" : "rgba(255, 255, 255, 0.22)";
+
   return (
     <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div className="row" style={{ justifyContent: "space-between" }}>
@@ -45,10 +50,10 @@ export function TrendChartWidget({
       {rows.length === 0 ? (
         <div className="empty-inline muted">No data in this date range yet.</div>
       ) : (
-        <div style={{ width: "100%", height: 220 }}>
+        <div style={{ width: "100%", height: 244 }}>
           <ResponsiveContainer>
             {kind === "line" ? (
-              <LineChart data={rows}>
+              <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
                 <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
                 <XAxis
                   dataKey={xField}
@@ -58,6 +63,7 @@ export function TrendChartWidget({
                 />
                 <YAxis stroke="var(--muted)" fontSize={11} width={44} />
                 <Tooltip
+                  cursor={{ stroke: lineCursorStroke, strokeDasharray: "3 3" }}
                   contentStyle={{
                     background: "var(--tooltip-bg)",
                     border: "1px solid var(--border)",
@@ -65,7 +71,7 @@ export function TrendChartWidget({
                     color: "var(--text)",
                   }}
                 />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Legend height={28} wrapperStyle={{ fontSize: 12, paddingTop: 6 }} />
                 {series.map((s, idx) => (
                   <Line
                     key={s.field}
@@ -81,7 +87,7 @@ export function TrendChartWidget({
                 ))}
               </LineChart>
             ) : (
-              <BarChart data={rows}>
+              <BarChart data={rows} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
                 <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
                 <XAxis
                   dataKey={xField}
@@ -91,6 +97,7 @@ export function TrendChartWidget({
                 />
                 <YAxis stroke="var(--muted)" fontSize={11} width={44} />
                 <Tooltip
+                  cursor={{ fill: barCursorFill, radius: 6 }}
                   contentStyle={{
                     background: "var(--tooltip-bg)",
                     border: "1px solid var(--border)",
@@ -98,7 +105,7 @@ export function TrendChartWidget({
                     color: "var(--text)",
                   }}
                 />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Legend height={28} wrapperStyle={{ fontSize: 12, paddingTop: 6 }} />
                 {series.map((s, idx) => (
                   <Bar
                     key={s.field}
@@ -107,6 +114,7 @@ export function TrendChartWidget({
                     stackId={stacked ? "stack" : undefined}
                     fill={resolveWidgetColor(s.color, theme, accentHex, idx)}
                     radius={stacked ? [0, 0, 0, 0] : [4, 4, 0, 0]}
+                    maxBarSize={42}
                   />
                 ))}
               </BarChart>
