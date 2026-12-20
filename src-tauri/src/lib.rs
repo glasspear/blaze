@@ -12,8 +12,9 @@ use blaze_core::apps::{
     AppCatalogEntry, AppDashboardData, CalendarAppBadge, CatalogAppView, WatchAppSummary,
 };
 use blaze_core::archive::{
-    import_from_path, ActivitySummary, AggregateZoneDistribution, AppSettings, ArchiveStore,
-    BulkImportReport, GearInput, GearItem, IngestOutcome, SecretStore, TrainingZones, WeeklyTotal,
+    import_from_path_with_progress, ActivitySummary, AggregateZoneDistribution, AppSettings,
+    ArchiveStore, BulkImportReport, GearInput, GearItem, IngestOutcome, SecretStore, TrainingZones,
+    WeeklyTotal,
 };
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{
@@ -362,6 +363,7 @@ fn import_activity_file(
 
 #[tauri::command]
 async fn import_activity_bulk(
+    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<BulkImportReport, String> {
@@ -371,7 +373,10 @@ async fn import_activity_bulk(
     };
     tauri::async_runtime::spawn_blocking(move || {
         let store = ArchiveStore::open_at(data_dir).map_err(|e| e.to_string())?;
-        import_from_path(&store, PathBuf::from(path).as_path()).map_err(|e| e.to_string())
+        import_from_path_with_progress(&store, PathBuf::from(path).as_path(), |prog| {
+            let _ = app.emit("bulk-import-progress", prog);
+        })
+        .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?

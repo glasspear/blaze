@@ -55,6 +55,7 @@ import type {
   AppSettings,
   BleWatchDevice,
   BleWatchInfo,
+  BulkImportProgress,
   BulkImportReport,
   CatalogAppView,
   GearItem,
@@ -200,6 +201,9 @@ export default function App() {
   const [activitySearch, setActivitySearch] = useState("");
   const [activityChartMode, setActivityChartMode] = useState<"hr" | "pace">("hr");
   const [loadingActivity, setLoadingActivity] = useState(false);
+  const [importingBulk, setImportingBulk] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<BulkImportProgress | null>(null);
+  const [bulkError, setBulkError] = useState<string | null>(null);
   const [weeklyTotals, setWeeklyTotals] = useState<WeeklyTotal[]>([]);
   const [selectedActivity, setSelectedActivity] = useState<ActivitySummary | null>(null);
   const [activityDetail, setActivityDetail] = useState<ParsedActivity | null>(null);
@@ -488,7 +492,21 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedActivity]);
+  }, [selectedActivity?.id]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<BulkImportProgress>("bulk-import-progress", (e) => {
+      setBulkProgress(e.payload);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   useEffect(() => {
     if (view !== "apps" || !selectedAppId) {
@@ -652,38 +670,74 @@ export default function App() {
       ],
     });
     if (typeof file !== "string") return;
+    setImportingBulk(true);
+    setBulkError(null);
+    setBulkReport(null);
+    setBackfillReport(null);
+    setSmashrunPullReport(null);
+    setBulkProgress({
+      processed: 0,
+      total: 0,
+      imported: 0,
+      upgraded: 0,
+      skipped_duplicates: 0,
+      errors: 0,
+      current_file: "Scanning archive...",
+    });
     try {
-      setBulkReport(null);
-      setBackfillReport(null);
-      setSmashrunPullReport(null);
       const rep = await invoke<BulkImportReport>("import_activity_bulk", { path: file });
       setBulkReport(rep);
       await refreshArchive();
       showToast(
         rep.errors.length > 0 && rep.imported === 0 && rep.upgraded === 0 ? "err" : "ok",
-        `Imported ${rep.imported} · Upgraded ${rep.upgraded} · ${rep.skipped_duplicates} duplicate(s)`
+        `Imported ${rep.imported} · Upgraded ${rep.upgraded} · ${rep.skipped_duplicates} duplicate(s)${
+          rep.errors.length > 0 ? ` · ${rep.errors.length} error(s)` : ""
+        }`
       );
     } catch (e) {
-      showToast("err", String(e));
+      const msg = String(e);
+      setBulkError(msg);
+      showToast("err", `Import failed: ${msg}`);
+    } finally {
+      setImportingBulk(false);
+      setBulkProgress(null);
     }
   };
 
   const handleImportFolder = async () => {
     const dir = await open({ directory: true, multiple: false });
     if (typeof dir !== "string") return;
+    setImportingBulk(true);
+    setBulkError(null);
+    setBulkReport(null);
+    setBackfillReport(null);
+    setSmashrunPullReport(null);
+    setBulkProgress({
+      processed: 0,
+      total: 0,
+      imported: 0,
+      upgraded: 0,
+      skipped_duplicates: 0,
+      errors: 0,
+      current_file: "Scanning folder...",
+    });
     try {
-      setBulkReport(null);
-      setBackfillReport(null);
-      setSmashrunPullReport(null);
       const rep = await invoke<BulkImportReport>("import_activity_bulk", { path: dir });
       setBulkReport(rep);
       await refreshArchive();
       showToast(
         rep.errors.length > 0 && rep.imported === 0 && rep.upgraded === 0 ? "err" : "ok",
-        `Imported ${rep.imported} · Upgraded ${rep.upgraded} · ${rep.skipped_duplicates} duplicate(s)`
+        `Imported ${rep.imported} · Upgraded ${rep.upgraded} · ${rep.skipped_duplicates} duplicate(s)${
+          rep.errors.length > 0 ? ` · ${rep.errors.length} error(s)` : ""
+        }`
       );
     } catch (e) {
-      showToast("err", String(e));
+      const msg = String(e);
+      setBulkError(msg);
+      showToast("err", `Import failed: ${msg}`);
+    } finally {
+      setImportingBulk(false);
+      setBulkProgress(null);
     }
   };
 
@@ -887,6 +941,27 @@ export default function App() {
         ),
       })),
     [weeklyTotals, settings.units]
+  );
+
+  const weeklyTooltipCursor = useMemo(
+    () => ({
+      fill:
+        effectiveTheme === "light"
+          ? "rgba(15, 23, 42, 0.06)"
+          : "rgba(255, 255, 255, 0.06)",
+      radius: 6,
+    }),
+    [effectiveTheme]
+  );
+
+  const weeklyTooltipStyle = useMemo(
+    () => ({
+      background: "var(--tooltip-bg)",
+      border: "1px solid var(--border)",
+      borderRadius: 8,
+      color: "var(--text)",
+    }),
+    []
   );
 
   const chartData = useMemo(() => {
@@ -1445,7 +1520,18 @@ export default function App() {
                   }}
                 </ActionMenu>
 
-                <ActionMenu label="Import" icon={<Upload size={14} />} width={250}>
+                <ActionMenu
+                  label={importingBulk ? "Importing..." : "Import"}
+                  icon={
+                    importingBulk ? (
+                      <RefreshCw size={14} className="spin" />
+                    ) : (
+                      <Upload size={14} />
+                    )
+                  }
+                  disabled={importingBulk}
+                  width={250}
+                >
                   {(close) => (
                     <>
                       <div className="action-menu-section">From Computer</div>
@@ -1512,15 +1598,101 @@ export default function App() {
               </div>
             </div>
 
+            {importingBulk && bulkProgress && (
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div className="row" style={{ justifyContent: "space-between", gap: 10 }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <RefreshCw size={14} className="spin" />
+                    <strong>Importing activities...</strong>
+                    <span className="muted tabular">
+                      {bulkProgress.total > 0
+                        ? `${bulkProgress.processed} / ${bulkProgress.total}`
+                        : "Scanning archive..."}
+                    </span>
+                  </div>
+                  <span className="muted tabular" style={{ fontSize: 12 }}>
+                    {bulkProgress.imported} new · {bulkProgress.upgraded} upgraded ·{" "}
+                    {bulkProgress.skipped_duplicates} dupes
+                    {bulkProgress.errors > 0 ? ` · ${bulkProgress.errors} errors` : ""}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    height: 6,
+                    width: "100%",
+                    borderRadius: 999,
+                    background: "var(--border)",
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    style={{
+                      height: "100%",
+                      width:
+                        bulkProgress.total > 0
+                          ? `${Math.min(100, Math.round((bulkProgress.processed / bulkProgress.total) * 100))}%`
+                          : "15%",
+                      background: "var(--accent)",
+                      transition: "width 120ms ease",
+                    }}
+                  />
+                </div>
+                {bulkProgress.current_file && (
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    {bulkProgress.current_file}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {bulkError && (
+              <div
+                className="banner banner-dismissible tabular"
+                style={{ borderColor: "var(--err)", color: "var(--err-text)" }}
+              >
+                <div>
+                  <strong>Import failed:</strong> {bulkError}
+                </div>
+                <button
+                  type="button"
+                  className="toast-close"
+                  onClick={() => setBulkError(null)}
+                  aria-label="Dismiss import error"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
             {bulkReport && (
               <div
                 className={`banner banner-dismissible ${bulkReport.errors.length > 0 ? "" : "ok"} tabular`}
+                style={
+                  bulkReport.errors.length > 0 &&
+                  bulkReport.imported === 0 &&
+                  bulkReport.upgraded === 0
+                    ? { borderColor: "var(--err)", color: "var(--err-text)" }
+                    : bulkReport.errors.length > 0
+                    ? { borderColor: "var(--warn)" }
+                    : undefined
+                }
               >
                 <div>
-                  Bulk import complete: <strong>{bulkReport.imported}</strong> imported,{" "}
+                  {bulkReport.errors.length > 0 &&
+                  bulkReport.imported === 0 &&
+                  bulkReport.upgraded === 0
+                    ? "Bulk import failed: "
+                    : "Bulk import complete: "}
+                  <strong>{bulkReport.imported}</strong> imported,{" "}
                   <strong>{bulkReport.upgraded}</strong> upgraded,{" "}
                   <strong>{bulkReport.skipped_duplicates}</strong> duplicates,{" "}
-                  <strong>{bulkReport.skipped_unsupported}</strong> skipped.
+                  <strong>{bulkReport.skipped_unsupported}</strong> skipped
+                  {bulkReport.errors.length > 0 && (
+                    <>
+                      , <strong>{bulkReport.errors.length}</strong> error(s)
+                    </>
+                  )}
+                  .
                   {bulkReport.errors.length > 0 && (
                     <div className="muted" style={{ marginTop: 4 }}>
                       {bulkReport.errors.slice(0, 3).join(" · ")}
@@ -1610,19 +1782,8 @@ export default function App() {
                       <XAxis dataKey="week" stroke="var(--muted)" fontSize={11} />
                       <YAxis stroke="var(--muted)" fontSize={11} />
                       <Tooltip
-                        cursor={{
-                          fill:
-                            effectiveTheme === "light"
-                              ? "rgba(15, 23, 42, 0.06)"
-                              : "rgba(255, 255, 255, 0.06)",
-                          radius: 6,
-                        }}
-                        contentStyle={{
-                          background: "var(--tooltip-bg)",
-                          border: "1px solid var(--border)",
-                          borderRadius: 8,
-                          color: "var(--text)",
-                        }}
+                        cursor={weeklyTooltipCursor}
+                        contentStyle={weeklyTooltipStyle}
                       />
                       <Bar
                         dataKey="dist"

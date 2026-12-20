@@ -3,7 +3,9 @@ pub mod secrets;
 pub mod store;
 pub mod zones;
 
-pub use bulk_import::{import_from_path, BulkImportReport};
+pub use bulk_import::{
+    import_from_path, import_from_path_with_progress, BulkImportProgress, BulkImportReport,
+};
 pub use secrets::SecretStore;
 pub use store::{
     classify_gear_sport, ActivitySummary, AppSettings, ArchiveStore, GearInput, GearItem,

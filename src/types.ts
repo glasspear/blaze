@@ -80,6 +80,16 @@ export interface BulkImportReport {
   errors: string[];
 }
 
+export interface BulkImportProgress {
+  processed: number;
+  total: number;
+  imported: number;
+  upgraded: number;
+  skipped_duplicates: number;
+  errors: number;
+  current_file: string;
+}
+
 export interface SmashrunStatus {
   has_client_secret: boolean;
   connected: boolean;

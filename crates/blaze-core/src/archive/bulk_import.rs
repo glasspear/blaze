@@ -28,6 +28,17 @@ pub struct BulkImportReport {
     pub errors: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BulkImportProgress {
+    pub processed: usize,
+    pub total: usize,
+    pub imported: usize,
+    pub upgraded: usize,
+    pub skipped_duplicates: usize,
+    pub errors: usize,
+    pub current_file: String,
+}
+
 fn detect_format_and_gzip(file_name: &str) -> Option<(&'static str, bool)> {
     let lower = file_name.to_lowercase();
     let (base, is_gz) = if let Some(b) = lower.strip_suffix(".gz") {
@@ -194,15 +205,38 @@ fn ingest_one(
     }
 }
 
-fn import_zip(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
+fn emit_progress<F: FnMut(&BulkImportProgress)>(
+    on_progress: &mut F,
+    processed: usize,
+    total: usize,
+    report: &BulkImportReport,
+    current_file: &str,
+) {
+    on_progress(&BulkImportProgress {
+        processed,
+        total,
+        imported: report.imported,
+        upgraded: report.upgraded,
+        skipped_duplicates: report.skipped_duplicates,
+        errors: report.errors.len(),
+        current_file: current_file.to_string(),
+    });
+}
+
+fn import_zip<F: FnMut(&BulkImportProgress)>(
+    store: &ArchiveStore,
+    path: &Path,
+    on_progress: &mut F,
+) -> Result<BulkImportReport> {
     let file = File::open(path)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| BlazeError::Command(format!("Failed to open zip archive: {e}")))?;
 
     let mut report = BulkImportReport::default();
     let mut titles = HashMap::new();
+    let mut total_activity_entries: usize = 0;
 
-    // First pass: check for Strava activities.csv
+    // First pass: check for Strava activities.csv and count matching activity entries.
     for i in 0..archive.len() {
         let Ok(entry) = archive.by_index(i) else {
             continue;
@@ -219,9 +253,18 @@ fn import_zip(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
             if let Ok(bytes) = read_capped(entry, MAX_DECOMPRESSED_BYTES) {
                 titles = parse_strava_titles_csv(&String::from_utf8_lossy(&bytes));
             }
-            break;
+        } else if detect_format_and_gzip(&name).is_some() {
+            total_activity_entries += 1;
         }
     }
+
+    emit_progress(
+        on_progress,
+        0,
+        total_activity_entries,
+        &report,
+        "Starting import...",
+    );
 
     // Second pass: import activity entries with cumulative decompression budget
     let mut cumulative_bytes: usize = 0;
@@ -270,6 +313,15 @@ fn import_zip(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
             Ok(b) => b,
             Err(e) => {
                 report.errors.push(format!("{name}: {e}"));
+                if report.scanned == 1 || report.scanned.is_multiple_of(5) {
+                    emit_progress(
+                        on_progress,
+                        report.scanned,
+                        total_activity_entries,
+                        &report,
+                        &name,
+                    );
+                }
                 continue;
             }
         };
@@ -277,6 +329,15 @@ fn import_zip(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
             Ok(b) => b,
             Err(e) => {
                 report.errors.push(format!("{name}: {e}"));
+                if report.scanned == 1 || report.scanned.is_multiple_of(5) {
+                    emit_progress(
+                        on_progress,
+                        report.scanned,
+                        total_activity_entries,
+                        &report,
+                        &name,
+                    );
+                }
                 continue;
             }
         };
@@ -290,8 +351,28 @@ fn import_zip(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
         let title = fallback_title(&name, &titles);
         let source = format!("zip://{}#{name}", path.display());
         ingest_one(store, fmt, &bytes, &source, &title, &mut report);
+        if report.scanned == 1
+            || report.scanned.is_multiple_of(5)
+            || report.scanned == total_activity_entries
+        {
+            let short = name.rsplit('/').next().unwrap_or(&name);
+            emit_progress(
+                on_progress,
+                report.scanned,
+                total_activity_entries,
+                &report,
+                short,
+            );
+        }
     }
 
+    emit_progress(
+        on_progress,
+        report.scanned,
+        total_activity_entries.max(report.scanned),
+        &report,
+        "Done",
+    );
     Ok(report)
 }
 
@@ -311,7 +392,11 @@ fn collect_files_recursive(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Res
     Ok(())
 }
 
-fn import_directory(store: &ArchiveStore, root: &Path) -> Result<BulkImportReport> {
+fn import_directory<F: FnMut(&BulkImportProgress)>(
+    store: &ArchiveStore,
+    root: &Path,
+    on_progress: &mut F,
+) -> Result<BulkImportReport> {
     let mut report = BulkImportReport::default();
     let mut titles = HashMap::new();
     let csv_path = root.join("activities.csv");
@@ -325,6 +410,8 @@ fn import_directory(store: &ArchiveStore, root: &Path) -> Result<BulkImportRepor
 
     let mut files = Vec::new();
     collect_files_recursive(root, &mut files)?;
+    let total_files = files.len();
+    emit_progress(on_progress, 0, total_files, &report, "Scanning folder...");
 
     for fpath in files {
         let rel = fpath
@@ -361,16 +448,36 @@ fn import_directory(store: &ArchiveStore, root: &Path) -> Result<BulkImportRepor
         let title = fallback_title(&rel, &titles);
         let source = fpath.display().to_string();
         ingest_one(store, fmt, &bytes, &source, &title, &mut report);
+        if report.scanned == 1 || report.scanned.is_multiple_of(5) {
+            let short = rel.rsplit('/').next().unwrap_or(&rel);
+            emit_progress(on_progress, report.scanned, total_files, &report, short);
+        }
     }
 
+    emit_progress(
+        on_progress,
+        report.scanned,
+        report.scanned.max(total_files),
+        &report,
+        "Done",
+    );
     Ok(report)
 }
 
 /// Import a single activity file (`.fit`/`.tcx`/`.gpx`/`.gz`), a `.zip` archive
 /// (including Strava exports with `activities.csv`), or a directory recursively.
 pub fn import_from_path(store: &ArchiveStore, path: &Path) -> Result<BulkImportReport> {
+    import_from_path_with_progress(store, path, |_| {})
+}
+
+/// Same as `import_from_path`, invoking `on_progress` periodically while importing.
+pub fn import_from_path_with_progress<F: FnMut(&BulkImportProgress)>(
+    store: &ArchiveStore,
+    path: &Path,
+    mut on_progress: F,
+) -> Result<BulkImportReport> {
     if path.is_dir() {
-        return import_directory(store, path);
+        return import_directory(store, path, &mut on_progress);
     }
     let ext = path
         .extension()
@@ -378,7 +485,7 @@ pub fn import_from_path(store: &ArchiveStore, path: &Path) -> Result<BulkImportR
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
     if ext == "zip" {
-        return import_zip(store, path);
+        return import_zip(store, path, &mut on_progress);
     }
 
     let name = path
@@ -394,6 +501,7 @@ pub fn import_from_path(store: &ArchiveStore, path: &Path) -> Result<BulkImportR
         scanned: 1,
         ..Default::default()
     };
+    emit_progress(&mut on_progress, 0, 1, &report, name);
     let raw = read_capped(File::open(path)?, MAX_DECOMPRESSED_BYTES)?;
     let bytes = decompress_if_needed(&raw, is_gz)?;
     let title = fallback_title(name, &HashMap::new());
@@ -405,5 +513,6 @@ pub fn import_from_path(store: &ArchiveStore, path: &Path) -> Result<BulkImportR
         &title,
         &mut report,
     );
+    emit_progress(&mut on_progress, 1, 1, &report, "Done");
     Ok(report)
 }
