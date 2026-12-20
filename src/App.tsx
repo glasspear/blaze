@@ -219,6 +219,44 @@ export default function App() {
   const [selectedBlazeAppId, setSelectedBlazeAppId] = useState<string | null>(null);
   const [checkingBlazeApps, setCheckingBlazeApps] = useState(false);
 
+  // Collapsible left sidebar sections (persisted in localStorage)
+  const [navSections, setNavSections] = useState<{
+    core: boolean;
+    insights: boolean;
+    blazeApps: boolean;
+  }>(() => {
+    try {
+      const raw = window.localStorage.getItem("blaze.sidebar.sections");
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{
+          core: boolean;
+          insights: boolean;
+          blazeApps: boolean;
+        }>;
+        return {
+          core: parsed.core !== false,
+          insights: parsed.insights !== false,
+          blazeApps: parsed.blazeApps !== false,
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { core: true, insights: true, blazeApps: true };
+  });
+
+  const toggleNavSection = (key: "core" | "insights" | "blazeApps") => {
+    setNavSections((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem("blaze.sidebar.sections", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
   // Watch Insights state (Blaze Companion Protocol v1)
   const [watchApps, setWatchApps] = useState<WatchAppSummary[]>([]);
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
@@ -1085,143 +1123,183 @@ export default function App() {
         </div>
 
         <nav className="nav" aria-label="Primary navigation">
-          <div className="nav-section-label">Core</div>
           <button
-            className={`nav-btn ${view === "calendar" ? "active" : ""}`}
-            onClick={() => setView("calendar")}
+            type="button"
+            className="nav-section-toggle"
+            aria-expanded={navSections.core}
+            onClick={() => toggleNavSection("core")}
           >
-            <Calendar size={16} /> Calendar
+            <span className="row" style={{ gap: 4 }}>
+              {navSections.core ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              Core
+            </span>
           </button>
-          <button
-            className={`nav-btn ${view === "workouts" ? "active" : ""}`}
-            onClick={() => setView("workouts")}
-          >
-            <CalendarDays size={16} /> Workouts
-          </button>
-          <button
-            className={`nav-btn ${view === "routes" ? "active" : ""}`}
-            onClick={() => setView("routes")}
-          >
-            <Navigation size={16} /> Routes
-          </button>
-          <button
-            className={`nav-btn ${view === "activities" ? "active" : ""}`}
-            onClick={() => setView("activities")}
-          >
-            <Activity size={16} /> Activities
-          </button>
-          <button
-            className={`nav-btn ${view === "gear" ? "active" : ""}`}
-            onClick={() => setView("gear")}
-          >
-            <Footprints size={16} /> Gear
-          </button>
-          <button
-            className={`nav-btn ${view === "devtools" ? "active" : ""}`}
-            onClick={() => {
-              setView("devtools");
-              if (status.usb_serial_available) refreshDevTools();
-            }}
-          >
-            <Cpu size={16} /> Dev Tools
-          </button>
-          <button
-            className={`nav-btn ${view === "settings" ? "active" : ""}`}
-            onClick={() => setView("settings")}
-          >
-            <Settings size={16} /> Settings
-          </button>
+          {navSections.core && (
+            <>
+              <button
+                className={`nav-btn ${view === "calendar" ? "active" : ""}`}
+                onClick={() => setView("calendar")}
+              >
+                <Calendar size={16} /> Calendar
+              </button>
+              <button
+                className={`nav-btn ${view === "workouts" ? "active" : ""}`}
+                onClick={() => setView("workouts")}
+              >
+                <CalendarDays size={16} /> Workouts
+              </button>
+              <button
+                className={`nav-btn ${view === "routes" ? "active" : ""}`}
+                onClick={() => setView("routes")}
+              >
+                <Navigation size={16} /> Routes
+              </button>
+              <button
+                className={`nav-btn ${view === "activities" ? "active" : ""}`}
+                onClick={() => setView("activities")}
+              >
+                <Activity size={16} /> Activities
+              </button>
+              <button
+                className={`nav-btn ${view === "gear" ? "active" : ""}`}
+                onClick={() => setView("gear")}
+              >
+                <Footprints size={16} /> Gear
+              </button>
+              <button
+                className={`nav-btn ${view === "devtools" ? "active" : ""}`}
+                onClick={() => {
+                  setView("devtools");
+                  if (status.usb_serial_available) refreshDevTools();
+                }}
+              >
+                <Cpu size={16} /> Dev Tools
+              </button>
+              <button
+                className={`nav-btn ${view === "settings" ? "active" : ""}`}
+                onClick={() => setView("settings")}
+              >
+                <Settings size={16} /> Settings
+              </button>
+            </>
+          )}
 
-          <div className="nav-section-label" style={{ marginTop: 10 }}>
-            Blaze Apps
-          </div>
-          {blazeApps.length === 0 ? (
-            <button
-              className={`nav-btn ${view === "blaze_apps" ? "active" : ""}`}
-              onClick={() => setView("blaze_apps")}
-            >
-              <Package size={16} /> Blaze Run
-            </button>
-          ) : (
-            blazeApps.map((app) => {
-              const isActive = view === "blaze_apps" && selectedBlazeAppId === app.entry.id;
-              const dotColor =
-                app.status === "installed"
-                  ? "var(--ok)"
-                  : app.status === "update_available"
-                  ? "var(--warn)"
-                  : "var(--muted)";
-              return (
-                <button
-                  key={app.entry.id}
-                  className={`nav-btn ${isActive ? "active" : ""}`}
-                  style={{ justifyContent: "space-between" }}
-                  onClick={() => {
-                    setSelectedBlazeAppId(app.entry.id);
-                    setView("blaze_apps");
-                  }}
-                >
-                  <span className="row" style={{ gap: 8, overflow: "hidden" }}>
-                    <Package size={15} />
-                    <span
-                      style={{
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {app.entry.name}
-                    </span>
-                  </span>
-                  <span
-                    title={app.status.replace("_", " ")}
-                    style={{
-                      width: 7,
-                      height: 7,
-                      borderRadius: "50%",
-                      background: dotColor,
-                      flexShrink: 0,
+          <button
+            type="button"
+            className="nav-section-toggle"
+            style={{ marginTop: 10 }}
+            aria-expanded={navSections.insights}
+            onClick={() => toggleNavSection("insights")}
+          >
+            <span className="row" style={{ gap: 4 }}>
+              {navSections.insights ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              Watch Insights
+            </span>
+            {!navSections.insights && watchApps.length > 0 && (
+              <span className="nav-section-count tabular">{watchApps.length}</span>
+            )}
+          </button>
+          {navSections.insights &&
+            (watchApps.length === 0 ? (
+              <button
+                className={`nav-btn ${view === "apps" ? "active" : ""}`}
+                onClick={() => {
+                  setSelectedAppId(null);
+                  setView("apps");
+                }}
+              >
+                <LayoutGrid size={16} /> Companion Apps
+              </button>
+            ) : (
+              watchApps.map((app) => {
+                const Icon = resolveAppIcon(app.icon);
+                const isActive = view === "apps" && selectedAppId === app.app_id;
+                return (
+                  <button
+                    key={app.app_id}
+                    className={`nav-btn ${isActive ? "active" : ""}`}
+                    onClick={() => {
+                      setSelectedAppId(app.app_id);
+                      setView("apps");
                     }}
-                  />
-                </button>
-              );
-            })
-          )}
+                  >
+                    <Icon size={16} />
+                    <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {app.name}
+                    </span>
+                  </button>
+                );
+              })
+            ))}
 
-          <div className="nav-section-label" style={{ marginTop: 10 }}>
-            Watch Insights
-          </div>
-          {watchApps.length === 0 ? (
-            <button
-              className={`nav-btn ${view === "apps" ? "active" : ""}`}
-              onClick={() => {
-                setSelectedAppId(null);
-                setView("apps");
-              }}
-            >
-              <LayoutGrid size={16} /> Companion Apps
-            </button>
-          ) : (
-            watchApps.map((app) => {
-              const Icon = resolveAppIcon(app.icon);
-              const isActive = view === "apps" && selectedAppId === app.app_id;
-              return (
-                <button
-                  key={app.app_id}
-                  className={`nav-btn ${isActive ? "active" : ""}`}
-                  onClick={() => {
-                    setSelectedAppId(app.app_id);
-                    setView("apps");
-                  }}
-                >
-                  <Icon size={16} />
-                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {app.name}
-                  </span>
-                </button>
-              );
-            })
-          )}
+          <button
+            type="button"
+            className="nav-section-toggle"
+            style={{ marginTop: 10 }}
+            aria-expanded={navSections.blazeApps}
+            onClick={() => toggleNavSection("blazeApps")}
+          >
+            <span className="row" style={{ gap: 4 }}>
+              {navSections.blazeApps ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              Blaze Apps
+            </span>
+            {!navSections.blazeApps && blazeApps.length > 0 && (
+              <span className="nav-section-count tabular">{blazeApps.length}</span>
+            )}
+          </button>
+          {navSections.blazeApps &&
+            (blazeApps.length === 0 ? (
+              <button
+                className={`nav-btn ${view === "blaze_apps" ? "active" : ""}`}
+                onClick={() => setView("blaze_apps")}
+              >
+                <Package size={16} /> Blaze Run
+              </button>
+            ) : (
+              blazeApps.map((app) => {
+                const isActive = view === "blaze_apps" && selectedBlazeAppId === app.entry.id;
+                const dotColor =
+                  app.status === "installed"
+                    ? "var(--ok)"
+                    : app.status === "update_available"
+                    ? "var(--warn)"
+                    : "var(--muted)";
+                return (
+                  <button
+                    key={app.entry.id}
+                    className={`nav-btn ${isActive ? "active" : ""}`}
+                    style={{ justifyContent: "space-between" }}
+                    onClick={() => {
+                      setSelectedBlazeAppId(app.entry.id);
+                      setView("blaze_apps");
+                    }}
+                  >
+                    <span className="row" style={{ gap: 8, overflow: "hidden" }}>
+                      <Package size={15} />
+                      <span
+                        style={{
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {app.entry.name}
+                      </span>
+                    </span>
+                    <span
+                      title={app.status.replace("_", " ")}
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: "50%",
+                        background: dotColor,
+                        flexShrink: 0,
+                      }}
+                    />
+                  </button>
+                );
+              })
+            ))}
         </nav>
       </aside>
 

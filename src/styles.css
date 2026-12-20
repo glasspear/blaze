@@ -785,6 +785,42 @@ select:focus-visible {
   padding: 2px 12px 4px;
 }
 
+.nav-section-toggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  padding: 4px 10px 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.nav-section-toggle:hover {
+  color: var(--text);
+  background: var(--surface-hover, rgba(148, 163, 184, 0.08));
+}
+
+.nav-section-count {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
 .split-list-scroll {
   max-height: calc(100vh - 240px);
   overflow-y: auto;
