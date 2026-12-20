@@ -163,7 +163,7 @@ jobs:
             args: ""
             cli_target: x86_64-unknown-linux-gnu
           - platform: windows-latest
-            args: ""
+            args: --bundles nsis
             cli_target: x86_64-pc-windows-msvc
 
     steps:
