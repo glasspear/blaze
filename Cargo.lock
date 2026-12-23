@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "blaze-cli"
-version = "0.2.0-beta-1"
+version = "0.2.0-beta-2"
 dependencies = [
  "blaze-core",
  "chrono",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "blaze-core"
-version = "0.2.0-beta-1"
+version = "0.2.0-beta-2"
 dependencies = [
  "async-trait",
  "btleplug",
@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "blaze-desktop"
-version = "0.2.0-beta-1"
+version = "0.2.0-beta-2"
 dependencies = [
  "blaze-core",
  "chrono",
