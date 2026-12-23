@@ -139,8 +139,16 @@ pub fn sync_watch_apps(
         }
         let dir_name = entry.name.clone();
         let manifest_path = format!("/Apps/{dir_name}/blaze_manifest.json");
-        let Ok(raw_manifest) = transport.read_file(&manifest_path) else {
-            continue;
+        let raw_manifest = match transport.read_file(&manifest_path) {
+            Ok(bytes) => bytes,
+            Err(_) => match crate::apps::builtin_manifest_for_folder(&dir_name) {
+                Some(fallback) => {
+                    let bytes = fallback.as_bytes().to_vec();
+                    let _ = transport.write_file(&manifest_path, &bytes);
+                    bytes
+                }
+                None => continue,
+            },
         };
         if raw_manifest.len() > MAX_MANIFEST_BYTES {
             report.warnings.push(format!(

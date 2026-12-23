@@ -22,8 +22,11 @@ export function EverfitImportModal({
   const [rawText, setRawText] = useState("");
   const [parsed, setParsed] = useState<EverfitParsedWorkout | null>(null);
   const [scheduledDate, setScheduledDate] = useState("");
+  const strengthApps = routineApps.filter(
+    (ra) => ra.manifest.routine_builder?.allow_repeat_blocks
+  );
   const [targetAppId, setTargetAppId] = useState(
-    routineApps[0]?.summary.app_id ?? ""
+    strengthApps[0]?.summary.app_id ?? ""
   );
   const [busy, setBusy] = useState(false);
 
@@ -262,26 +265,35 @@ export function EverfitImportModal({
                   <Upload size={13} /> Push Training FIT
                 </button>
               </div>
-              {routineApps.length > 0 && (
+              {strengthApps.length > 0 ? (
                 <div className="row" style={{ gap: 6 }}>
-                  {routineApps.length > 1 && (
+                  {strengthApps.length > 1 && (
                     <select
                       className="rb-input"
-                      style={{ width: 130 }}
+                      style={{ width: 140 }}
                       value={targetAppId}
                       onChange={(e) => setTargetAppId(e.target.value)}
                     >
-                      {routineApps.map((ra) => (
+                      {strengthApps.map((ra) => (
                         <option key={ra.summary.app_id} value={ra.summary.app_id}>
                           {ra.summary.name}
                         </option>
                       ))}
                     </select>
                   )}
-                  <button type="button" className="btn sm" disabled={busy} onClick={handleSaveToRoutineApp}>
-                    Save to App Routines
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={busy || !targetAppId}
+                    onClick={handleSaveToRoutineApp}
+                  >
+                    Save to {strengthApps.find((a) => a.summary.app_id === targetAppId)?.summary.name ?? "App Routines"}
                   </button>
                 </div>
+              ) : (
+                <span className="muted" style={{ fontSize: 11.5 }}>
+                  Install &amp; sync Blaze Workout to save supersets to App Routines.
+                </span>
               )}
             </div>
           </div>

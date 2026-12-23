@@ -183,3 +183,28 @@ fn csv_export_neutralizes_formula_injection() {
     assert!(csv.contains("'@SUM(A1)"));
     assert!(csv.contains("\"Normal, \"\"quoted\"\"\""));
 }
+
+#[test]
+fn auto_discovers_builtin_blaze_workout_manifest_before_first_launch() {
+    let watch = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let bw_dir = watch.path().join("Apps").join("BlazeWorkout");
+    fs::create_dir_all(&bw_dir).unwrap();
+    fs::write(bw_dir.join("BlazeWorkout_0.0.0-dev.uapp"), b"stub").unwrap();
+
+    let transport = UsbMassStorageTransport::new(watch.path().to_path_buf());
+    let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
+    let report = sync_watch_apps(&transport, &store).unwrap();
+    assert_eq!(report.apps_synced, 1);
+
+    let apps = list_watch_apps(&store).unwrap();
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].app_id, "354103FD0F33AA9C");
+    assert_eq!(apps[0].name, "Blaze Workout");
+
+    let dash = get_app_dashboard(&store, "354103FD0F33AA9C", None).unwrap();
+    let rb = dash.manifest.routine_builder.expect("routine_builder present");
+    assert!(rb.allow_repeat_blocks);
+    assert_eq!(rb.output_format, "routines_v1");
+    assert!(bw_dir.join("blaze_manifest.json").exists());
+}

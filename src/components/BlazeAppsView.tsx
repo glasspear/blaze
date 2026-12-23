@@ -19,6 +19,7 @@ interface Props {
   watchConnected: boolean;
   checkingUpdates: boolean;
   onRefresh: (checkGithub: boolean) => Promise<void>;
+  onInstalled?: () => void;
   onSelectApp: (id: string) => void;
   onToast: (kind: "ok" | "err", text: string) => void;
 }
@@ -75,6 +76,7 @@ export function BlazeAppsView({
   watchConnected,
   checkingUpdates,
   onRefresh,
+  onInstalled,
   onSelectApp,
   onToast,
 }: Props) {
@@ -100,6 +102,7 @@ export function BlazeAppsView({
       });
       onToast("ok", res.message);
       await onRefresh(false);
+      onInstalled?.();
     } catch (e) {
       onToast("err", String(e));
     } finally {

@@ -1,9 +1,12 @@
+pub mod builtin_manifests;
 pub mod catalog;
 pub mod everfit;
 pub mod ingest;
 pub mod manifest;
 pub mod query;
 pub mod routines;
+
+pub use builtin_manifests::builtin_manifest_for_folder;
 
 pub use catalog::{
     builtin_catalog, custom_apps_path, delete_custom_app, inspect_catalog, install_catalog_app,

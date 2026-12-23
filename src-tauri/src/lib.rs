@@ -1523,14 +1523,44 @@ async fn install_blaze_app(
         store.data_dir().to_path_buf()
     };
     let transport = active_transport(&state)?;
-    core_install_catalog_app(
+    let res = core_install_catalog_app(
         &data_dir,
         transport.as_ref(),
         &id,
         local_override.as_deref(),
     )
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+
+    if let Ok(entries) = blaze_core::apps::load_merged_catalog(&data_dir) {
+        if let Some(entry) = entries.into_iter().find(|e| e.id == id) {
+            if let Some(raw_manifest) =
+                blaze_core::apps::builtin_manifest_for_folder(&entry.watch_folder)
+            {
+                if let Ok(manifest) = blaze_core::apps::BlazeAppManifest::parse_and_validate(
+                    raw_manifest.as_bytes(),
+                    &entry.watch_folder,
+                ) {
+                    if let Ok(manifest_json) = serde_json::to_string(&manifest) {
+                        if let Ok(store) = state.store.lock() {
+                            let now = chrono::Utc::now().to_rfc3339();
+                            let _ = store.upsert_watch_app(
+                                &manifest.app_id,
+                                &entry.watch_folder,
+                                &manifest.name,
+                                &manifest.category,
+                                &manifest.icon,
+                                &manifest_json,
+                                &now,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(res)
 }
 
 #[tauri::command]

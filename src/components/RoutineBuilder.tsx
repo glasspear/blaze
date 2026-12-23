@@ -26,6 +26,9 @@ interface RoutineBuilderProps {
   appName: string;
   spec: RoutineBuilderSpec;
   watchConnected: boolean;
+  newRoutineNonce?: number;
+  otherRoutineApps?: { appId: string; name: string; allowRepeatBlocks: boolean }[];
+  onMovedToApp?: (targetAppId: string) => void;
   onToast: (kind: "ok" | "err", text: string) => void;
 }
 
@@ -125,6 +128,9 @@ export function RoutineBuilder({
   appName,
   spec,
   watchConnected,
+  newRoutineNonce,
+  otherRoutineApps = [],
+  onMovedToApp,
   onToast,
 }: RoutineBuilderProps) {
   const [routines, setRoutines] = useState<SavedAppRoutine[]>([]);
@@ -160,6 +166,54 @@ export function RoutineBuilder({
     void loadRoutines();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appId]);
+
+  useEffect(() => {
+    if (!newRoutineNonce) return;
+    setSelectedId(null);
+    setDraft(
+      blankRoutine(
+        appId,
+        `${appName} Routine`,
+        routines.filter((r) => r.active_on_watch).length < spec.max_routines
+      )
+    );
+    setDirty(true);
+    setTargetBlockIdx(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newRoutineNonce]);
+
+  const hasRepeatBlocks = useMemo(
+    () => !!draft?.nodes.some((n) => n.kind === "repeat_block"),
+    [draft]
+  );
+  const moveTargetApp = useMemo(
+    () => otherRoutineApps.find((a) => a.appId !== appId && a.allowRepeatBlocks) ?? null,
+    [otherRoutineApps, appId]
+  );
+
+  const handleMoveToApp = async (targetApp: { appId: string; name: string }) => {
+    if (!draft) return;
+    setSaving(true);
+    try {
+      await invoke<SavedAppRoutine>("save_app_routine", {
+        routine: {
+          ...draft,
+          id: "",
+          app_id: targetApp.appId,
+          active_on_watch: false,
+        },
+      });
+      if (draft.id) {
+        await invoke("delete_app_routine", { id: draft.id });
+      }
+      onToast("ok", `Moved "${draft.name}" to ${targetApp.name}.`);
+      onMovedToApp?.(targetApp.appId);
+    } catch (e) {
+      onToast("err", String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const categories = useMemo(() => {
     const seen = new Set<string>(["All"]);
@@ -409,8 +463,11 @@ export function RoutineBuilder({
       {/* Library / Slot Rotation Bar */}
       <div className="card rb-library-bar">
         <div className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
-          <div className="row" style={{ gap: 8 }}>
-            <strong style={{ fontSize: 13 }}>Saved Library</strong>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+            <strong style={{ fontSize: 13 }}>{appName} Library</strong>
+            <span className="pill accent">
+              {spec.allow_repeat_blocks ? "Supersets & Reps" : "Timed Mobility"}
+            </span>
             <span className="pill tabular">
               <Watch size={11} /> {activeCount} / {spec.max_routines} on watch
             </span>
@@ -490,6 +547,33 @@ export function RoutineBuilder({
           </div>
         )}
       </div>
+
+      {draft && hasRepeatBlocks && !spec.allow_repeat_blocks && (
+        <div
+          className="card row between"
+          style={{
+            gap: 12,
+            flexWrap: "wrap",
+            borderColor: "rgba(245, 158, 11, 0.45)",
+            background: "rgba(245, 158, 11, 0.08)",
+            padding: "10px 14px",
+          }}
+        >
+          <div style={{ fontSize: 12.5 }}>
+            <strong>Contains supersets</strong> — built for strength apps, not timed mobility.
+          </div>
+          {moveTargetApp && (
+            <button
+              type="button"
+              className="btn sm primary"
+              disabled={saving}
+              onClick={() => handleMoveToApp(moveTargetApp)}
+            >
+              Move to {moveTargetApp.name}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Two-Pane Builder */}
       <div className="rb-grid">

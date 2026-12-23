@@ -536,6 +536,13 @@ pub fn write_uapp_to_transport(
     let dest_path = format!("{dir_path}/{file_name}");
     transport.write_file(&dest_path, bytes)?;
 
+    if let Some(manifest_json) = crate::apps::builtin_manifest_for_folder(watch_folder) {
+        let manifest_path = format!("{dir_path}/blaze_manifest.json");
+        if transport.read_file(&manifest_path).is_err() {
+            let _ = transport.write_file(&manifest_path, manifest_json.as_bytes());
+        }
+    }
+
     let (remote_len, remote_crc) = transport.digest_crc32(&dest_path)?;
     if remote_len != bytes.len() as u64 || remote_crc != full_crc {
         return Err(BlazeError::CrcMismatch {

@@ -8,6 +8,8 @@ import {
   Bluetooth,
   Calendar,
   CalendarDays,
+  ChevronDown,
+  ChevronRight,
   Download,
   ExternalLink,
   Footprints,
@@ -149,6 +151,61 @@ export default function App() {
       return false;
     }
   });
+  const [everfitEnabled, setEverfitEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("blaze.everfitEnabled") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [planNavOpen, setPlanNavOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("blaze.nav.planOpen") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [watchNavOpen, setWatchNavOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("blaze.nav.watchOpen") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [newRoutineNonce, setNewRoutineNonce] = useState(0);
+  const toggleEverfitEnabled = useCallback((next: boolean) => {
+    setEverfitEnabled(next);
+    try {
+      window.localStorage.setItem("blaze.everfitEnabled", String(next));
+    } catch {
+      // ignore storage errors
+    }
+    if (!next) {
+      setEverfitOpen(false);
+    }
+  }, []);
+  const togglePlanNav = useCallback(() => {
+    setPlanNavOpen((cur) => {
+      const next = !cur;
+      try {
+        window.localStorage.setItem("blaze.nav.planOpen", String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const toggleWatchNav = useCallback(() => {
+    setWatchNavOpen((cur) => {
+      const next = !cur;
+      try {
+        window.localStorage.setItem("blaze.nav.watchOpen", String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const toggleDevMode = useCallback((next: boolean) => {
     setDevMode(next);
     try {
@@ -1298,24 +1355,145 @@ export default function App() {
           >
             <Calendar size={16} /> Calendar
           </button>
-          <button
-            className={`nav-btn ${view === "plan" ? "active" : ""}`}
-            onClick={() => setView("plan")}
-          >
-            <CalendarDays size={16} /> Plan
-          </button>
+          <div className="nav-group">
+            <button
+              type="button"
+              className={`nav-group-header ${view === "plan" ? "active" : ""}`}
+              onClick={togglePlanNav}
+            >
+              <span className="row" style={{ gap: 10 }}>
+                <CalendarDays size={16} /> Plan
+              </span>
+              {planNavOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+            {planNavOpen && (
+              <div className="nav-group-items">
+                <button
+                  type="button"
+                  className={`nav-btn nav-sub-btn ${
+                    view === "plan" && (planSubTab === "workouts" || planSubTab === "create")
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() => {
+                    setView("plan");
+                    setPlanSubTab("workouts");
+                  }}
+                >
+                  Scheduled Workouts
+                </button>
+                <button
+                  type="button"
+                  className={`nav-btn nav-sub-btn ${
+                    view === "plan" && planSubTab === "routes" ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    setView("plan");
+                    setPlanSubTab("routes");
+                  }}
+                >
+                  Routes
+                </button>
+                {routineApps.length === 0 ? (
+                  <button
+                    type="button"
+                    className={`nav-btn nav-sub-btn ${
+                      view === "plan" && planSubTab === "routines" ? "active" : ""
+                    }`}
+                    onClick={() => {
+                      setView("plan");
+                      setPlanSubTab("routines");
+                    }}
+                  >
+                    App Routines
+                  </button>
+                ) : (
+                  routineApps.map((ra) => (
+                    <button
+                      key={ra.summary.app_id}
+                      type="button"
+                      className={`nav-btn nav-sub-btn ${
+                        view === "plan" &&
+                        planSubTab === "routines" &&
+                        (selectedRoutineAppId ?? routineApps[0]?.summary.app_id) ===
+                          ra.summary.app_id
+                          ? "active"
+                          : ""
+                      }`}
+                      onClick={() => {
+                        setView("plan");
+                        setPlanSubTab("routines");
+                        setSelectedRoutineAppId(ra.summary.app_id);
+                      }}
+                    >
+                      {ra.summary.name}
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
           <button
             className={`nav-btn ${view === "gear" ? "active" : ""}`}
             onClick={() => setView("gear")}
           >
             <Footprints size={16} /> Gear
           </button>
-          <button
-            className={`nav-btn ${view === "watch" ? "active" : ""}`}
-            onClick={() => setView("watch")}
-          >
-            <Watch size={16} /> Watch
-          </button>
+          <div className="nav-group">
+            <button
+              type="button"
+              className={`nav-group-header ${view === "watch" ? "active" : ""}`}
+              onClick={toggleWatchNav}
+            >
+              <span className="row" style={{ gap: 10 }}>
+                <Watch size={16} /> Watch
+              </span>
+              {watchNavOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+            {watchNavOpen && (
+              <div className="nav-group-items">
+                <button
+                  type="button"
+                  className={`nav-btn nav-sub-btn ${
+                    view === "watch" && watchSubTab === "integrations" ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    setView("watch");
+                    setWatchSubTab("integrations");
+                  }}
+                >
+                  App Integrations
+                </button>
+                <button
+                  type="button"
+                  className={`nav-btn nav-sub-btn ${
+                    view === "watch" && watchSubTab === "blaze_apps" ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    setView("watch");
+                    setWatchSubTab("blaze_apps");
+                  }}
+                >
+                  Blaze Apps
+                </button>
+                {devMode && (
+                  <button
+                    type="button"
+                    className={`nav-btn nav-sub-btn ${
+                      view === "watch" && watchSubTab === "devtools" ? "active" : ""
+                    }`}
+                    onClick={() => {
+                      setView("watch");
+                      setWatchSubTab("devtools");
+                      if (status.usb_serial_available) refreshDevTools();
+                    }}
+                  >
+                    Dev Tools
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </nav>
 
         <div style={{ marginTop: "auto", paddingTop: 10, borderTop: "1px solid var(--border)" }}>
@@ -1390,9 +1568,11 @@ export default function App() {
                 <p>Structured workouts, offline routes, and watch app routines.</p>
               </div>
               <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                <button className="btn sm" onClick={() => setEverfitOpen(true)}>
-                  <Upload size={13} /> Import Everfit
-                </button>
+                {everfitEnabled && (
+                  <button className="btn sm" onClick={() => setEverfitOpen(true)}>
+                    <Upload size={13} /> Import Everfit
+                  </button>
+                )}
                 {planSubTab === "workouts" && (
                   <button
                     className="btn sm"
@@ -1411,42 +1591,50 @@ export default function App() {
                     <RefreshCw size={13} /> Refresh
                   </button>
                 )}
-                <button
-                  className="btn primary sm"
-                  onClick={() =>
-                    setPlanSubTab(planSubTab === "create" ? "workouts" : "create")
-                  }
-                >
-                  {planSubTab === "create" ? "Back to Workouts" : "+ New Workout"}
-                </button>
+                {planSubTab === "create" ? (
+                  <button
+                    className="btn sm"
+                    onClick={() => setPlanSubTab("workouts")}
+                  >
+                    Back to Workouts
+                  </button>
+                ) : (
+                  <ActionMenu label="+ New Workout" size="sm" align="right" width={220}>
+                    {(close) => (
+                      <>
+                        <button
+                          type="button"
+                          className="action-menu-item"
+                          onClick={() => {
+                            close();
+                            setPlanSubTab("create");
+                          }}
+                        >
+                          <span>Running Workout</span>
+                        </button>
+                        {routineApps.map((ra) => (
+                          <button
+                            key={ra.summary.app_id}
+                            type="button"
+                            className="action-menu-item"
+                            onClick={() => {
+                              close();
+                              setSelectedRoutineAppId(ra.summary.app_id);
+                              setPlanSubTab("routines");
+                              setNewRoutineNonce((n) => n + 1);
+                            }}
+                          >
+                            <span>{ra.summary.name} Routine</span>
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </ActionMenu>
+                )}
               </div>
             </div>
 
-            {planSubTab !== "create" && (
-              <div className="tabs">
-                <button
-                  className={`tab ${planSubTab === "workouts" ? "active" : ""}`}
-                  onClick={() => setPlanSubTab("workouts")}
-                >
-                  Scheduled Workouts
-                </button>
-                <button
-                  className={`tab ${planSubTab === "routes" ? "active" : ""}`}
-                  onClick={() => setPlanSubTab("routes")}
-                >
-                  Routes
-                </button>
-                <button
-                  className={`tab ${planSubTab === "routines" ? "active" : ""}`}
-                  onClick={() => setPlanSubTab("routines")}
-                >
-                  App Routines
-                  {routineApps.length > 0 ? ` (${routineApps.length})` : ""}
-                </button>
-              </div>
-            )}
-
-            {everfitOpen && (
+            {everfitOpen && everfitEnabled && (
               <EverfitImportModal
                 watchConnected={watchConnected}
                 routineApps={routineApps}
@@ -1517,12 +1705,20 @@ export default function App() {
                       routineApps.find((ra) => ra.summary.app_id === selectedRoutineAppId) ??
                       routineApps[0];
                     if (!active || !active.manifest.routine_builder) return null;
+                    const otherRoutineApps = routineApps.map((ra) => ({
+                      appId: ra.summary.app_id,
+                      name: ra.summary.name,
+                      allowRepeatBlocks: !!ra.manifest.routine_builder?.allow_repeat_blocks,
+                    }));
                     return (
                       <RoutineBuilder
                         appId={active.summary.app_id}
                         appName={active.summary.name}
                         spec={active.manifest.routine_builder}
                         watchConnected={watchConnected}
+                        newRoutineNonce={newRoutineNonce}
+                        otherRoutineApps={otherRoutineApps}
+                        onMovedToApp={(targetId) => setSelectedRoutineAppId(targetId)}
                         onToast={showToast}
                       />
                     );
@@ -2649,38 +2845,21 @@ export default function App() {
           <>
             <div className="page-header">
               <div>
-                <h2>Watch</h2>
-                <p>App Integrations, Blaze Apps, and device management.</p>
+                <h2>
+                  {watchSubTab === "blaze_apps"
+                    ? "Blaze Apps"
+                    : watchSubTab === "devtools"
+                    ? "Dev Tools"
+                    : "App Integrations"}
+                </h2>
+                <p>
+                  {watchSubTab === "blaze_apps"
+                    ? "Install and update Blaze watch apps over USB or BLE."
+                    : watchSubTab === "devtools"
+                    ? "Serial console, RAM/stack monitor, and raw .uapp sideloading."
+                    : "Data dashboards synced from your watch apps."}
+                </p>
               </div>
-            </div>
-            <div className="tabs">
-              <button
-                type="button"
-                className={`tab ${watchSubTab === "integrations" ? "active" : ""}`}
-                onClick={() => setWatchSubTab("integrations")}
-              >
-                App Integrations
-                {watchApps.length > 0 ? ` (${watchApps.length})` : ""}
-              </button>
-              <button
-                type="button"
-                className={`tab ${watchSubTab === "blaze_apps" ? "active" : ""}`}
-                onClick={() => setWatchSubTab("blaze_apps")}
-              >
-                Blaze Apps
-              </button>
-              {devMode && (
-                <button
-                  type="button"
-                  className={`tab ${watchSubTab === "devtools" ? "active" : ""}`}
-                  onClick={() => {
-                    setWatchSubTab("devtools");
-                    if (status.usb_serial_available) refreshDevTools();
-                  }}
-                >
-                  Dev Tools
-                </button>
-              )}
             </div>
 
             {watchSubTab === "blaze_apps" && (
@@ -2690,6 +2869,9 @@ export default function App() {
                 watchConnected={watchConnected}
                 checkingUpdates={checkingBlazeApps}
                 onRefresh={refreshBlazeApps}
+                onInstalled={() => {
+                  void refreshWatchApps();
+                }}
                 onSelectApp={setSelectedBlazeAppId}
                 onToast={showToast}
               />
@@ -2952,6 +3134,30 @@ export default function App() {
                     onChange={(e) => toggleDevMode(e.target.checked)}
                   />
                   <span>{devMode ? "Enabled" : "Off"}</span>
+                </label>
+              </div>
+              <div
+                className="row between"
+                style={{
+                  flexWrap: "wrap",
+                  gap: 8,
+                  paddingTop: 8,
+                  borderTop: "1px solid var(--border)",
+                }}
+              >
+                <div>
+                  <h3 style={{ margin: 0 }}>Everfit PDF Importer</h3>
+                  <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                    Show the Import Everfit button on Plan to import PDF strength plans and supersets.
+                  </p>
+                </div>
+                <label className="dash-check-label" style={{ fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    checked={everfitEnabled}
+                    onChange={(e) => toggleEverfitEnabled(e.target.checked)}
+                  />
+                  <span>{everfitEnabled ? "Enabled" : "Off"}</span>
                 </label>
               </div>
             </div>
