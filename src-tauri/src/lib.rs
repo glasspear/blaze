@@ -18,7 +18,9 @@ use blaze_core::archive::{
     ArchiveStore, BulkImportReport, GearInput, GearItem, IngestOutcome, PersonalRecordsSummary,
     SecretStore, TrainingZones, WeeklyTotal,
 };
-use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
+use blaze_core::fit::{
+    encode_workout, export_gpx, export_tcx, validate_program, ParsedActivity, WorkoutProgram,
+};
 use blaze_core::providers::{
     is_smashrun_supported_sport, normalize_trainasone_url, open_external_url,
     open_smashrun_explorer, pull_smashrun_activities as core_pull_smashrun,
@@ -364,6 +366,58 @@ async fn push_local_workout(
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn push_workout_program(
+    state: State<'_, AppState>,
+    program: WorkoutProgram,
+    scheduled_date: Option<String>,
+) -> Result<String, String> {
+    validate_program(&program).map_err(|e| e.to_string())?;
+    let bytes = encode_workout(&program).map_err(|e| e.to_string())?;
+    let slug: String = program
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .chars()
+        .take(40)
+        .collect();
+    let fname = if slug.is_empty() {
+        "workout.fit".to_string()
+    } else {
+        format!("{slug}.fit")
+    };
+    let date = scheduled_date
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+    let transport = active_transport(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        push_local_workout_fit(transport.as_ref(), &bytes, &fname, date)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_workout_program_fit(
+    program: WorkoutProgram,
+    dest_path: String,
+) -> Result<usize, String> {
+    validate_program(&program).map_err(|e| e.to_string())?;
+    let bytes = encode_workout(&program).map_err(|e| e.to_string())?;
+    std::fs::write(&dest_path, &bytes).map_err(|e| e.to_string())?;
+    Ok(bytes.len())
 }
 
 #[tauri::command]
@@ -1592,6 +1646,8 @@ pub fn run() {
             run_sync,
             list_watch_workouts_cmd,
             push_local_workout,
+            push_workout_program,
+            export_workout_program_fit,
             delete_watch_workout,
             list_activities,
             get_weekly_totals,

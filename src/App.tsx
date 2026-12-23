@@ -47,6 +47,7 @@ import { PersonalRecordsCard } from "./components/PersonalRecordsCard";
 import { RouteMap } from "./components/RouteMap";
 import { RoutesView } from "./components/RoutesView";
 import { RoutineBuilder } from "./components/RoutineBuilder";
+import { WorkoutBuilder } from "./components/WorkoutBuilder";
 import { TrainingCalendar } from "./components/TrainingCalendar";
 import { TrainingZonesCard } from "./components/TrainingZonesCard";
 import { ZoneDistributionBars } from "./components/ZoneDistributionBars";
@@ -227,7 +228,7 @@ export default function App() {
 
   // Workouts state
   const [workouts, setWorkouts] = useState<WatchWorkoutItem[]>([]);
-  const [workoutTab, setWorkoutTab] = useState<"upcoming" | "past" | "routines">("upcoming");
+  const [workoutTab, setWorkoutTab] = useState<"upcoming" | "past" | "create" | "routines">("upcoming");
   const [selectedWorkout, setSelectedWorkout] = useState<WatchWorkoutItem | null>(null);
   const [routineApps, setRoutineApps] = useState<AppDashboardData[]>([]);
   const [selectedRoutineAppId, setSelectedRoutineAppId] = useState<string | null>(null);
@@ -1692,6 +1693,12 @@ export default function App() {
                 Past Scheduled
               </button>
               <button
+                className={`tab ${workoutTab === "create" ? "active" : ""}`}
+                onClick={() => setWorkoutTab("create")}
+              >
+                Create Workout
+              </button>
+              <button
                 className={`tab ${workoutTab === "routines" ? "active" : ""}`}
                 onClick={() => setWorkoutTab("routines")}
               >
@@ -1700,7 +1707,17 @@ export default function App() {
               </button>
             </div>
 
-            {workoutTab === "routines" ? (
+            {workoutTab === "create" ? (
+              <WorkoutBuilder
+                units={settings.units}
+                watchConnected={watchConnected}
+                onPushed={() => {
+                  void refreshWorkouts();
+                  setWorkoutTab("upcoming");
+                }}
+                onToast={showToast}
+              />
+            ) : workoutTab === "routines" ? (
               routineApps.length === 0 ? (
                 <div className="card empty-state" style={{ padding: 32 }}>
                   <LayoutGrid size={28} className="muted" />

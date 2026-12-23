@@ -2392,3 +2392,60 @@ button.pr-card:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Native Visual Workout Builder (#47) */
+.wb-timeline {
+  display: flex;
+  gap: 2px;
+  height: 16px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.wb-timeline-seg {
+  min-width: 4px;
+  height: 100%;
+}
+
+.wb-step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+}
+
+.wb-step-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-select-sm {
+  width: auto;
+  min-width: 96px;
+  font-size: 12px;
+  padding: 5px 7px;
+}
+
+.wb-name-input {
+  width: 140px;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+.wb-tiny {
+  width: 68px;
+  font-size: 12px;
+  padding: 5px 6px;
+}
