@@ -394,6 +394,18 @@ impl ArchiveStore {
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (app_id, exercise_id)
             );
+            CREATE TABLE IF NOT EXISTS scheduled_plan_items (
+                id TEXT PRIMARY KEY,
+                scheduled_date TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                ref_id TEXT NOT NULL,
+                app_id TEXT,
+                title TEXT NOT NULL,
+                subtitle TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_scheduled_plan_date
+                ON scheduled_plan_items (scheduled_date, kind);
             CREATE TABLE IF NOT EXISTS routes (
                 id TEXT PRIMARY KEY,
                 slug TEXT NOT NULL UNIQUE,
@@ -2985,4 +2997,107 @@ impl ArchiveStore {
         )?;
         Ok(())
     }
+
+    pub fn list_scheduled_plan_items(&self) -> Result<Vec<ScheduledPlanItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, scheduled_date, kind, ref_id, app_id, title, subtitle, created_at
+             FROM scheduled_plan_items
+             ORDER BY scheduled_date ASC, created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ScheduledPlanItem {
+                    id: r.get(0)?,
+                    scheduled_date: r.get(1)?,
+                    kind: r.get(2)?,
+                    ref_id: r.get(3)?,
+                    app_id: r.get(4)?,
+                    title: r.get(5)?,
+                    subtitle: r.get(6)?,
+                    created_at: r.get(7)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn add_scheduled_plan_item(&self, item: &ScheduledPlanItem) -> Result<ScheduledPlanItem> {
+        let date = item.scheduled_date.trim();
+        if date.len() != 10
+            || chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err()
+        {
+            return Err(crate::error::BlazeError::InvalidPath(
+                "Scheduled date must be YYYY-MM-DD".into(),
+            ));
+        }
+        let kind = item.kind.trim();
+        if kind != "routine" && kind != "route" {
+            return Err(crate::error::BlazeError::InvalidPath(format!(
+                "Invalid plan item kind: '{kind}'"
+            )));
+        }
+        let title = item.title.trim();
+        if title.is_empty() {
+            return Err(crate::error::BlazeError::InvalidPath(
+                "Title must not be empty".into(),
+            ));
+        }
+        let id = if item.id.trim().is_empty() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            item.id.trim().to_string()
+        };
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO scheduled_plan_items (id, scheduled_date, kind, ref_id, app_id, title, subtitle, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                scheduled_date = excluded.scheduled_date,
+                title = excluded.title,
+                subtitle = excluded.subtitle",
+            params![
+                id,
+                date,
+                kind,
+                item.ref_id.trim(),
+                item.app_id.as_deref(),
+                title,
+                item.subtitle.trim(),
+                now,
+            ],
+        )?;
+        Ok(ScheduledPlanItem {
+            id,
+            scheduled_date: date.to_string(),
+            kind: kind.to_string(),
+            ref_id: item.ref_id.trim().to_string(),
+            app_id: item.app_id.clone(),
+            title: title.to_string(),
+            subtitle: item.subtitle.trim().to_string(),
+            created_at: now,
+        })
+    }
+
+    pub fn delete_scheduled_plan_item(&self, id: &str) -> Result<bool> {
+        let changed = self.conn.execute(
+            "DELETE FROM scheduled_plan_items WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(changed > 0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledPlanItem {
+    pub id: String,
+    pub scheduled_date: String,
+    pub kind: String,
+    pub ref_id: String,
+    #[serde(default)]
+    pub app_id: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub created_at: String,
 }

@@ -1404,6 +1404,33 @@ fn list_app_exercises(
 }
 
 #[tauri::command]
+fn list_scheduled_plan_items(
+    state: State<'_, AppState>,
+) -> Result<Vec<blaze_core::archive::ScheduledPlanItem>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.list_scheduled_plan_items().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn add_scheduled_plan_item(
+    item: blaze_core::archive::ScheduledPlanItem,
+    state: State<'_, AppState>,
+) -> Result<blaze_core::archive::ScheduledPlanItem, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .add_scheduled_plan_item(&item)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_scheduled_plan_item(id: String, state: State<'_, AppState>) -> Result<bool, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .delete_scheduled_plan_item(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn save_app_routine(
     routine: SavedAppRoutine,
     state: State<'_, AppState>,
@@ -1805,6 +1832,9 @@ pub fn run() {
             sync_routes_now,
             list_app_routines,
             list_app_exercises,
+            list_scheduled_plan_items,
+            add_scheduled_plan_item,
+            delete_scheduled_plan_item,
             save_app_routine,
             set_app_routine_active,
             delete_app_routine,

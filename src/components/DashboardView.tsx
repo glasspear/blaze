@@ -19,6 +19,7 @@ import type {
   PersonalRecordEntry,
   PersonalRecordsSummary,
   PlannedWorkout,
+  ScheduledPlanItem,
   StoredRouteSummary,
   WatchAppSummary,
   WatchWorkoutItem,
@@ -52,6 +53,7 @@ interface DashboardViewProps {
   activities: ActivitySummary[];
   watchWorkouts: WatchWorkoutItem[];
   watchApps: WatchAppSummary[];
+  scheduledPlanItems?: ScheduledPlanItem[];
   gear: GearItem[];
   aggregateZones: AggregateZoneDistribution | null;
   personalRecords: PersonalRecordsSummary | null;
@@ -73,6 +75,7 @@ export function DashboardView({
   activities,
   watchWorkouts,
   watchApps,
+  scheduledPlanItems = [],
   gear,
   aggregateZones,
   personalRecords,
@@ -178,6 +181,14 @@ export function DashboardView({
     [planned, watchWorkouts, todayIso]
   );
 
+  const upcomingPlanItems = useMemo(
+    () =>
+      scheduledPlanItems
+        .filter((sp) => sp.scheduled_date >= todayIso)
+        .slice(0, 3),
+    [scheduledPlanItems, todayIso]
+  );
+
   const plannedDaySet = useMemo(() => {
     const s = new Set<string>();
     for (const p of planned) {
@@ -186,8 +197,11 @@ export function DashboardView({
     for (const w of watchWorkouts) {
       if (w.scheduled_date) s.add(w.scheduled_date);
     }
+    for (const sp of scheduledPlanItems) {
+      if (sp.scheduled_date) s.add(sp.scheduled_date);
+    }
     return s;
-  }, [planned, watchWorkouts]);
+  }, [planned, watchWorkouts, scheduledPlanItems]);
 
   const recentActivities = useMemo(() => activities.slice(0, 5), [activities]);
 
@@ -494,14 +508,27 @@ export function DashboardView({
                   </button>
                 </div>
               </div>
-              {!featuredWorkout ? (
+              {!featuredWorkout && upcomingPlanItems.length === 0 ? (
                 <div className="muted" style={{ fontSize: 13 }}>
                   No upcoming scheduled workouts cached yet. Connect Intervals.icu or sync your
                   watch to populate your plan.
                 </div>
               ) : (
                 <>
-                  {(() => {
+                  {!featuredWorkout && upcomingPlanItems.length > 0 && (
+                    <div className="list" style={{ gap: 6 }}>
+                      {upcomingPlanItems.map((sp) => (
+                        <div key={sp.id} className="dash-compact-row">
+                          <span className="pill accent tabular">{sp.scheduled_date}</span>
+                          <strong style={{ fontSize: 13 }}>{sp.title}</strong>
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            {sp.subtitle || (sp.kind === "route" ? "Route" : "Routine")}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {featuredWorkout && (() => {
                     const totals = computeProgramTotals(featuredWorkout.program);
                     const isToday = featuredWorkout.date === todayIso;
                     return (

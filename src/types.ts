@@ -618,6 +618,17 @@ export interface Split {
   elev_delta_m: number | null;
 }
 
+export interface ScheduledPlanItem {
+  id: string;
+  scheduled_date: string;
+  kind: "routine" | "route";
+  ref_id: string;
+  app_id: string | null;
+  title: string;
+  subtitle: string;
+  created_at: string;
+}
+
 export interface StepCompliance {
   lap_index: number;
   step_index: number;

@@ -244,3 +244,43 @@ fn learned_exercises_persist_after_routine_deletion() {
     assert_eq!(learned[0].default_reps, Some(15));
     assert_eq!(learned[0].category.as_deref(), Some("Saved Exercises"));
 }
+
+#[test]
+fn scheduled_plan_items_round_trip() {
+    let data = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
+
+    let added = store
+        .add_scheduled_plan_item(&blaze_core::archive::ScheduledPlanItem {
+            id: String::new(),
+            scheduled_date: "2026-12-24".into(),
+            kind: "routine".into(),
+            ref_id: "r1".into(),
+            app_id: Some("354103FD0F33AA9C".into()),
+            title: "Upper Strength".into(),
+            subtitle: "Blaze Workout".into(),
+            created_at: String::new(),
+        })
+        .unwrap();
+    let added_route = store
+        .add_scheduled_plan_item(&blaze_core::archive::ScheduledPlanItem {
+            id: String::new(),
+            scheduled_date: "2026-12-25".into(),
+            kind: "route".into(),
+            ref_id: "route-1".into(),
+            app_id: None,
+            title: "Centreville 3K".into(),
+            subtitle: "3.00 km".into(),
+            created_at: String::new(),
+        })
+        .unwrap();
+
+    let all = store.list_scheduled_plan_items().unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].title, "Upper Strength");
+    assert_eq!(all[1].title, "Centreville 3K");
+
+    assert!(store.delete_scheduled_plan_item(&added.id).unwrap());
+    assert!(store.delete_scheduled_plan_item(&added_route.id).unwrap());
+    assert!(store.list_scheduled_plan_items().unwrap().is_empty());
+}

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowDown,
   ArrowUp,
+  CalendarPlus,
   Plus,
   RefreshCw,
   Repeat,
@@ -30,6 +31,7 @@ interface RoutineBuilderProps {
   reloadNonce?: number;
   otherRoutineApps?: { appId: string; name: string; allowRepeatBlocks: boolean }[];
   onMovedToApp?: (targetAppId: string) => void;
+  onScheduleRoutine?: (routine: SavedAppRoutine, dateIso: string) => Promise<void>;
   onToast: (kind: "ok" | "err", text: string) => void;
 }
 
@@ -133,11 +135,20 @@ export function RoutineBuilder({
   reloadNonce,
   otherRoutineApps = [],
   onMovedToApp,
+  onScheduleRoutine,
   onToast,
 }: RoutineBuilderProps) {
   const [routines, setRoutines] = useState<SavedAppRoutine[]>([]);
   const [learnedExercises, setLearnedExercises] = useState<RoutineCatalogItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleDate, setScheduleDate] = useState(() => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  });
   const [draft, setDraft] = useState<SavedAppRoutine | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -520,6 +531,53 @@ export function RoutineBuilder({
             >
               <Plus size={13} /> New Routine
             </button>
+            {onScheduleRoutine && draft && (
+              <div className="row" style={{ gap: 4 }}>
+                {scheduleOpen ? (
+                  <>
+                    <input
+                      type="date"
+                      className="rb-input"
+                      style={{ width: 138, padding: "4px 6px", fontSize: 12 }}
+                      value={scheduleDate}
+                      onChange={(e) => setScheduleDate(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      disabled={saving}
+                      onClick={async () => {
+                        let target = draft;
+                        if (dirty || !target.id) {
+                          const saved = await handleSave();
+                          if (!saved) return;
+                          target = saved;
+                        }
+                        await onScheduleRoutine(target, scheduleDate);
+                        setScheduleOpen(false);
+                      }}
+                    >
+                      Add
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => setScheduleOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => setScheduleOpen(true)}
+                  >
+                    <CalendarPlus size={13} /> Schedule
+                  </button>
+                )}
+              </div>
+            )}
             <button
               type="button"
               className="btn primary sm"

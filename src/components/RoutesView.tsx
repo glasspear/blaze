@@ -5,6 +5,7 @@ import {
   ArrowUp,
   ArrowUpLeft,
   ArrowUpRight,
+  CalendarPlus,
   CornerUpLeft,
   CornerUpRight,
   Flag,
@@ -33,6 +34,7 @@ interface Props {
   theme: "dark" | "light";
   accentHex: string;
   watchConnected: boolean;
+  onScheduleRoute?: (route: StoredRouteSummary, dateIso: string) => Promise<void>;
   onToast: (kind: "ok" | "err", text: string) => void;
 }
 
@@ -69,8 +71,17 @@ export function RoutesView({
   theme,
   accentHex,
   watchConnected,
+  onScheduleRoute,
   onToast,
 }: Props) {
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleDate, setScheduleDate] = useState(() => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  });
   const [routes, setRoutes] = useState<StoredRouteSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<StoredRouteDetail | null>(null);
@@ -378,6 +389,44 @@ export function RoutesView({
                   </span>
                 </div>
                 <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                  {onScheduleRoute && (
+                    scheduleOpen ? (
+                      <>
+                        <input
+                          type="date"
+                          className="rb-input"
+                          style={{ width: 138, padding: "4px 6px", fontSize: 12 }}
+                          value={scheduleDate}
+                          onChange={(e) => setScheduleDate(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          onClick={async () => {
+                            await onScheduleRoute(detail.summary, scheduleDate);
+                            setScheduleOpen(false);
+                          }}
+                        >
+                          Add
+                        </button>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          onClick={() => setScheduleOpen(false)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => setScheduleOpen(true)}
+                      >
+                        <CalendarPlus size={13} /> Schedule
+                      </button>
+                    )
+                  )}
                   <button
                     type="button"
                     className="btn sm"

@@ -14,7 +14,7 @@ pub use records::{
 pub use secrets::SecretStore;
 pub use store::{
     classify_gear_sport, ActivitySummary, AppSettings, ArchiveStore, GearInput, GearItem,
-    IngestOutcome, SyncedWorkoutRecord, WeeklyTotal,
+    IngestOutcome, ScheduledPlanItem, SyncedWorkoutRecord, WeeklyTotal,
 };
 pub use zones::{
     compute_activity_zones, hr_zones_from_lthr, hr_zones_from_max_hr, pace_zones_from_threshold,

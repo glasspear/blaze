@@ -71,8 +71,12 @@ import type {
   PlannedWorkout,
   ProviderAccount,
   PullRemoteReport,
+  RoutineBuilderSpec,
+  SavedAppRoutine,
+  ScheduledPlanItem,
   SmashrunPullReport,
   SmashrunStatus,
+  StoredRouteSummary,
   SyncProgress,
   SyncReport,
   ThemeMode,
@@ -299,6 +303,7 @@ export default function App() {
   const [routineApps, setRoutineApps] = useState<AppDashboardData[]>([]);
   const [selectedRoutineAppId, setSelectedRoutineAppId] = useState<string | null>(null);
   const [everfitOpen, setEverfitOpen] = useState(false);
+  const [scheduledPlanItems, setScheduledPlanItems] = useState<ScheduledPlanItem[]>([]);
 
   // Activities state
   const [activities, setActivities] = useState<ActivitySummary[]>([]);
@@ -589,6 +594,9 @@ export default function App() {
     refreshSmashrunStatus();
     refreshArchive();
     refreshWatchApps();
+    void invoke<ScheduledPlanItem[]>("list_scheduled_plan_items")
+      .then((rows) => setScheduledPlanItems(rows))
+      .catch(() => {});
 
     const updateTimer = window.setTimeout(() => {
       void handleCheckUpdate(undefined, true);
@@ -1514,6 +1522,7 @@ export default function App() {
             activities={activities}
             watchWorkouts={workouts}
             watchApps={watchApps}
+            scheduledPlanItems={scheduledPlanItems}
             gear={gear}
             aggregateZones={aggregateZones}
             personalRecords={personalRecords}
@@ -1549,6 +1558,7 @@ export default function App() {
             activities={activities}
             watchWorkouts={workouts}
             watchApps={watchApps}
+            scheduledPlanItems={scheduledPlanItems}
             settings={settings}
             hasProviderConfigured={hasKey || hasTrainAsOne}
             effectiveTheme={effectiveTheme}
@@ -1605,15 +1615,6 @@ export default function App() {
                   <button
                     className="btn sm"
                     disabled={!watchConnected}
-                    onClick={handlePushLocalWorkout}
-                  >
-                    <Upload size={13} /> Push FIT
-                  </button>
-                )}
-                {planSubTab === "workouts" && (
-                  <button
-                    className="btn sm"
-                    disabled={!watchConnected}
                     onClick={refreshWorkouts}
                   >
                     <RefreshCw size={13} /> Refresh
@@ -1639,6 +1640,22 @@ export default function App() {
                           }}
                         >
                           <span>Running Workout</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="action-menu-item"
+                          disabled={!watchConnected}
+                          title={
+                            watchConnected
+                              ? "Import a .FIT workout file directly to your watch"
+                              : "Connect your watch to import a .FIT workout"
+                          }
+                          onClick={() => {
+                            close();
+                            void handlePushLocalWorkout();
+                          }}
+                        >
+                          <span>Import .FIT Workout...</span>
                         </button>
                         {routineApps.map((ra) => (
                           <button
@@ -1685,6 +1702,27 @@ export default function App() {
                 theme={effectiveTheme}
                 accentHex={accentHex}
                 watchConnected={watchConnected}
+                onScheduleRoute={async (route: StoredRouteSummary, dateIso: string) => {
+                  try {
+                    await invoke("add_scheduled_plan_item", {
+                      item: {
+                        id: "",
+                        scheduled_date: dateIso,
+                        kind: "route",
+                        ref_id: route.id,
+                        app_id: null,
+                        title: route.name,
+                        subtitle: `${formatDistance(route.distance_m, settings.units)} · Route`,
+                        created_at: "",
+                      },
+                    });
+                    const rows = await invoke<ScheduledPlanItem[]>("list_scheduled_plan_items");
+                    setScheduledPlanItems(rows);
+                    showToast("ok", `Scheduled "${route.name}" for ${dateIso}.`);
+                  } catch (e) {
+                    showToast("err", String(e));
+                  }
+                }}
                 onToast={showToast}
               />
             )}
@@ -1726,12 +1764,35 @@ export default function App() {
                       <RoutineBuilder
                         appId={activeRoutineApp.summary.app_id}
                         appName={activeRoutineApp.summary.name}
-                        spec={activeRoutineApp.manifest.routine_builder}
+                        spec={activeRoutineApp.manifest.routine_builder as RoutineBuilderSpec}
                         watchConnected={watchConnected}
                         newRoutineNonce={newRoutineNonce}
                         reloadNonce={routineReloadNonce}
                         otherRoutineApps={otherRoutineApps}
                         onMovedToApp={(targetId) => setSelectedRoutineAppId(targetId)}
+                        onScheduleRoutine={async (routine: SavedAppRoutine, dateIso: string) => {
+                          try {
+                            await invoke("add_scheduled_plan_item", {
+                              item: {
+                                id: "",
+                                scheduled_date: dateIso,
+                                kind: "routine",
+                                ref_id: routine.id,
+                                app_id: activeRoutineApp.summary.app_id,
+                                title: routine.name,
+                                subtitle: activeRoutineApp.summary.name,
+                                created_at: "",
+                              },
+                            });
+                            const rows = await invoke<ScheduledPlanItem[]>(
+                              "list_scheduled_plan_items"
+                            );
+                            setScheduledPlanItems(rows);
+                            showToast("ok", `Scheduled "${routine.name}" for ${dateIso}.`);
+                          } catch (e) {
+                            showToast("err", String(e));
+                          }
+                        }}
                         onToast={showToast}
                       />
                     );
@@ -1831,6 +1892,70 @@ export default function App() {
                 )}
               </div>
             )}
+
+            {(() => {
+              const todayIso = localTodayIso();
+              const visiblePlanItems = scheduledPlanItems.filter((sp) =>
+                workoutTab === "past"
+                  ? sp.scheduled_date < todayIso
+                  : sp.scheduled_date >= todayIso
+              );
+              if (visiblePlanItems.length === 0) return null;
+              return (
+                <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div className="row between">
+                    <strong style={{ fontSize: 13 }}>
+                      Scheduled App Routines &amp; Routes ({visiblePlanItems.length})
+                    </strong>
+                  </div>
+                  <div className="list" style={{ gap: 6 }}>
+                    {visiblePlanItems.map((sp) => (
+                      <div key={sp.id} className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <div className="row" style={{ gap: 8 }}>
+                          <span className="pill accent tabular">{sp.scheduled_date}</span>
+                          <strong style={{ fontSize: 13 }}>{sp.title}</strong>
+                          <span className="pill">
+                            {sp.subtitle || (sp.kind === "route" ? "Route" : "Routine")}
+                          </span>
+                        </div>
+                        <div className="row" style={{ gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            onClick={() => {
+                              if (sp.kind === "route") {
+                                setPlanSubTab("routes");
+                              } else {
+                                if (sp.app_id) setSelectedRoutineAppId(sp.app_id);
+                                setPlanSubTab("routines");
+                              }
+                            }}
+                          >
+                            Open
+                          </button>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            onClick={async () => {
+                              try {
+                                await invoke("delete_scheduled_plan_item", { id: sp.id });
+                                setScheduledPlanItems((prev) =>
+                                  prev.filter((item) => item.id !== sp.id)
+                                );
+                              } catch (e) {
+                                showToast("err", String(e));
+                              }
+                            }}
+                          >
+                            <Trash2 size={12} /> Remove
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="split-grid">
               <div className="list split-list-scroll">
@@ -2245,6 +2370,70 @@ export default function App() {
                 </button>
               </div>
             )}
+
+            {(() => {
+              const todayIso = localTodayIso();
+              const visiblePlanItems = scheduledPlanItems.filter((sp) =>
+                workoutTab === "past"
+                  ? sp.scheduled_date < todayIso
+                  : sp.scheduled_date >= todayIso
+              );
+              if (visiblePlanItems.length === 0) return null;
+              return (
+                <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div className="row between">
+                    <strong style={{ fontSize: 13 }}>
+                      Scheduled App Routines &amp; Routes ({visiblePlanItems.length})
+                    </strong>
+                  </div>
+                  <div className="list" style={{ gap: 6 }}>
+                    {visiblePlanItems.map((sp) => (
+                      <div key={sp.id} className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <div className="row" style={{ gap: 8 }}>
+                          <span className="pill accent tabular">{sp.scheduled_date}</span>
+                          <strong style={{ fontSize: 13 }}>{sp.title}</strong>
+                          <span className="pill">
+                            {sp.subtitle || (sp.kind === "route" ? "Route" : "Routine")}
+                          </span>
+                        </div>
+                        <div className="row" style={{ gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            onClick={() => {
+                              if (sp.kind === "route") {
+                                setPlanSubTab("routes");
+                              } else {
+                                if (sp.app_id) setSelectedRoutineAppId(sp.app_id);
+                                setPlanSubTab("routines");
+                              }
+                            }}
+                          >
+                            Open
+                          </button>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            onClick={async () => {
+                              try {
+                                await invoke("delete_scheduled_plan_item", { id: sp.id });
+                                setScheduledPlanItems((prev) =>
+                                  prev.filter((item) => item.id !== sp.id)
+                                );
+                              } catch (e) {
+                                showToast("err", String(e));
+                              }
+                            }}
+                          >
+                            <Trash2 size={12} /> Remove
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="split-grid">
               <div className="list split-list-scroll">

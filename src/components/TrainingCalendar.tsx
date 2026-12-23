@@ -17,6 +17,7 @@ import type {
   AppSettings,
   CalendarAppBadge,
   PlannedWorkout,
+  ScheduledPlanItem,
   WatchAppSummary,
   WatchWorkoutItem,
   WorkoutProgram,
@@ -53,6 +54,7 @@ interface TrainingCalendarProps {
   activities: ActivitySummary[];
   watchWorkouts: WatchWorkoutItem[];
   watchApps: WatchAppSummary[];
+  scheduledPlanItems?: ScheduledPlanItem[];
   settings: AppSettings;
   hasProviderConfigured: boolean;
   effectiveTheme: "dark" | "light";
@@ -113,6 +115,7 @@ export function TrainingCalendar({
   activities,
   watchWorkouts,
   watchApps,
+  scheduledPlanItems = [],
   settings,
   hasProviderConfigured,
   effectiveTheme,
@@ -277,8 +280,23 @@ export function TrainingCalendar({
       });
     }
 
+    for (const sp of scheduledPlanItems) {
+      if (sp.scheduled_date < rangeStart || sp.scheduled_date > rangeEnd) continue;
+      items.push({
+        id: `plan:${sp.id}`,
+        date: sp.scheduled_date,
+        name: sp.title,
+        sport: sp.kind === "route" ? "running" : "strength",
+        providerId: sp.kind === "route" ? "route" : "routine",
+        description: sp.subtitle,
+        program: { name: sp.title, sport: sp.kind === "route" ? "running" : "strength", sub_sport: "generic", description: sp.subtitle, steps: [], degraded: false },
+        degradedNotes: [],
+        onWatch: false,
+      });
+    }
+
     return items.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
-  }, [cachedPlanned, watchWorkouts, rangeStart, rangeEnd]);
+  }, [cachedPlanned, watchWorkouts, scheduledPlanItems, rangeStart, rangeEnd]);
 
   // Index completed activities by local YYYY-MM-DD (with sport filter)
   const activitiesByDay = useMemo(() => {
