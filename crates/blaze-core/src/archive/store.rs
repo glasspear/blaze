@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Utc};
 use directories::ProjectDirs;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -241,6 +241,7 @@ impl ArchiveStore {
             conn,
         };
         store.init_schema()?;
+        let _ = store.beautify_raw_activity_names();
         Ok(store)
     }
 
@@ -546,6 +547,12 @@ impl ArchiveStore {
             .any(|p| p.lat.is_some() && p.lon.is_some());
         let now = Utc::now().to_rfc3339();
         let gear_id = self.find_default_gear_for_sport(&parsed.sport, &parsed.subsport)?;
+        let display_name = friendly_activity_name(
+            &parsed.name,
+            &parsed.sport,
+            &parsed.subsport,
+            started_at.as_deref(),
+        );
 
         self.conn.execute(
             "INSERT INTO activities (
@@ -558,7 +565,7 @@ impl ArchiveStore {
                 sha,
                 source_path,
                 started_at,
-                parsed.name,
+                display_name,
                 parsed.sport,
                 parsed.subsport,
                 parsed.duration_ms as i64,
@@ -582,7 +589,7 @@ impl ArchiveStore {
             id,
             sha256: sha.to_string(),
             started_at,
-            name: parsed.name.clone(),
+            name: display_name,
             sport: parsed.sport.clone(),
             subsport: parsed.subsport.clone(),
             duration_ms: parsed.duration_ms,
@@ -847,6 +854,7 @@ impl ArchiveStore {
         let now = Utc::now().to_rfc3339();
         let source_path = format!("{provider_id}://{remote_id}");
         let gear_id = self.find_default_gear_for_sport(sport, "generic")?;
+        let display_name = friendly_activity_name(name, sport, "generic", started_at);
         self.conn.execute(
             "INSERT INTO activities (
                 id, sha256, source_path, started_at, name, sport, subsport,
@@ -858,7 +866,7 @@ impl ArchiveStore {
                 sha,
                 source_path,
                 started_at,
-                name,
+                display_name,
                 sport,
                 "generic",
                 duration_ms as i64,
@@ -883,7 +891,7 @@ impl ArchiveStore {
             id,
             sha256: sha,
             started_at: started_at.map(|s| s.to_string()),
-            name: name.to_string(),
+            name: display_name,
             sport: sport.to_string(),
             subsport: "generic".into(),
             duration_ms,
@@ -3084,6 +3092,125 @@ impl ArchiveStore {
             params![id],
         )?;
         Ok(changed > 0)
+    }
+
+    pub fn rename_activity(&self, activity_id: &str, new_name: &str) -> Result<String> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(crate::error::BlazeError::InvalidPath(
+                "Activity name must not be empty".into(),
+            ));
+        }
+        let limited: String = trimmed.chars().take(120).collect();
+        self.conn.execute(
+            "UPDATE activities SET name = ?1 WHERE id = ?2",
+            params![limited, activity_id],
+        )?;
+        Ok(limited)
+    }
+
+    pub fn beautify_raw_activity_names(&self) -> Result<usize> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, sport, subsport, started_at
+             FROM activities
+             WHERE name = '' OR name LIKE 'activity_%' OR name NOT GLOB '*[^0-9]*'",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut updated = 0usize;
+        for (id, name, sport, subsport, started_at) in rows {
+            let pretty = friendly_activity_name(&name, &sport, &subsport, started_at.as_deref());
+            if pretty != name {
+                self.conn.execute(
+                    "UPDATE activities SET name = ?1 WHERE id = ?2",
+                    params![pretty, id],
+                )?;
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+}
+
+fn is_raw_activity_name(name: &str) -> bool {
+    let t = name.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    if let Some(rest) = t.strip_prefix("activity_") {
+        return rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == 'T' || c == 't' || c == '-' || c == '_');
+    }
+    false
+}
+
+/// Produce a clean Strava/Garmin-style display name when an imported activity only has a raw
+/// timestamp filename (`activity_20261222T180222`) or numeric ID (`3707104821`).
+pub fn friendly_activity_name(
+    raw_name: &str,
+    sport: &str,
+    subsport: &str,
+    started_at: Option<&str>,
+) -> String {
+    if !is_raw_activity_name(raw_name) {
+        return raw_name.trim().to_string();
+    }
+
+    let combined = format!("{sport} {subsport}").to_ascii_lowercase();
+    let label = if combined.contains("trail") && combined.contains("run") {
+        "Trail Run"
+    } else if combined.contains("treadmill") {
+        "Treadmill Run"
+    } else if combined.contains("run") || combined.contains("track") || combined.contains("street") {
+        "Run"
+    } else if combined.contains("indoor") && (combined.contains("cycl") || combined.contains("bik")) {
+        "Indoor Ride"
+    } else if combined.contains("cycl") || combined.contains("bik") || combined.contains("ride") {
+        "Ride"
+    } else if combined.contains("stretch") || combined.contains("flexib") || combined.contains("yoga") {
+        "Stretching"
+    } else if combined.contains("strength") || combined.contains("weight") || combined.contains("training") {
+        "Strength"
+    } else if combined.contains("hik") {
+        "Hike"
+    } else if combined.contains("walk") {
+        "Walk"
+    } else {
+        let s = sport.trim();
+        if s.is_empty() || s.eq_ignore_ascii_case("generic") {
+            "Workout"
+        } else {
+            return format!("{}{}", s[..1].to_ascii_uppercase(), &s[1..]);
+        }
+    };
+
+    let tod = started_at
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&chrono::Local).hour())
+        .map(|h| match h {
+            5..=11 => "Morning",
+            12..=16 => "Afternoon",
+            17..=20 => "Evening",
+            _ => "Night",
+        });
+
+    match tod {
+        Some(prefix) => format!("{prefix} {label}"),
+        None => label.to_string(),
     }
 }
 

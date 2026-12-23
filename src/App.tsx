@@ -16,6 +16,7 @@ import {
   LayoutDashboard,
   LayoutGrid,
   MoreHorizontal,
+  Pencil,
   RefreshCw,
   Search,
   Settings,
@@ -310,6 +311,8 @@ export default function App() {
   const [activitySearch, setActivitySearch] = useState("");
   const [hoverTrackIndex, setHoverTrackIndex] = useState<number | null>(null);
   const [sliceRange, setSliceRange] = useState<[number, number] | null>(null);
+  const [editingActivityName, setEditingActivityName] = useState(false);
+  const [activityNameDraft, setActivityNameDraft] = useState("");
   const [loadingActivity, setLoadingActivity] = useState(false);
   const [importingBulk, setImportingBulk] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<BulkImportProgress | null>(null);
@@ -693,6 +696,8 @@ export default function App() {
   }, [watchConnected]);
 
   useEffect(() => {
+    setEditingActivityName(false);
+    setActivityNameDraft("");
     if (!selectedActivity) {
       setActivityDetail(null);
       setHoverTrackIndex(null);
@@ -2518,8 +2523,82 @@ export default function App() {
                   >
                     <div className="row" style={{ justifyContent: "space-between" }}>
                       <div>
-                        <div className="row" style={{ gap: 8 }}>
-                          <h3 style={{ margin: 0 }}>{selectedActivity.name}</h3>
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                          {editingActivityName ? (
+                            <form
+                              className="row"
+                              style={{ gap: 6 }}
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                const trimmed = activityNameDraft.trim();
+                                if (!trimmed) return;
+                                try {
+                                  const saved = await invoke<string>("rename_activity", {
+                                    activityId: selectedActivity.id,
+                                    name: trimmed,
+                                  });
+                                  setSelectedActivity((cur) =>
+                                    cur && cur.id === selectedActivity.id
+                                      ? { ...cur, name: saved }
+                                      : cur
+                                  );
+                                  setActivities((prev) =>
+                                    prev.map((a) =>
+                                      a.id === selectedActivity.id ? { ...a, name: saved } : a
+                                    )
+                                  );
+                                  setEditingActivityName(false);
+                                  void invoke<PersonalRecordsSummary>("get_personal_records")
+                                    .then((pr) => setPersonalRecords(pr))
+                                    .catch(() => {});
+                                  showToast("ok", `Renamed to "${saved}".`);
+                                } catch (err) {
+                                  showToast("err", String(err));
+                                }
+                              }}
+                            >
+                              <input
+                                type="text"
+                                className="rb-input"
+                                style={{ fontSize: 15, fontWeight: 600, minWidth: 200 }}
+                                autoFocus
+                                maxLength={120}
+                                value={activityNameDraft}
+                                onChange={(e) => setActivityNameDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") {
+                                    setEditingActivityName(false);
+                                  }
+                                }}
+                              />
+                              <button type="submit" className="btn primary sm">
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                className="btn sm"
+                                onClick={() => setEditingActivityName(false)}
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          ) : (
+                            <>
+                              <h3 style={{ margin: 0 }}>{selectedActivity.name}</h3>
+                              <button
+                                type="button"
+                                className="rb-icon-btn"
+                                title="Rename activity"
+                                aria-label="Rename activity"
+                                onClick={() => {
+                                  setActivityNameDraft(selectedActivity.name);
+                                  setEditingActivityName(true);
+                                }}
+                              >
+                                <Pencil size={13} />
+                              </button>
+                            </>
+                          )}
                           {loadingActivity && <span className="pill">Loading...</span>}
                         </div>
                         <span className="muted">

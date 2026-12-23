@@ -1431,6 +1431,18 @@ fn delete_scheduled_plan_item(id: String, state: State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
+fn rename_activity(
+    activity_id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .rename_activity(&activity_id, &name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn save_app_routine(
     routine: SavedAppRoutine,
     state: State<'_, AppState>,
@@ -1835,6 +1847,7 @@ pub fn run() {
             list_scheduled_plan_items,
             add_scheduled_plan_item,
             delete_scheduled_plan_item,
+            rename_activity,
             save_app_routine,
             set_app_routine_active,
             delete_app_routine,

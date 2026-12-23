@@ -284,3 +284,31 @@ fn scheduled_plan_items_round_trip() {
     assert!(store.delete_scheduled_plan_item(&added_route.id).unwrap());
     assert!(store.list_scheduled_plan_items().unwrap().is_empty());
 }
+
+#[test]
+fn friendly_activity_names_and_rename() {
+    use blaze_core::archive::friendly_activity_name;
+
+    assert_eq!(
+        friendly_activity_name("Valley Harvest 5k", "running", "generic", None),
+        "Valley Harvest 5k"
+    );
+    assert!(
+        friendly_activity_name(
+            "activity_20261222T180222",
+            "running",
+            "generic",
+            Some("2026-12-22T22:02:22+00:00")
+        )
+        .ends_with("Run")
+    );
+    assert!(
+        friendly_activity_name(
+            "3707104821",
+            "running",
+            "trail",
+            Some("2020-05-18T11:59:34+00:00")
+        )
+        .ends_with("Trail Run")
+    );
+}
