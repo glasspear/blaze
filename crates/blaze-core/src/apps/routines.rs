@@ -276,8 +276,8 @@ mod tests {
             updated_at: String::new(),
         }];
 
-        let bytes = serialize_routines_for_watch(&spec, &active).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let bytes = serialize_routines_for_watch(&spec, &active).expect("serialize flat items");
+        let json: serde_json::Value = serde_json::from_slice(&bytes).expect("parse json");
         assert_eq!(
             json,
             json!({ "items": [{ "id": 0, "sec": 30 }, { "id": 3, "sec": 10 }] })
@@ -376,8 +376,8 @@ mod tests {
             updated_at: String::new(),
         }];
 
-        let bytes = serialize_routines_for_watch(&spec, &active).unwrap();
-        let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let bytes = serialize_routines_for_watch(&spec, &active).expect("serialize routines_v1");
+        let val: serde_json::Value = serde_json::from_slice(&bytes).expect("parse json");
         assert_eq!(val["version"], 1);
         assert_eq!(val["routines"][0]["nodes"][0]["kind"], "repeat_block");
         assert_eq!(val["routines"][0]["nodes"][0]["rounds"], 3);

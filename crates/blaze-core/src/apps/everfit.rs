@@ -53,31 +53,35 @@ fn slug_id(name: &str) -> String {
 
 fn parse_reps_or_duration(line: &str) -> (Option<u32>, Option<u32>) {
     // Pattern 1: explicit time like "45s", "30 sec", "1:00"
-    let re_sec = Regex::new(r"(?i)\b(\d{1,3})\s*(?:s|sec|secs|seconds)\b").unwrap();
-    if let Some(cap) = re_sec.captures(line) {
-        if let Ok(sec) = cap[1].parse::<u32>() {
-            return (None, Some(sec));
+    if let Ok(re_sec) = Regex::new(r"(?i)\b(\d{1,3})\s*(?:s|sec|secs|seconds)\b") {
+        if let Some(cap) = re_sec.captures(line) {
+            if let Ok(sec) = cap[1].parse::<u32>() {
+                return (None, Some(sec));
+            }
         }
     }
     // Pattern 2: "12 lb x 12" / "10 kg x 8"
-    let re_wx = Regex::new(r"(?i)\bx\s*(\d{1,3})\b").unwrap();
-    if let Some(cap) = re_wx.captures(line) {
-        if let Ok(reps) = cap[1].parse::<u32>() {
-            return (Some(reps), None);
+    if let Ok(re_wx) = Regex::new(r"(?i)\bx\s*(\d{1,3})\b") {
+        if let Some(cap) = re_wx.captures(line) {
+            if let Ok(reps) = cap[1].parse::<u32>() {
+                return (Some(reps), None);
+            }
         }
     }
     // Pattern 3: "10 reps"
-    let re_reps = Regex::new(r"(?i)\b(\d{1,3})\s*reps?\b").unwrap();
-    if let Some(cap) = re_reps.captures(line) {
-        if let Ok(reps) = cap[1].parse::<u32>() {
-            return (Some(reps), None);
+    if let Ok(re_reps) = Regex::new(r"(?i)\b(\d{1,3})\s*reps?\b") {
+        if let Some(cap) = re_reps.captures(line) {
+            if let Ok(reps) = cap[1].parse::<u32>() {
+                return (Some(reps), None);
+            }
         }
     }
     // Pattern 4: bare set cell like "1. 10" or "2. 12"
-    let re_set_num = Regex::new(r"^\d+\.\s*(\d{1,3})\s*$").unwrap();
-    if let Some(cap) = re_set_num.captures(line.trim()) {
-        if let Ok(reps) = cap[1].parse::<u32>() {
-            return (Some(reps), None);
+    if let Ok(re_set_num) = Regex::new(r"^\d+\.\s*(\d{1,3})\s*$") {
+        if let Some(cap) = re_set_num.captures(line.trim()) {
+            if let Ok(reps) = cap[1].parse::<u32>() {
+                return (Some(reps), None);
+            }
         }
     }
     (None, None)
@@ -88,17 +92,19 @@ fn parse_rest_seconds(line: &str) -> Option<u32> {
     if !upper.contains("REST") {
         return None;
     }
-    let re_mmss = Regex::new(r"(?i)REST\s*[:\-]?\s*(\d{1,2}):(\d{2})").unwrap();
-    if let Some(cap) = re_mmss.captures(line) {
-        let m: u32 = cap[1].parse().unwrap_or(0);
-        let s: u32 = cap[2].parse().unwrap_or(0);
-        return Some(m * 60 + s);
+    if let Ok(re_mmss) = Regex::new(r"(?i)REST\s*[:\-]?\s*(\d{1,2}):(\d{2})") {
+        if let Some(cap) = re_mmss.captures(line) {
+            let m: u32 = cap[1].parse().unwrap_or(0);
+            let s: u32 = cap[2].parse().unwrap_or(0);
+            return Some(m * 60 + s);
+        }
     }
-    let re_sec = Regex::new(r"(?i)REST\s*[:\-]?\s*(\d{1,3})\s*(?:s|sec|secs)?").unwrap();
-    if let Some(cap) = re_sec.captures(line) {
-        if let Ok(sec) = cap[1].parse::<u32>() {
-            if sec > 0 {
-                return Some(sec);
+    if let Ok(re_sec) = Regex::new(r"(?i)REST\s*[:\-]?\s*(\d{1,3})\s*(?:s|sec|secs)?") {
+        if let Some(cap) = re_sec.captures(line) {
+            if let Ok(sec) = cap[1].parse::<u32>() {
+                if sec > 0 {
+                    return Some(sec);
+                }
             }
         }
     }
@@ -107,8 +113,10 @@ fn parse_rest_seconds(line: &str) -> Option<u32> {
 
 fn clean_exercise_name(raw: &str) -> String {
     // Strip trailing inline set columns like "1. 12 lb x 12"
-    let re_tail = Regex::new(r"\s+1\.\s+.*$").unwrap();
-    re_tail.replace(raw.trim(), "").trim().to_string()
+    if let Ok(re_tail) = Regex::new(r"\s+1\.\s+.*$") {
+        return re_tail.replace(raw.trim(), "").trim().to_string();
+    }
+    raw.trim().to_string()
 }
 
 /// Parse raw Everfit workout text (extracted from PDF or pasted by the user).
@@ -116,10 +124,12 @@ pub fn parse_everfit_text(raw: &str) -> Result<EverfitParsedWorkout> {
     let re_block = Regex::new(
         r"(?i)^(SUPERSET|TRISET|CIRCUIT|GIANT\s+SET|WARM[\s\-]?UP|COOL[\s\-]?DOWN|BLOCK)\s*(?:[\u2013\u2014\-:]\s*)?(?:(\d+)\s*(?:sets?|rounds?|x))?",
     )
-    .unwrap();
-    let re_ex = Regex::new(r"^(\d{1,2})\.\s+([A-Za-z][^\n]{2,})$").unwrap();
-    let re_equip = Regex::new(r"(?i)^equipment\s*:\s*(.+)$").unwrap();
-    let re_page = Regex::new(r"^\d+\s*/\s*\d+$").unwrap();
+    .map_err(|e| BlazeError::Fit(e.to_string()))?;
+    let re_ex = Regex::new(r"^(\d{1,2})\.\s+([A-Za-z][^\n]{2,})$")
+        .map_err(|e| BlazeError::Fit(e.to_string()))?;
+    let re_equip =
+        Regex::new(r"(?i)^equipment\s*:\s*(.+)$").map_err(|e| BlazeError::Fit(e.to_string()))?;
+    let re_page = Regex::new(r"^\d+\s*/\s*\d+$").map_err(|e| BlazeError::Fit(e.to_string()))?;
 
     let mut name = String::new();
     let mut equipment: Vec<String> = Vec::new();
@@ -409,7 +419,7 @@ Each side
 REST
 1 / 1";
 
-        let parsed = parse_everfit_text(sample).unwrap();
+        let parsed = parse_everfit_text(sample).expect("parse everfit superset");
         assert_eq!(parsed.name, "RUN|STRENGTH (540)");
         assert_eq!(
             parsed.equipment,
@@ -436,8 +446,8 @@ REST
 
         let fit_prog = everfit_to_fit_training_program(&parsed);
         assert_eq!(fit_prog.sport, FitSport::Training);
-        validate_program(&fit_prog).unwrap();
-        let bytes = encode_workout(&fit_prog).unwrap();
+        validate_program(&fit_prog).expect("validate fit program");
+        let bytes = encode_workout(&fit_prog).expect("encode workout");
         assert!(bytes.len() > 64);
     }
 
@@ -452,7 +462,7 @@ REST 20s
 2. Dead Bug 12 reps
 REST 1:00";
 
-        let parsed = parse_everfit_text(sample).unwrap();
+        let parsed = parse_everfit_text(sample).expect("parse everfit superset");
         assert_eq!(parsed.name, "Core Finisher");
         match &parsed.nodes[0] {
             RoutineNode::RepeatBlock { rounds, steps, .. } => {
