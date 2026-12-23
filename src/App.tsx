@@ -679,9 +679,11 @@ export default function App() {
   const watchConnected = status.usb_drive_mounted || status.ble_connected;
 
   useEffect(() => {
-    void refreshBlazeApps(false);
+    if (view === "watch" && watchSubTab === "blaze_apps") {
+      void refreshBlazeApps(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [watchConnected]);
+  }, [view, watchSubTab, watchConnected]);
 
   useEffect(() => {
     if (watchConnected) {
