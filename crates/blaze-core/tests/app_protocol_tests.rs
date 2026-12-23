@@ -203,7 +203,10 @@ fn auto_discovers_builtin_blaze_workout_manifest_before_first_launch() {
     assert_eq!(apps[0].name, "Blaze Workout");
 
     let dash = get_app_dashboard(&store, "354103FD0F33AA9C", None).unwrap();
-    let rb = dash.manifest.routine_builder.expect("routine_builder present");
+    let rb = dash
+        .manifest
+        .routine_builder
+        .expect("routine_builder present");
     assert!(rb.allow_repeat_blocks);
     assert_eq!(rb.output_format, "routines_v1");
     assert!(bw_dir.join("blaze_manifest.json").exists());
@@ -236,7 +239,9 @@ fn learned_exercises_persist_after_routine_deletion() {
         updated_at: String::new(),
     };
     let saved = store.save_app_routine(&routine, 5).unwrap();
-    store.delete_app_routine("354103FD0F33AA9C", &saved.id).unwrap();
+    store
+        .delete_app_routine("354103FD0F33AA9C", &saved.id)
+        .unwrap();
 
     let learned = store.list_learned_exercises("354103FD0F33AA9C").unwrap();
     assert_eq!(learned.len(), 1);
@@ -293,22 +298,18 @@ fn friendly_activity_names_and_rename() {
         friendly_activity_name("Valley Harvest 5k", "running", "generic", None),
         "Valley Harvest 5k"
     );
-    assert!(
-        friendly_activity_name(
-            "activity_20261222T180222",
-            "running",
-            "generic",
-            Some("2026-12-22T22:02:22+00:00")
-        )
-        .ends_with("Run")
-    );
-    assert!(
-        friendly_activity_name(
-            "3707104821",
-            "running",
-            "trail",
-            Some("2020-05-18T11:59:34+00:00")
-        )
-        .ends_with("Trail Run")
-    );
+    assert!(friendly_activity_name(
+        "activity_20261222T180222",
+        "running",
+        "generic",
+        Some("2026-12-22T22:02:22+00:00")
+    )
+    .ends_with("Run"));
+    assert!(friendly_activity_name(
+        "3707104821",
+        "running",
+        "trail",
+        Some("2020-05-18T11:59:34+00:00")
+    )
+    .ends_with("Trail Run"));
 }

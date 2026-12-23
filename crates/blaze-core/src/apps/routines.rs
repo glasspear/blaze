@@ -278,7 +278,10 @@ mod tests {
 
         let bytes = serialize_routines_for_watch(&spec, &active).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(json, json!({ "items": [{ "id": 0, "sec": 30 }, { "id": 3, "sec": 10 }] }));
+        assert_eq!(
+            json,
+            json!({ "items": [{ "id": 0, "sec": 30 }, { "id": 3, "sec": 10 }] })
+        );
     }
 
     #[test]

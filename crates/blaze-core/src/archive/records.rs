@@ -12,10 +12,10 @@ use crate::providers::is_smashrun_supported_sport;
 /// Speed caps sit slightly above world-record pace so GPS glitches / bike rides
 /// logged as runs cannot pollute PR boards.
 pub const BEST_EFFORT_TARGETS: &[(&str, &str, f64, f64)] = &[
-    ("1k", "1 km", 1_000.0, 7.2),        // min ~2:19
-    ("1mi", "1 mi", 1_609.344, 6.9),     // min ~3:53
-    ("5k", "5K", 5_000.0, 6.4),          // min ~13:01
-    ("10k", "10K", 10_000.0, 6.0),       // min ~27:46
+    ("1k", "1 km", 1_000.0, 7.2),             // min ~2:19
+    ("1mi", "1 mi", 1_609.344, 6.9),          // min ~3:53
+    ("5k", "5K", 5_000.0, 6.4),               // min ~13:01
+    ("10k", "10K", 10_000.0, 6.0),            // min ~27:46
     ("half", "Half Marathon", 21_097.5, 5.8), // min ~1:00:37
     ("marathon", "Marathon", 42_195.0, 5.5),  // min ~2:07:51
 ];
@@ -233,7 +233,9 @@ mod tests {
     #[test]
     fn constant_pace_6k_finds_exact_1k_1mi_5k() {
         // 4.0 m/s = 250 s/km (4:10/km) for 6000 m (1500 s).
-        let tps: Vec<TrackPoint> = (0..=1500).map(|s| mk_tp(s as f64, s as f64 * 4.0)).collect();
+        let tps: Vec<TrackPoint> = (0..=1500)
+            .map(|s| mk_tp(s as f64, s as f64 * 4.0))
+            .collect();
         let efforts = compute_activity_best_efforts(&tps, "running", Some(1500.0));
         assert_eq!(efforts.len(), 3);
 
@@ -278,11 +280,7 @@ mod tests {
     #[test]
     fn rejects_gps_teleport_spikes() {
         // Instant 1500 m jump in 10 s (150 m/s) -> must be ignored.
-        let tps = vec![
-            mk_tp(0.0, 0.0),
-            mk_tp(10.0, 1500.0),
-            mk_tp(20.0, 1510.0),
-        ];
+        let tps = vec![mk_tp(0.0, 0.0), mk_tp(10.0, 1500.0), mk_tp(20.0, 1510.0)];
         let efforts = compute_activity_best_efforts(&tps, "running", None);
         assert!(efforts.is_empty());
     }

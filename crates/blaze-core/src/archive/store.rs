@@ -2242,11 +2242,7 @@ impl ArchiveStore {
         );
     }
 
-    pub fn set_activity_exclude_from_pr(
-        &self,
-        activity_id: &str,
-        excluded: bool,
-    ) -> Result<()> {
+    pub fn set_activity_exclude_from_pr(&self, activity_id: &str, excluded: bool) -> Result<()> {
         self.conn.execute(
             "UPDATE activities SET exclude_from_pr = ?2 WHERE id = ?1",
             params![activity_id, if excluded { 1 } else { 0 }],
@@ -2260,11 +2256,11 @@ impl ArchiveStore {
         &self,
         current_year: i32,
     ) -> Result<crate::archive::records::PersonalRecordsSummary> {
-        use std::collections::{BTreeMap, HashSet};
         use crate::archive::records::{
             compute_activity_best_efforts, effort_label_and_distance, PersonalRecordBoard,
             PersonalRecordEntry, PersonalRecordsSummary, PrBadge, BEST_EFFORT_TARGETS,
         };
+        use std::collections::{BTreeMap, HashSet};
 
         let year_prefix = format!("{current_year}-");
         let activities = self.list_activities()?;
@@ -2321,10 +2317,17 @@ impl ArchiveStore {
                     start_tp_idx: None,
                     end_tp_idx: None,
                 };
-                if all_longest.as_ref().is_none_or(|cur| entry.value > cur.value) {
+                if all_longest
+                    .as_ref()
+                    .is_none_or(|cur| entry.value > cur.value)
+                {
                     all_longest = Some(entry.clone());
                 }
-                if in_year && yr_longest.as_ref().is_none_or(|cur| entry.value > cur.value) {
+                if in_year
+                    && yr_longest
+                        .as_ref()
+                        .is_none_or(|cur| entry.value > cur.value)
+                {
                     yr_longest = Some(entry);
                 }
             }
@@ -2452,12 +2455,13 @@ impl ArchiveStore {
             }
         }
 
-        let ordered = |map: &mut BTreeMap<String, PersonalRecordEntry>| -> Vec<PersonalRecordEntry> {
-            BEST_EFFORT_TARGETS
-                .iter()
-                .filter_map(|(k, _, _, _)| map.remove(*k))
-                .collect()
-        };
+        let ordered =
+            |map: &mut BTreeMap<String, PersonalRecordEntry>| -> Vec<PersonalRecordEntry> {
+                BEST_EFFORT_TARGETS
+                    .iter()
+                    .filter_map(|(k, _, _, _)| map.remove(*k))
+                    .collect()
+            };
 
         let all_time = PersonalRecordBoard {
             efforts: ordered(&mut all_efforts),
@@ -3031,9 +3035,7 @@ impl ArchiveStore {
 
     pub fn add_scheduled_plan_item(&self, item: &ScheduledPlanItem) -> Result<ScheduledPlanItem> {
         let date = item.scheduled_date.trim();
-        if date.len() != 10
-            || chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err()
-        {
+        if date.len() != 10 || chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
             return Err(crate::error::BlazeError::InvalidPath(
                 "Scheduled date must be YYYY-MM-DD".into(),
             ));
@@ -3175,15 +3177,23 @@ pub fn friendly_activity_name(
         "Trail Run"
     } else if combined.contains("treadmill") {
         "Treadmill Run"
-    } else if combined.contains("run") || combined.contains("track") || combined.contains("street") {
+    } else if combined.contains("run") || combined.contains("track") || combined.contains("street")
+    {
         "Run"
-    } else if combined.contains("indoor") && (combined.contains("cycl") || combined.contains("bik")) {
+    } else if combined.contains("indoor") && (combined.contains("cycl") || combined.contains("bik"))
+    {
         "Indoor Ride"
     } else if combined.contains("cycl") || combined.contains("bik") || combined.contains("ride") {
         "Ride"
-    } else if combined.contains("stretch") || combined.contains("flexib") || combined.contains("yoga") {
+    } else if combined.contains("stretch")
+        || combined.contains("flexib")
+        || combined.contains("yoga")
+    {
         "Stretching"
-    } else if combined.contains("strength") || combined.contains("weight") || combined.contains("training") {
+    } else if combined.contains("strength")
+        || combined.contains("weight")
+        || combined.contains("training")
+    {
         "Strength"
     } else if combined.contains("hik") {
         "Hike"

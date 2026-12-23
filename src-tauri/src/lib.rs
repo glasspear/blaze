@@ -412,10 +412,7 @@ async fn push_workout_program(
 }
 
 #[tauri::command]
-fn export_workout_program_fit(
-    program: WorkoutProgram,
-    dest_path: String,
-) -> Result<usize, String> {
+fn export_workout_program_fit(program: WorkoutProgram, dest_path: String) -> Result<usize, String> {
     validate_program(&program).map_err(|e| e.to_string())?;
     let bytes = encode_workout(&program).map_err(|e| e.to_string())?;
     std::fs::write(&dest_path, &bytes).map_err(|e| e.to_string())?;
@@ -1525,7 +1522,13 @@ async fn push_everfit_as_training_fit(
     let slug: String = parsed
         .name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
         .collect::<String>()
         .trim_matches('_')
         .chars()
