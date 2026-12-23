@@ -173,6 +173,7 @@ export default function App() {
     }
   });
   const [newRoutineNonce, setNewRoutineNonce] = useState(0);
+  const [routineReloadNonce, setRoutineReloadNonce] = useState(0);
   const toggleEverfitEnabled = useCallback((next: boolean) => {
     setEverfitEnabled(next);
     try {
@@ -1560,15 +1561,42 @@ export default function App() {
           />
         )}
 
-        {view === "plan" && (
+        {view === "plan" && (() => {
+          const activeRoutineApp =
+            routineApps.find((ra) => ra.summary.app_id === selectedRoutineAppId) ??
+            routineApps[0] ??
+            null;
+          const showEverfitHere =
+            everfitEnabled &&
+            planSubTab === "routines" &&
+            !!activeRoutineApp?.manifest.routine_builder?.allow_repeat_blocks;
+          const planTitle =
+            planSubTab === "routes"
+              ? "Routes"
+              : planSubTab === "create"
+              ? "New Running Workout"
+              : planSubTab === "routines"
+              ? activeRoutineApp?.summary.name ?? "App Routines"
+              : "Scheduled Workouts";
+          const planSubtitle =
+            planSubTab === "routes"
+              ? "Import courses, cache OSM road corridors, and sync to Blaze Run."
+              : planSubTab === "create"
+              ? "Build structured intervals and push directly to your watch."
+              : planSubTab === "routines"
+              ? activeRoutineApp?.manifest.routine_builder?.allow_repeat_blocks
+                ? "Build strength routines and supersets synced to your watch."
+                : "Build timed mobility routines synced to your watch."
+              : "Upcoming and completed structured workouts on your watch.";
+          return (
           <>
             <div className="page-header">
               <div>
-                <h2>Plan</h2>
-                <p>Structured workouts, offline routes, and watch app routines.</p>
+                <h2>{planTitle}</h2>
+                <p>{planSubtitle}</p>
               </div>
               <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                {everfitEnabled && (
+                {showEverfitHere && (
                   <button className="btn sm" onClick={() => setEverfitOpen(true)}>
                     <Upload size={13} /> Import Everfit
                   </button>
@@ -1644,6 +1672,9 @@ export default function App() {
                   setPlanSubTab("workouts");
                   setWorkoutTab("upcoming");
                 }}
+                onSaved={() => {
+                  setRoutineReloadNonce((n) => n + 1);
+                }}
                 onToast={showToast}
               />
             )}
@@ -1684,27 +1715,8 @@ export default function App() {
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                  {routineApps.length > 1 && (
-                    <div className="tabs">
-                      {routineApps.map((ra) => (
-                        <button
-                          key={ra.summary.app_id}
-                          type="button"
-                          className={`tab ${
-                            selectedRoutineAppId === ra.summary.app_id ? "active" : ""
-                          }`}
-                          onClick={() => setSelectedRoutineAppId(ra.summary.app_id)}
-                        >
-                          {ra.summary.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                   {(() => {
-                    const active =
-                      routineApps.find((ra) => ra.summary.app_id === selectedRoutineAppId) ??
-                      routineApps[0];
-                    if (!active || !active.manifest.routine_builder) return null;
+                    if (!activeRoutineApp || !activeRoutineApp.manifest.routine_builder) return null;
                     const otherRoutineApps = routineApps.map((ra) => ({
                       appId: ra.summary.app_id,
                       name: ra.summary.name,
@@ -1712,11 +1724,12 @@ export default function App() {
                     }));
                     return (
                       <RoutineBuilder
-                        appId={active.summary.app_id}
-                        appName={active.summary.name}
-                        spec={active.manifest.routine_builder}
+                        appId={activeRoutineApp.summary.app_id}
+                        appName={activeRoutineApp.summary.name}
+                        spec={activeRoutineApp.manifest.routine_builder}
                         watchConnected={watchConnected}
                         newRoutineNonce={newRoutineNonce}
+                        reloadNonce={routineReloadNonce}
                         otherRoutineApps={otherRoutineApps}
                         onMovedToApp={(targetId) => setSelectedRoutineAppId(targetId)}
                         onToast={showToast}
@@ -1906,7 +1919,8 @@ export default function App() {
             </>
             )}
           </>
-        )}
+          );
+        })()}
 
         {view === "activities" && (
           <>

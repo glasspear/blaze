@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FileUp, Repeat, Upload, X } from "lucide-react";
@@ -9,6 +9,7 @@ interface EverfitImportModalProps {
   routineApps: AppDashboardData[];
   onClose: () => void;
   onPushed: () => void;
+  onSaved?: () => void;
   onToast: (kind: "ok" | "err", text: string) => void;
 }
 
@@ -17,8 +18,16 @@ export function EverfitImportModal({
   routineApps,
   onClose,
   onPushed,
+  onSaved,
   onToast,
 }: EverfitImportModalProps) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
   const [rawText, setRawText] = useState("");
   const [parsed, setParsed] = useState<EverfitParsedWorkout | null>(null);
   const [scheduledDate, setScheduledDate] = useState("");
@@ -98,6 +107,7 @@ export function EverfitImportModal({
       };
       await invoke("save_app_routine", { routine });
       onToast("ok", `Saved "${parsed.name}" to App Routines library.`);
+      onSaved?.();
       onClose();
     } catch (e) {
       onToast("err", String(e));
@@ -108,6 +118,9 @@ export function EverfitImportModal({
 
   return (
     <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       style={{
         position: "fixed",
         inset: 0,
@@ -138,8 +151,8 @@ export function EverfitImportModal({
               Upload an Everfit PDF export or paste workout text. One-way import, no login required.
             </p>
           </div>
-          <button type="button" className="rb-icon-btn" onClick={onClose} aria-label="Close">
-            <X size={14} />
+          <button type="button" className="btn sm" onClick={onClose} aria-label="Close">
+            <X size={14} /> Close
           </button>
         </div>
 
@@ -161,10 +174,13 @@ export function EverfitImportModal({
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
             />
-            <div className="row" style={{ justifyContent: "flex-end" }}>
+            <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="btn sm" onClick={onClose}>
+                Cancel
+              </button>
               <button
                 type="button"
-                className="btn sm"
+                className="btn sm primary"
                 disabled={busy || !rawText.trim()}
                 onClick={handleParseText}
               >
@@ -289,11 +305,19 @@ export function EverfitImportModal({
                   >
                     Save to {strengthApps.find((a) => a.summary.app_id === targetAppId)?.summary.name ?? "App Routines"}
                   </button>
+                  <button type="button" className="btn sm" onClick={onClose}>
+                    Cancel
+                  </button>
                 </div>
               ) : (
-                <span className="muted" style={{ fontSize: 11.5 }}>
-                  Install &amp; sync Blaze Workout to save supersets to App Routines.
-                </span>
+                <div className="row" style={{ gap: 8 }}>
+                  <span className="muted" style={{ fontSize: 11.5 }}>
+                    Install &amp; sync Blaze Workout to save supersets to App Routines.
+                  </span>
+                  <button type="button" className="btn sm" onClick={onClose}>
+                    Cancel
+                  </button>
+                </div>
               )}
             </div>
           </div>

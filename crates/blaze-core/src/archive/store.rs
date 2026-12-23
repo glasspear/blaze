@@ -382,6 +382,18 @@ impl ArchiveStore {
             );
             CREATE INDEX IF NOT EXISTS idx_app_routines_app_id
                 ON app_routines (app_id, sort_order, updated_at);
+            CREATE TABLE IF NOT EXISTS app_learned_exercises (
+                app_id TEXT NOT NULL,
+                exercise_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                default_duration_s INTEGER,
+                default_sets INTEGER,
+                default_reps INTEGER,
+                default_rest_s INTEGER,
+                bilateral INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (app_id, exercise_id)
+            );
             CREATE TABLE IF NOT EXISTS routes (
                 id TEXT PRIMARY KEY,
                 slug TEXT NOT NULL UNIQUE,
@@ -2814,6 +2826,8 @@ impl ArchiveStore {
             ],
         )?;
 
+        self.upsert_learned_exercises_from_nodes(&routine.app_id, &routine.nodes, &now)?;
+
         Ok(crate::apps::SavedAppRoutine {
             id,
             app_id: routine.app_id.clone(),
@@ -2823,6 +2837,109 @@ impl ArchiveStore {
             sort_order: routine.sort_order,
             updated_at: now,
         })
+    }
+
+    fn upsert_learned_exercises_from_nodes(
+        &self,
+        app_id: &str,
+        nodes: &[crate::apps::RoutineNode],
+        now: &str,
+    ) -> Result<()> {
+        let save_step = |step: &crate::apps::RoutineStep| -> Result<()> {
+            let trimmed = step.name.trim();
+            if trimmed.is_empty() {
+                return Ok(());
+            }
+            let ex_id = if step.id.trim().is_empty() {
+                trimmed
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect::<String>()
+            } else {
+                step.id.trim().to_string()
+            };
+            self.conn.execute(
+                "INSERT INTO app_learned_exercises (
+                    app_id, exercise_id, name, default_duration_s, default_sets,
+                    default_reps, default_rest_s, bilateral, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(app_id, exercise_id) DO UPDATE SET
+                    name = excluded.name,
+                    default_duration_s = COALESCE(excluded.default_duration_s, app_learned_exercises.default_duration_s),
+                    default_sets = COALESCE(excluded.default_sets, app_learned_exercises.default_sets),
+                    default_reps = COALESCE(excluded.default_reps, app_learned_exercises.default_reps),
+                    default_rest_s = COALESCE(excluded.default_rest_s, app_learned_exercises.default_rest_s),
+                    bilateral = excluded.bilateral,
+                    updated_at = excluded.updated_at",
+                params![
+                    app_id,
+                    ex_id,
+                    trimmed,
+                    step.duration_s.map(|v| v as i64),
+                    step.sets.map(|v| v as i64),
+                    step.reps.map(|v| v as i64),
+                    step.rest_s.map(|v| v as i64),
+                    if step.bilateral { 1 } else { 0 },
+                    now,
+                ],
+            )?;
+            Ok(())
+        };
+
+        for node in nodes {
+            match node {
+                crate::apps::RoutineNode::Step { step } => save_step(step)?,
+                crate::apps::RoutineNode::RepeatBlock { steps, .. } => {
+                    for s in steps {
+                        save_step(s)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn list_learned_exercises(
+        &self,
+        app_id: &str,
+    ) -> Result<Vec<crate::apps::RoutineCatalogItem>> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM app_learned_exercises WHERE app_id = ?1",
+            params![app_id],
+            |r| r.get(0),
+        )?;
+        if count == 0 {
+            // One-time backfill from already-saved routines for this app.
+            if let Ok(existing) = self.list_app_routines(app_id) {
+                let now = Utc::now().to_rfc3339();
+                for r in &existing {
+                    let _ = self.upsert_learned_exercises_from_nodes(app_id, &r.nodes, &now);
+                }
+            }
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT exercise_id, name, default_duration_s, default_sets, default_reps, default_rest_s, bilateral
+             FROM app_learned_exercises
+             WHERE app_id = ?1
+             ORDER BY name COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![app_id], |r| {
+                Ok(crate::apps::RoutineCatalogItem {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    category: Some("Saved Exercises".to_string()),
+                    default_duration_s: r.get::<_, Option<i64>>(2)?.map(|v| v as u32),
+                    default_sets: r.get::<_, Option<i64>>(3)?.map(|v| v as u32),
+                    default_reps: r.get::<_, Option<i64>>(4)?.map(|v| v as u32),
+                    default_rest_s: r.get::<_, Option<i64>>(5)?.map(|v| v as u32),
+                    bilateral: r.get::<_, i64>(6)? != 0,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn set_app_routine_active(

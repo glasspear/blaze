@@ -1393,6 +1393,17 @@ fn list_app_routines(
 }
 
 #[tauri::command]
+fn list_app_exercises(
+    app_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<blaze_core::apps::RoutineCatalogItem>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .list_learned_exercises(&app_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn save_app_routine(
     routine: SavedAppRoutine,
     state: State<'_, AppState>,
@@ -1793,6 +1804,7 @@ pub fn run() {
             delete_route,
             sync_routes_now,
             list_app_routines,
+            list_app_exercises,
             save_app_routine,
             set_app_routine_active,
             delete_app_routine,

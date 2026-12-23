@@ -208,3 +208,39 @@ fn auto_discovers_builtin_blaze_workout_manifest_before_first_launch() {
     assert_eq!(rb.output_format, "routines_v1");
     assert!(bw_dir.join("blaze_manifest.json").exists());
 }
+
+#[test]
+fn learned_exercises_persist_after_routine_deletion() {
+    let data = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
+    let routine = blaze_core::apps::SavedAppRoutine {
+        id: String::new(),
+        app_id: "354103FD0F33AA9C".into(),
+        name: "Everfit Strength".into(),
+        nodes: vec![blaze_core::apps::RoutineNode::RepeatBlock {
+            label: Some("SUPERSET".into()),
+            rounds: 3,
+            rest_between_rounds_s: Some(60),
+            steps: vec![blaze_core::apps::RoutineStep {
+                id: "custom_face_pull".into(),
+                name: "Cable Face Pull".into(),
+                duration_s: None,
+                sets: Some(1),
+                reps: Some(15),
+                rest_s: Some(30),
+                bilateral: false,
+            }],
+        }],
+        active_on_watch: false,
+        sort_order: 0,
+        updated_at: String::new(),
+    };
+    let saved = store.save_app_routine(&routine, 5).unwrap();
+    store.delete_app_routine("354103FD0F33AA9C", &saved.id).unwrap();
+
+    let learned = store.list_learned_exercises("354103FD0F33AA9C").unwrap();
+    assert_eq!(learned.len(), 1);
+    assert_eq!(learned[0].name, "Cable Face Pull");
+    assert_eq!(learned[0].default_reps, Some(15));
+    assert_eq!(learned[0].category.as_deref(), Some("Saved Exercises"));
+}

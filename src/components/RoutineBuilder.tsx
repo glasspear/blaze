@@ -27,6 +27,7 @@ interface RoutineBuilderProps {
   spec: RoutineBuilderSpec;
   watchConnected: boolean;
   newRoutineNonce?: number;
+  reloadNonce?: number;
   otherRoutineApps?: { appId: string; name: string; allowRepeatBlocks: boolean }[];
   onMovedToApp?: (targetAppId: string) => void;
   onToast: (kind: "ok" | "err", text: string) => void;
@@ -129,11 +130,13 @@ export function RoutineBuilder({
   spec,
   watchConnected,
   newRoutineNonce,
+  reloadNonce,
   otherRoutineApps = [],
   onMovedToApp,
   onToast,
 }: RoutineBuilderProps) {
   const [routines, setRoutines] = useState<SavedAppRoutine[]>([]);
+  const [learnedExercises, setLearnedExercises] = useState<RoutineCatalogItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<SavedAppRoutine | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -146,8 +149,14 @@ export function RoutineBuilder({
 
   const loadRoutines = async (preferId?: string | null) => {
     try {
-      const list = await invoke<SavedAppRoutine[]>("list_app_routines", { appId });
+      const [list, learned] = await Promise.all([
+        invoke<SavedAppRoutine[]>("list_app_routines", { appId }),
+        invoke<RoutineCatalogItem[]>("list_app_exercises", { appId }).catch(
+          () => [] as RoutineCatalogItem[]
+        ),
+      ]);
       setRoutines(list);
+      setLearnedExercises(learned);
       const pick =
         (preferId ? list.find((r) => r.id === preferId) : null) ??
         list.find((r) => r.active_on_watch) ??
@@ -165,7 +174,7 @@ export function RoutineBuilder({
   useEffect(() => {
     void loadRoutines();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appId]);
+  }, [appId, reloadNonce]);
 
   useEffect(() => {
     if (!newRoutineNonce) return;
@@ -215,23 +224,43 @@ export function RoutineBuilder({
     }
   };
 
+  const mergedCatalog = useMemo(() => {
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+    const out: RoutineCatalogItem[] = [];
+    for (const item of spec.catalog) {
+      seenIds.add(item.id.toLowerCase());
+      seenNames.add(item.name.trim().toLowerCase());
+      out.push(item);
+    }
+    for (const item of learnedExercises) {
+      const idKey = item.id.toLowerCase();
+      const nameKey = item.name.trim().toLowerCase();
+      if (seenIds.has(idKey) || seenNames.has(nameKey)) continue;
+      seenIds.add(idKey);
+      seenNames.add(nameKey);
+      out.push(item);
+    }
+    return out;
+  }, [spec.catalog, learnedExercises]);
+
   const categories = useMemo(() => {
     const seen = new Set<string>(["All"]);
-    for (const item of spec.catalog) {
+    for (const item of mergedCatalog) {
       if (item.category) seen.add(item.category);
     }
     return Array.from(seen);
-  }, [spec.catalog]);
+  }, [mergedCatalog]);
 
   const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return spec.catalog.filter((it) => {
+    return mergedCatalog.filter((it) => {
       const catOk = category === "All" || it.category === category;
       const qOk =
         !q || it.name.toLowerCase().includes(q) || (it.category ?? "").toLowerCase().includes(q);
       return catOk && qOk;
     });
-  }, [spec.catalog, category, search]);
+  }, [mergedCatalog, category, search]);
 
   const activeCount = useMemo(
     () => routines.filter((r) => r.active_on_watch).length,
