@@ -288,11 +288,11 @@ export function DashboardView({
           </div>
           <div>
             <div className="muted" style={{ fontSize: 11, fontWeight: 600, marginBottom: 6 }}>
-              WATCH INSIGHTS TILES
+              APP INTEGRATIONS TILES
             </div>
             {watchApps.length === 0 ? (
               <div className="muted" style={{ fontSize: 12 }}>
-                Sync a Watch Insights app (like Mend) to pin its metrics here.
+                Sync a companion app (like Mend or Stretching) to pin its metrics here.
               </div>
             ) : (
               <div className="dash-customize-grid">

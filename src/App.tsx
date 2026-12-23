@@ -46,6 +46,7 @@ import { GearView } from "./components/GearView";
 import { PersonalRecordsCard } from "./components/PersonalRecordsCard";
 import { RouteMap } from "./components/RouteMap";
 import { RoutesView } from "./components/RoutesView";
+import { RoutineBuilder } from "./components/RoutineBuilder";
 import { TrainingCalendar } from "./components/TrainingCalendar";
 import { TrainingZonesCard } from "./components/TrainingZonesCard";
 import { ZoneDistributionBars } from "./components/ZoneDistributionBars";
@@ -226,8 +227,10 @@ export default function App() {
 
   // Workouts state
   const [workouts, setWorkouts] = useState<WatchWorkoutItem[]>([]);
-  const [workoutTab, setWorkoutTab] = useState<"upcoming" | "past">("upcoming");
+  const [workoutTab, setWorkoutTab] = useState<"upcoming" | "past" | "routines">("upcoming");
   const [selectedWorkout, setSelectedWorkout] = useState<WatchWorkoutItem | null>(null);
+  const [routineApps, setRoutineApps] = useState<AppDashboardData[]>([]);
+  const [selectedRoutineAppId, setSelectedRoutineAppId] = useState<string | null>(null);
 
   // Activities state
   const [activities, setActivities] = useState<ActivitySummary[]>([]);
@@ -608,6 +611,36 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (watchApps.length === 0) {
+      setRoutineApps([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      watchApps.map((a) =>
+        invoke<AppDashboardData>("get_app_dashboard", {
+          appId: a.app_id,
+          daysBack: 7,
+        }).catch(() => null)
+      )
+    ).then((results) => {
+      if (cancelled) return;
+      const withBuilder = results.filter(
+        (d): d is AppDashboardData => Boolean(d && d.manifest.routine_builder)
+      );
+      setRoutineApps(withBuilder);
+      setSelectedRoutineAppId((prev) =>
+        prev && withBuilder.some((d) => d.summary.app_id === prev)
+          ? prev
+          : withBuilder[0]?.summary.app_id ?? null
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [watchApps]);
 
   const watchConnected = status.usb_drive_mounted || status.ble_connected;
 
@@ -1392,7 +1425,7 @@ export default function App() {
           >
             <span className="row" style={{ gap: 4 }}>
               {navSections.insights ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              Watch Insights
+              App Integrations
             </span>
             {!navSections.insights && watchApps.length > 0 && (
               <span className="nav-section-count tabular">{watchApps.length}</span>
@@ -1658,8 +1691,62 @@ export default function App() {
               >
                 Past Scheduled
               </button>
+              <button
+                className={`tab ${workoutTab === "routines" ? "active" : ""}`}
+                onClick={() => setWorkoutTab("routines")}
+              >
+                App Routines
+                {routineApps.length > 0 ? ` (${routineApps.length})` : ""}
+              </button>
             </div>
 
+            {workoutTab === "routines" ? (
+              routineApps.length === 0 ? (
+                <div className="card empty-state" style={{ padding: 32 }}>
+                  <LayoutGrid size={28} className="muted" />
+                  <strong>No routine-capable watch apps synced yet</strong>
+                  <p className="muted" style={{ maxWidth: 460 }}>
+                    Any watch app that declares a <code>routine_builder</code> block in{" "}
+                    <code>blaze_manifest.json</code> (such as Stretching) appears here automatically
+                    after you sync your watch.
+                  </p>
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  {routineApps.length > 1 && (
+                    <div className="tabs">
+                      {routineApps.map((ra) => (
+                        <button
+                          key={ra.summary.app_id}
+                          type="button"
+                          className={`tab ${
+                            selectedRoutineAppId === ra.summary.app_id ? "active" : ""
+                          }`}
+                          onClick={() => setSelectedRoutineAppId(ra.summary.app_id)}
+                        >
+                          {ra.summary.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {(() => {
+                    const active =
+                      routineApps.find((ra) => ra.summary.app_id === selectedRoutineAppId) ??
+                      routineApps[0];
+                    if (!active || !active.manifest.routine_builder) return null;
+                    return (
+                      <RoutineBuilder
+                        appId={active.summary.app_id}
+                        appName={active.summary.name}
+                        spec={active.manifest.routine_builder}
+                        watchConnected={watchConnected}
+                        onToast={showToast}
+                      />
+                    );
+                  })()}
+                </div>
+              )
+            ) : (
             <div className="split-grid">
               <div className="list split-list-scroll">
                 {!watchConnected && (
@@ -1744,6 +1831,7 @@ export default function App() {
                 )}
               </div>
             </div>
+            )}
           </>
         )}
 
