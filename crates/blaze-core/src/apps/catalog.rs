@@ -58,20 +58,36 @@ pub struct CatalogAppView {
 
 /// Public built-in Blaze Apps catalog shipped to all users.
 pub fn builtin_catalog() -> Vec<AppCatalogEntry> {
-    vec![AppCatalogEntry {
-        id: "blaze-run".to_string(),
-        name: "Blaze Run".to_string(),
-        app_id: "C50AB15D9FDC197B".to_string(),
-        watch_folder: "BlazeRun".to_string(),
-        app_type: "Activity".to_string(),
-        description:
-            "Offline .uroute corridor maps, heading-up turn cues, off-course alerts, and silent-by-default haptics."
-                .to_string(),
-        github_repo: Some("glasspear/blaze-run".to_string()),
-        asset_prefix: Some("BlazeRun".to_string()),
-        local_uapp_path: None,
-        is_private: false,
-    }]
+    vec![
+        AppCatalogEntry {
+            id: "blaze-run".to_string(),
+            name: "Blaze Run".to_string(),
+            app_id: "C50AB15D9FDC197B".to_string(),
+            watch_folder: "BlazeRun".to_string(),
+            app_type: "Activity".to_string(),
+            description:
+                "Offline .uroute corridor maps, heading-up turn cues, off-course alerts, and silent-by-default haptics."
+                    .to_string(),
+            github_repo: Some("glasspear/blaze-run".to_string()),
+            asset_prefix: Some("BlazeRun".to_string()),
+            local_uapp_path: None,
+            is_private: false,
+        },
+        AppCatalogEntry {
+            id: "blaze-workout".to_string(),
+            name: "Blaze Workout".to_string(),
+            app_id: "354103FD0F33AA9C".to_string(),
+            watch_folder: "BlazeWorkout".to_string(),
+            app_type: "Activity".to_string(),
+            description:
+                "Garmin-style strength and circuit workouts with synced supersets, one-press set completion, automatic rest countdowns, and HR recording."
+                    .to_string(),
+            github_repo: Some("glasspear/blaze-workout".to_string()),
+            asset_prefix: Some("BlazeWorkout".to_string()),
+            local_uapp_path: None,
+            is_private: false,
+        },
+    ]
 }
 
 /// Path to the user's private app catalog JSON inside Blaze's data directory.

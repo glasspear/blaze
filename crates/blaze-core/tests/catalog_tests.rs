@@ -86,10 +86,13 @@ fn make_fake_uapp(payload: &[u8]) -> Vec<u8> {
 #[test]
 fn builtin_catalog_contains_blaze_run_and_merges_private_apps() {
     let builtins = builtin_catalog();
-    assert_eq!(builtins.len(), 1);
+    assert_eq!(builtins.len(), 2);
     assert_eq!(builtins[0].name, "Blaze Run");
     assert_eq!(builtins[0].app_id, "C50AB15D9FDC197B");
     assert!(!builtins[0].is_private);
+    assert_eq!(builtins[1].name, "Blaze Workout");
+    assert_eq!(builtins[1].app_id, "354103FD0F33AA9C");
+    assert!(!builtins[1].is_private);
 
     let tmp = tempfile::tempdir().unwrap();
     let merged = upsert_custom_app(
@@ -108,12 +111,12 @@ fn builtin_catalog_contains_blaze_run_and_merges_private_apps() {
         },
     )
     .unwrap();
-    assert_eq!(merged.len(), 2);
-    assert!(merged[1].is_private);
+    assert_eq!(merged.len(), 3);
+    assert!(merged[2].is_private);
 
     let after_del = delete_custom_app(tmp.path(), "my-private-app").unwrap();
-    assert_eq!(after_del.len(), 1);
-    assert_eq!(load_merged_catalog(tmp.path()).unwrap().len(), 1);
+    assert_eq!(after_del.len(), 2);
+    assert_eq!(load_merged_catalog(tmp.path()).unwrap().len(), 2);
     assert_eq!(
         parse_uapp_version("BlazeRun_1.2.3.uapp").as_deref(),
         Some("1.2.3")
