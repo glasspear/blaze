@@ -71,6 +71,7 @@ export interface WeekDayBucket {
   shortLabel: string;
   isToday: boolean;
   distanceM: number;
+  ascentM: number;
   count: number;
 }
 
@@ -87,9 +88,75 @@ export interface WeekComparison {
     distanceM: number;
     durationMs: number;
     count: number;
+    ascentM: number;
   };
   distanceDeltaPct: number | null;
+  ascentDeltaPct: number | null;
   days: WeekDayBucket[];
+}
+
+export interface TrainingLoadRamp {
+  acuteDistM: number;
+  chronicWeeklyDistM: number;
+  distRampPct: number | null;
+  acuteAscentM: number;
+  chronicWeeklyAscentM: number;
+  vertRampPct: number | null;
+  status: "steady" | "moderate" | "high";
+}
+
+export function computeTrainingLoadRamp(
+  activities: ActivitySummary[],
+  todayIso: string
+): TrainingLoadRamp {
+  const acuteStart = addDays(todayIso, -6);
+  const chronicStart = addDays(todayIso, -27);
+
+  let acuteDistM = 0;
+  let chronicDistM = 0;
+  let acuteAscentM = 0;
+  let chronicAscentM = 0;
+
+  for (const act of activities) {
+    const day = getActivityLocalDay(act.started_at);
+    if (!day || day > todayIso) continue;
+    if (day >= chronicStart) {
+      chronicDistM += act.distance_m;
+      chronicAscentM += act.ascent_m ?? 0;
+    }
+    if (day >= acuteStart) {
+      acuteDistM += act.distance_m;
+      acuteAscentM += act.ascent_m ?? 0;
+    }
+  }
+
+  const chronicWeeklyDistM = chronicDistM / 4;
+  const chronicWeeklyAscentM = chronicAscentM / 4;
+  const distRampPct =
+    chronicWeeklyDistM > 500
+      ? Math.round(((acuteDistM - chronicWeeklyDistM) / chronicWeeklyDistM) * 100)
+      : null;
+  const vertRampPct =
+    chronicWeeklyAscentM > 25
+      ? Math.round(((acuteAscentM - chronicWeeklyAscentM) / chronicWeeklyAscentM) * 100)
+      : null;
+
+  const status: TrainingLoadRamp["status"] =
+    (distRampPct ?? 0) > 15 || (vertRampPct ?? 0) > 20
+      ? "high"
+      : (distRampPct ?? 0) > 10 || (vertRampPct ?? 0) > 12
+      ? "moderate"
+      : "steady";
+
+  return {
+    acuteDistM,
+    chronicWeeklyDistM,
+    distRampPct,
+    acuteAscentM,
+    chronicWeeklyAscentM,
+    vertRampPct,
+    status,
+  };
 }
 
 const SHORT_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -113,12 +180,13 @@ export function computeWeekComparison(
       shortLabel: SHORT_WEEKDAYS[dow] ?? "",
       isToday: iso === todayIso,
       distanceM: 0,
+      ascentM: 0,
       count: 0,
     });
   }
 
   const thisWeek = { distanceM: 0, durationMs: 0, count: 0, ascentM: 0 };
-  const lastWeek = { distanceM: 0, durationMs: 0, count: 0 };
+  const lastWeek = { distanceM: 0, durationMs: 0, count: 0, ascentM: 0 };
 
   for (const act of activities) {
     const day = getActivityLocalDay(act.started_at);
@@ -131,18 +199,24 @@ export function computeWeekComparison(
       const bucket = dayMap.get(day);
       if (bucket) {
         bucket.distanceM += act.distance_m;
+        bucket.ascentM += act.ascent_m ?? 0;
         bucket.count += 1;
       }
     } else if (day >= lastWeekStart && day <= lastWeekEnd) {
       lastWeek.distanceM += act.distance_m;
       lastWeek.durationMs += act.duration_ms;
       lastWeek.count += 1;
+      lastWeek.ascentM += act.ascent_m ?? 0;
     }
   }
 
   const distanceDeltaPct =
     lastWeek.distanceM > 0
       ? Math.round(((thisWeek.distanceM - lastWeek.distanceM) / lastWeek.distanceM) * 100)
+      : null;
+  const ascentDeltaPct =
+    lastWeek.ascentM > 0
+      ? Math.round(((thisWeek.ascentM - lastWeek.ascentM) / lastWeek.ascentM) * 100)
       : null;
 
   return {
@@ -151,6 +225,7 @@ export function computeWeekComparison(
     thisWeek,
     lastWeek,
     distanceDeltaPct,
+    ascentDeltaPct,
     days: thisWeekDays.map((iso) => dayMap.get(iso)!),
   };
 }

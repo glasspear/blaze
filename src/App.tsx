@@ -632,12 +632,7 @@ export default function App() {
       return;
     }
     setHoverTrackIndex(null);
-    const pending = pendingPrSliceRef.current;
-    if (pending && pending.activityId === selectedActivity.id) {
-      setSliceRange(pending.range);
-    } else {
-      setSliceRange(null);
-    }
+    setSliceRange(null);
     let cancelled = false;
     setLoadingActivity(true);
     invoke<ParsedActivity>("get_activity_detail", { id: selectedActivity.id })
@@ -645,8 +640,13 @@ export default function App() {
         if (!cancelled) {
           setActivityDetail(d);
           const p = pendingPrSliceRef.current;
-          if (p && p.activityId === selectedActivity.id) {
-            setSliceRange(p.range);
+          if (p && p.activityId === selectedActivity.id && d.trackpoints.length > 1) {
+            const maxIdx = d.trackpoints.length - 1;
+            const lo = Math.max(0, Math.min(maxIdx, Math.min(p.range[0], p.range[1])));
+            const hi = Math.max(0, Math.min(maxIdx, Math.max(p.range[0], p.range[1])));
+            if (hi > lo) {
+              setSliceRange([lo, hi]);
+            }
             pendingPrSliceRef.current = null;
           }
         }
@@ -1133,6 +1133,7 @@ export default function App() {
       }
       setSelectedActivity(target);
       setView("activities");
+      document.querySelector(".main")?.scrollTo({ top: 0, behavior: "smooth" });
     },
     [activities, selectedActivity?.id, activityDetail, showToast]
   );
@@ -2499,12 +2500,22 @@ export default function App() {
 
                     {activityExtras &&
                       (activityExtras.ascentM !== null ||
+                        activityExtras.gapSpeedMps !== null ||
                         activityExtras.avgCadence !== null ||
                         activityExtras.calories !== null ||
                         activityExtras.decouplingPct !== null ||
                         activityExtras.splitDeltaSecPerUnit !== null ||
                         activityExtras.pausedMs > 0) && (
                         <div className="activity-extras-row tabular">
+                          {activityExtras.gapSpeedMps !== null && (
+                            <div
+                              className="activity-extra-chip"
+                              title="Grade-Adjusted Pace (Minetti energy-cost curve)"
+                            >
+                              <span>GAP</span>
+                              <strong>{formatPace(activityExtras.gapSpeedMps, settings.units)}</strong>
+                            </div>
+                          )}
                           {(activityExtras.ascentM !== null || activityExtras.descentM !== null) && (
                             <div className="activity-extra-chip">
                               <span>Elev</span>
@@ -2576,41 +2587,6 @@ export default function App() {
                       onHoverIndex={setHoverTrackIndex}
                       onSliceRangeChange={setSliceRange}
                     />
-
-                    {(detailZones.hrSeconds.some((v) => v > 0) || hasDetailPaceZones) && (
-                      <div className="detail-zones-block">
-                        <div className="row" style={{ justifyContent: "space-between" }}>
-                          <strong style={{ fontSize: 13 }}>Time in Zones</strong>
-                          {hasDetailPaceZones && (
-                            <div className="tabs">
-                              <button
-                                className={`tab ${detailZoneMode === "hr" ? "active" : ""}`}
-                                onClick={() => setDetailZoneMode("hr")}
-                              >
-                                HR
-                              </button>
-                              <button
-                                className={`tab ${detailZoneMode === "pace" ? "active" : ""}`}
-                                onClick={() => setDetailZoneMode("pace")}
-                              >
-                                Pace
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                        <ZoneDistributionBars
-                          mode={hasDetailPaceZones ? detailZoneMode : "hr"}
-                          seconds={
-                            hasDetailPaceZones && detailZoneMode === "pace"
-                              ? detailZones.paceSeconds
-                              : detailZones.hrSeconds
-                          }
-                          zones={settings.zones}
-                          units={settings.units}
-                          emptyMessage="No zone samples recorded for this activity."
-                        />
-                      </div>
-                    )}
 
                     {activityDetail.step_compliance.length > 0 && (
                       <div>
@@ -2687,10 +2663,72 @@ export default function App() {
                         </table>
                       </div>
                     )}
+
+                    {(detailZones.hrSeconds.some((v) => v > 0) || hasDetailPaceZones) && (
+                      <div className="detail-zones-block">
+                        <div className="row" style={{ justifyContent: "space-between" }}>
+                          <strong style={{ fontSize: 13 }}>Time in Zones</strong>
+                          {hasDetailPaceZones && (
+                            <div className="tabs">
+                              <button
+                                className={`tab ${detailZoneMode === "hr" ? "active" : ""}`}
+                                onClick={() => setDetailZoneMode("hr")}
+                              >
+                                HR
+                              </button>
+                              <button
+                                className={`tab ${detailZoneMode === "pace" ? "active" : ""}`}
+                                onClick={() => setDetailZoneMode("pace")}
+                              >
+                                Pace
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <ZoneDistributionBars
+                          mode={hasDetailPaceZones ? detailZoneMode : "hr"}
+                          seconds={
+                            hasDetailPaceZones && detailZoneMode === "pace"
+                              ? detailZones.paceSeconds
+                              : detailZones.hrSeconds
+                          }
+                          zones={settings.zones}
+                          units={settings.units}
+                          emptyMessage="No zone samples recorded for this activity."
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             </div>
+
+            {activities.length > 0 && (
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div className="collapsible-head">
+                  <button
+                    type="button"
+                    className="collapsible-toggle"
+                    onClick={() => setPrOpen((o) => !o)}
+                    aria-expanded={prOpen}
+                  >
+                    {prOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    <strong>Personal Records</strong>
+                    <span className="muted tabular" style={{ fontWeight: 400 }}>
+                      All-Time &amp; {personalRecords?.year ?? new Date().getFullYear()} best efforts
+                    </span>
+                  </button>
+                </div>
+                {prOpen && (
+                  <PersonalRecordsCard
+                    records={personalRecords}
+                    loading={loadingPr}
+                    units={settings.units}
+                    onOpenRecord={handleOpenPrRecord}
+                  />
+                )}
+              </div>
+            )}
 
             {activities.length > 0 && (
               <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -2757,33 +2795,6 @@ export default function App() {
                         ? `No heart rate samples archived in the past ${zoneDaysBack} days.`
                         : `No running pace samples archived in the past ${zoneDaysBack} days.`
                     }
-                  />
-                )}
-              </div>
-            )}
-
-            {activities.length > 0 && (
-              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div className="collapsible-head">
-                  <button
-                    type="button"
-                    className="collapsible-toggle"
-                    onClick={() => setPrOpen((o) => !o)}
-                    aria-expanded={prOpen}
-                  >
-                    {prOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    <strong>Personal Records</strong>
-                    <span className="muted tabular" style={{ fontWeight: 400 }}>
-                      All-Time &amp; {personalRecords?.year ?? new Date().getFullYear()} best efforts
-                    </span>
-                  </button>
-                </div>
-                {prOpen && (
-                  <PersonalRecordsCard
-                    records={personalRecords}
-                    loading={loadingPr}
-                    units={settings.units}
-                    onOpenRecord={handleOpenPrRecord}
                   />
                 )}
               </div>

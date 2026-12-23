@@ -3,6 +3,7 @@ import type { ParsedActivity, TrackPoint } from "../types";
 import {
   buildTelemetrySamples,
   computeActivityExtras,
+  computeGradeAdjustedSpeedMps,
   computeSliceStats,
   normalizeCadence,
 } from "./activityStats";
@@ -106,5 +107,34 @@ describe("buildTelemetrySamples", () => {
     expect(samples[samples.length - 1].tpIndex).toBe(499);
     expect(samples[0].cadence).toBe(172);
     expect(samples[0].altitude).toBe(100);
+  });
+});
+
+describe("computeGradeAdjustedSpeedMps", () => {
+  it("matches raw pace on flat ground, speeds up uphill, and ignores non-running", () => {
+    const flat: TrackPoint[] = Array.from({ length: 20 }, (_, i) => ({
+      timestamp: null,
+      elapsed_s: i * 10,
+      lat: null,
+      lon: null,
+      distance_m: i * 30, // 3.0 m/s
+      speed_mps: 3.0,
+      altitude_m: 100,
+      hr: 145,
+      cadence: 85,
+    }));
+    const flatGap = computeGradeAdjustedSpeedMps(flat, "running");
+    expect(flatGap).not.toBeNull();
+    expect(flatGap!).toBeCloseTo(3.0, 1);
+
+    const uphill: TrackPoint[] = flat.map((p, i) => ({
+      ...p,
+      altitude_m: 100 + i * 2.4, // +8% grade
+    }));
+    const uphillGap = computeGradeAdjustedSpeedMps(uphill, "trail_running");
+    expect(uphillGap).not.toBeNull();
+    expect(uphillGap!).toBeGreaterThan(3.5);
+
+    expect(computeGradeAdjustedSpeedMps(uphill, "cycling")).toBeNull();
   });
 });

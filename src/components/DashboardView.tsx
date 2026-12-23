@@ -33,6 +33,7 @@ import {
 } from "../utils/format";
 import { addDays, computeProgramTotals, formatLongDayHeading } from "../utils/calendar";
 import {
+  computeTrainingLoadRamp,
   computeWeekComparison,
   DEFAULT_DASHBOARD_PREFS,
   extractWatchAppGlanceMetrics,
@@ -41,6 +42,7 @@ import {
   selectUpcomingWorkouts,
   type DashboardPrefs,
 } from "../utils/dashboard";
+import { formatElevationShort } from "../utils/activityStats";
 import { gearDisplayName, gearWearPercent, gearWearStatus } from "../utils/gear";
 import { resolveAppIcon, resolveWidgetColor } from "./widgets/widgetPalette";
 import { ZoneDistributionBars } from "./ZoneDistributionBars";
@@ -103,6 +105,11 @@ export function DashboardView({
         settings.week_starts_on === "sunday" ? "sunday" : "monday"
       ),
     [activities, todayIso, settings.week_starts_on]
+  );
+
+  const loadRamp = useMemo(
+    () => computeTrainingLoadRamp(activities, todayIso),
+    [activities, todayIso]
   );
 
   // Load cached planned workouts covering this week + next 3 weeks (offline-first).
@@ -357,10 +364,72 @@ export function DashboardView({
                   <strong>{weekStats.thisWeek.count}</strong>
                 </div>
                 <div className="kpi">
-                  <label>Elevation</label>
-                  <strong>{Math.round(weekStats.thisWeek.ascentM)} m</strong>
+                  <label>Weekly Vert</label>
+                  <strong>
+                    +{formatElevationShort(weekStats.thisWeek.ascentM, settings.units)}
+                  </strong>
+                  {weekStats.ascentDeltaPct !== null && (
+                    <span
+                      className="muted tabular"
+                      style={{ fontSize: 11, display: "block", marginTop: 2 }}
+                    >
+                      {weekStats.ascentDeltaPct >= 0 ? "+" : ""}
+                      {weekStats.ascentDeltaPct}% vs last wk
+                    </span>
+                  )}
                 </div>
               </div>
+              {(loadRamp.distRampPct !== null || loadRamp.vertRampPct !== null) && (
+                <div
+                  className="row between"
+                  style={{
+                    flexWrap: "wrap",
+                    gap: 8,
+                    padding: "8px 10px",
+                    borderRadius: 8,
+                    background: "var(--surface-2)",
+                    border: "1px solid var(--border)",
+                    fontSize: 12,
+                  }}
+                >
+                  <span className="muted">7d vs 28d avg</span>
+                  <div className="row tabular" style={{ gap: 8, flexWrap: "wrap" }}>
+                    {loadRamp.distRampPct !== null && (
+                      <span>
+                        Dist{" "}
+                        <strong>
+                          {loadRamp.distRampPct >= 0 ? "+" : ""}
+                          {loadRamp.distRampPct}%
+                        </strong>
+                      </span>
+                    )}
+                    {loadRamp.vertRampPct !== null && (
+                      <span>
+                        Vert{" "}
+                        <strong>
+                          {loadRamp.vertRampPct >= 0 ? "+" : ""}
+                          {loadRamp.vertRampPct}%
+                        </strong>
+                      </span>
+                    )}
+                    <span
+                      className={`pill ${
+                        loadRamp.status === "high"
+                          ? "err"
+                          : loadRamp.status === "moderate"
+                          ? "warn"
+                          : "ok"
+                      }`}
+                    >
+                      {loadRamp.status === "high"
+                        ? "High Ramp"
+                        : loadRamp.status === "moderate"
+                        ? "Building"
+                        : "Steady"}
+                    </span>
+                  </div>
+                </div>
+              )}
               <div className="dash-week-strip">
                 {weekStats.days.map((d) => {
                   const pct =

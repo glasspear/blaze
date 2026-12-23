@@ -55,6 +55,68 @@ function computeElevationGainLoss(points: TrackPoint[]): {
   return { ascentM: ascent, descentM: descent };
 }
 
+/**
+ * Minetti (2002) energy cost of running on a fractional grade `g` (rise / run).
+ * Flat ground (`g = 0`) equals 3.6 J/(kg*m).
+ */
+function minettiCost(grade: number): number {
+  const g = Math.max(-0.35, Math.min(0.35, grade));
+  const g2 = g * g;
+  const g3 = g2 * g;
+  const g4 = g3 * g;
+  const g5 = g4 * g;
+  return 155.4 * g5 - 30.4 * g4 - 43.3 * g3 + 46.3 * g2 + 19.5 * g + 3.6;
+}
+
+/**
+ * Compute Grade-Adjusted Speed (m/s) over smoothed >= 25 m distance windows
+ * using Minetti's energy-cost ratio C(g) / C(0).
+ */
+export function computeGradeAdjustedSpeedMps(
+  points: TrackPoint[],
+  sport: string
+): number | null {
+  if (!isRunningSportName(sport) || points.length < 4) return null;
+
+  let totalAdjustedDist = 0;
+  let totalMovingTime = 0;
+  let windows = 0;
+
+  let anchorIdx = 0;
+  let anchorDist = points[0].distance_m ?? 0;
+
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i];
+    const anchor = points[anchorIdx];
+    const d = p.distance_m;
+    const alt = p.altitude_m;
+    const anchorAlt = anchor.altitude_m;
+    if (d === null || alt === null || anchorAlt === null) continue;
+
+    const segDist = d - anchorDist;
+    if (segDist < 25) continue;
+
+    const segDt = p.elapsed_s - anchor.elapsed_s;
+    if (segDt > 0) {
+      const rawSpeed = segDist / segDt;
+      if (rawSpeed >= 0.5 && rawSpeed <= 8.0) {
+        const grade = (alt - anchorAlt) / segDist;
+        const factor = minettiCost(grade) / 3.6;
+        if (Number.isFinite(factor) && factor > 0.3 && factor < 4.5) {
+          totalAdjustedDist += segDist * factor;
+          totalMovingTime += segDt;
+          windows += 1;
+        }
+      }
+    }
+    anchorIdx = i;
+    anchorDist = d;
+  }
+
+  if (windows < 3 || totalMovingTime <= 0 || totalAdjustedDist <= 0) return null;
+  return totalAdjustedDist / totalMovingTime;
+}
+
 export interface ActivityExtras {
   ascentM: number | null;
   descentM: number | null;
@@ -64,6 +126,7 @@ export interface ActivityExtras {
   pausedMs: number;
   decouplingPct: number | null;
   splitDeltaSecPerUnit: number | null;
+  gapSpeedMps: number | null;
 }
 
 export function computeActivityExtras(
@@ -146,6 +209,8 @@ export function computeActivityExtras(
     }
   }
 
+  const gapSpeedMps = computeGradeAdjustedSpeedMps(detail.trackpoints, detail.sport);
+
   return {
     ascentM,
     descentM,
@@ -155,6 +220,7 @@ export function computeActivityExtras(
     pausedMs,
     decouplingPct,
     splitDeltaSecPerUnit,
+    gapSpeedMps,
   };
 }
 

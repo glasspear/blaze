@@ -7,6 +7,7 @@ import type {
   WorkoutProgram,
 } from "../types";
 import {
+  computeTrainingLoadRamp,
   computeWeekComparison,
   extractWatchAppGlanceMetrics,
   selectUpcomingWorkouts,
@@ -76,6 +77,31 @@ describe("computeWeekComparison", () => {
     expect(res.weekEnd).toBe("2026-12-26");
     expect(res.thisWeek.distanceM).toBe(6_000);
     expect(res.distanceDeltaPct).toBeNull();
+  });
+});
+
+describe("computeTrainingLoadRamp", () => {
+  it("flags high ramp spike vs 28-day weekly average and steady otherwise", () => {
+    const steadyActs = [
+      makeActivity({ id: "w1", started_at: "2026-12-20T09:00:00", distance_m: 20_000, ascent_m: 200 }),
+      makeActivity({ id: "w2", started_at: "2026-12-13T09:00:00", distance_m: 20_000, ascent_m: 200 }),
+      makeActivity({ id: "w3", started_at: "2026-12-06T09:00:00", distance_m: 20_000, ascent_m: 200 }),
+      makeActivity({ id: "w4", started_at: "2026-11-29T09:00:00", distance_m: 20_000, ascent_m: 200 }),
+    ];
+    const steady = computeTrainingLoadRamp(steadyActs, "2026-12-22");
+    expect(steady.distRampPct).toBe(0);
+    expect(steady.vertRampPct).toBe(0);
+    expect(steady.status).toBe("steady");
+
+    const spikeActs = [
+      makeActivity({ id: "s1", started_at: "2026-12-20T09:00:00", distance_m: 40_000, ascent_m: 600 }),
+      makeActivity({ id: "s2", started_at: "2026-12-13T09:00:00", distance_m: 15_000, ascent_m: 150 }),
+      makeActivity({ id: "s3", started_at: "2026-12-06T09:00:00", distance_m: 15_000, ascent_m: 150 }),
+      makeActivity({ id: "s4", started_at: "2026-11-29T09:00:00", distance_m: 15_000, ascent_m: 150 }),
+    ];
+    const spike = computeTrainingLoadRamp(spikeActs, "2026-12-22");
+    expect(spike.distRampPct!).toBeGreaterThan(15);
+    expect(spike.status).toBe("high");
   });
 });
 
