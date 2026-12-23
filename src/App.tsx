@@ -8,16 +8,12 @@ import {
   Bluetooth,
   Calendar,
   CalendarDays,
-  ChevronDown,
-  ChevronRight,
-  Cpu,
   Download,
   ExternalLink,
   Footprints,
   LayoutDashboard,
   LayoutGrid,
-  Navigation,
-  Package,
+  MoreHorizontal,
   RefreshCw,
   Search,
   Settings,
@@ -27,15 +23,8 @@ import {
   Unplug,
   Upload,
   Usb,
+  Watch,
 } from "lucide-react";
-import {
-  Bar,
-  BarChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { ActionMenu } from "./components/ActionMenu";
 import { ActivityCharts } from "./components/ActivityCharts";
 import { AppDashboard } from "./components/AppDashboard";
@@ -44,7 +33,6 @@ import { BlazeLogo } from "./components/BlazeLogo";
 import { DashboardView } from "./components/DashboardView";
 import { EverfitImportModal } from "./components/EverfitImportModal";
 import { GearView } from "./components/GearView";
-import { PersonalRecordsCard } from "./components/PersonalRecordsCard";
 import { RouteMap } from "./components/RouteMap";
 import { RoutesView } from "./components/RoutesView";
 import { RoutineBuilder } from "./components/RoutineBuilder";
@@ -52,7 +40,6 @@ import { WorkoutBuilder } from "./components/WorkoutBuilder";
 import { TrainingCalendar } from "./components/TrainingCalendar";
 import { TrainingZonesCard } from "./components/TrainingZonesCard";
 import { ZoneDistributionBars } from "./components/ZoneDistributionBars";
-import { resolveAppIcon } from "./components/widgets/widgetPalette";
 import {
   computeActivityExtras,
   formatElevationShort,
@@ -105,7 +92,7 @@ import {
   localTodayIso,
 } from "./utils/format";
 
-type View = "dashboard" | "calendar" | "workouts" | "routes" | "activities" | "gear" | "blaze_apps" | "apps" | "devtools" | "settings";
+type View = "dashboard" | "activities" | "calendar" | "plan" | "gear" | "watch" | "settings";
 
 const DEFAULT_SETTINGS: AppSettings = {
   units: "km",
@@ -153,6 +140,26 @@ function useSystemTheme(): "dark" | "light" {
 export default function App() {
   const systemTheme = useSystemTheme();
   const [view, setView] = useState<View>("dashboard");
+  const [planSubTab, setPlanSubTab] = useState<"workouts" | "routes" | "routines" | "create">("workouts");
+  const [watchSubTab, setWatchSubTab] = useState<"integrations" | "blaze_apps" | "devtools">("integrations");
+  const [devMode, setDevMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("blaze.devMode") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const toggleDevMode = useCallback((next: boolean) => {
+    setDevMode(next);
+    try {
+      window.localStorage.setItem("blaze.devMode", String(next));
+    } catch {
+      // ignore storage errors
+    }
+    if (!next) {
+      setWatchSubTab((cur) => (cur === "devtools" ? "integrations" : cur));
+    }
+  }, []);
   const [status, setStatus] = useState<WatchStatus>({
     usb_drive_mounted: false,
     usb_drive_path: null,
@@ -244,62 +251,20 @@ export default function App() {
   const [importingBulk, setImportingBulk] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<BulkImportProgress | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
-  const [weeklyTotals, setWeeklyTotals] = useState<WeeklyTotal[]>([]);
+  const [, setWeeklyTotals] = useState<WeeklyTotal[]>([]);
   const [selectedActivity, setSelectedActivity] = useState<ActivitySummary | null>(null);
   const [activityDetail, setActivityDetail] = useState<ParsedActivity | null>(null);
   const [gear, setGear] = useState<GearItem[]>([]);
-  const [zoneSummaryOpen, setZoneSummaryOpen] = useState(true);
-  const [zoneDaysBack, setZoneDaysBack] = useState<7 | 30 | 90>(30);
-  const [zoneSummaryMode, setZoneSummaryMode] = useState<"hr" | "pace">("hr");
+  const [zoneDaysBack] = useState<7 | 30 | 90>(30);
   const [aggregateZones, setAggregateZones] = useState<AggregateZoneDistribution | null>(null);
   const [detailZoneMode, setDetailZoneMode] = useState<"hr" | "pace">("hr");
-  const [prOpen, setPrOpen] = useState(true);
   const [personalRecords, setPersonalRecords] = useState<PersonalRecordsSummary | null>(null);
-  const [loadingPr, setLoadingPr] = useState(false);
   const pendingPrSliceRef = useRef<{ activityId: string; range: [number, number] } | null>(null);
 
   // Blaze Apps catalog state (built-in + private custom_apps.json)
   const [blazeApps, setBlazeApps] = useState<CatalogAppView[]>([]);
   const [selectedBlazeAppId, setSelectedBlazeAppId] = useState<string | null>(null);
   const [checkingBlazeApps, setCheckingBlazeApps] = useState(false);
-
-  // Collapsible left sidebar sections (persisted in localStorage)
-  const [navSections, setNavSections] = useState<{
-    core: boolean;
-    insights: boolean;
-    blazeApps: boolean;
-  }>(() => {
-    try {
-      const raw = window.localStorage.getItem("blaze.sidebar.sections");
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<{
-          core: boolean;
-          insights: boolean;
-          blazeApps: boolean;
-        }>;
-        return {
-          core: parsed.core !== false,
-          insights: parsed.insights !== false,
-          blazeApps: parsed.blazeApps !== false,
-        };
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return { core: true, insights: true, blazeApps: true };
-  });
-
-  const toggleNavSection = (key: "core" | "insights" | "blazeApps") => {
-    setNavSections((prev) => {
-      const next = { ...prev, [key]: !prev[key] };
-      try {
-        window.localStorage.setItem("blaze.sidebar.sections", JSON.stringify(next));
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  };
 
   // Watch Insights state (Blaze Companion Protocol v1)
   const [watchApps, setWatchApps] = useState<WatchAppSummary[]>([]);
@@ -516,7 +481,7 @@ export default function App() {
       await refreshWorkouts();
       await refreshArchive();
       await refreshWatchApps();
-      if (view === "apps" && selectedAppId) {
+      if (view === "watch" && watchSubTab === "integrations" && selectedAppId) {
         invoke<AppDashboardData>("get_app_dashboard", {
           appId: selectedAppId,
           daysBack: appDaysBack > 0 ? appDaysBack : null,
@@ -713,7 +678,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (view !== "apps" || !selectedAppId) {
+    if (view !== "watch" || watchSubTab !== "integrations" || !selectedAppId) {
       return;
     }
     let cancelled = false;
@@ -1138,11 +1103,9 @@ export default function App() {
       setPersonalRecords(null);
       return;
     }
-    setLoadingPr(true);
     invoke<PersonalRecordsSummary>("get_personal_records")
       .then(setPersonalRecords)
-      .catch(() => {})
-      .finally(() => setLoadingPr(false));
+      .catch(() => {});
   }, [activities.length]);
 
   const handleOpenPrRecord = useCallback(
@@ -1172,41 +1135,6 @@ export default function App() {
       document.querySelector(".main")?.scrollTo({ top: 0, behavior: "smooth" });
     },
     [activities, selectedActivity?.id, activityDetail, showToast]
-  );
-
-  const weeklyChartData = useMemo(
-    () =>
-      weeklyTotals.map((w) => ({
-        week: w.week_label,
-        dist: Number(
-          (settings.units === "mi"
-            ? w.distance_m / 1609.344
-            : w.distance_m / 1000
-          ).toFixed(1)
-        ),
-      })),
-    [weeklyTotals, settings.units]
-  );
-
-  const weeklyTooltipCursor = useMemo(
-    () => ({
-      fill:
-        effectiveTheme === "light"
-          ? "rgba(15, 23, 42, 0.06)"
-          : "rgba(255, 255, 255, 0.06)",
-      radius: 6,
-    }),
-    [effectiveTheme]
-  );
-
-  const weeklyTooltipStyle = useMemo(
-    () => ({
-      background: "var(--tooltip-bg)",
-      border: "1px solid var(--border)",
-      borderRadius: 8,
-      color: "var(--text)",
-    }),
-    []
   );
 
   const activityExtras = useMemo(
@@ -1353,189 +1281,52 @@ export default function App() {
 
         <nav className="nav" aria-label="Primary navigation">
           <button
-            type="button"
-            className="nav-section-toggle"
-            aria-expanded={navSections.core}
-            onClick={() => toggleNavSection("core")}
+            className={`nav-btn ${view === "dashboard" ? "active" : ""}`}
+            onClick={() => setView("dashboard")}
           >
-            <span className="row" style={{ gap: 4 }}>
-              {navSections.core ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              Core
-            </span>
+            <LayoutDashboard size={16} /> Dashboard
           </button>
-          {navSections.core && (
-            <>
-              <button
-                className={`nav-btn ${view === "dashboard" ? "active" : ""}`}
-                onClick={() => setView("dashboard")}
-              >
-                <LayoutDashboard size={15} /> Dashboard
-              </button>
-              <button
-                className={`nav-btn ${view === "activities" ? "active" : ""}`}
-                onClick={() => setView("activities")}
-              >
-                <Activity size={16} /> Activities
-              </button>
-              <button
-                className={`nav-btn ${view === "calendar" ? "active" : ""}`}
-                onClick={() => setView("calendar")}
-              >
-                <Calendar size={16} /> Calendar
-              </button>
-              <button
-                className={`nav-btn ${view === "workouts" ? "active" : ""}`}
-                onClick={() => setView("workouts")}
-              >
-                <CalendarDays size={16} /> Workouts
-              </button>
-              <button
-                className={`nav-btn ${view === "routes" ? "active" : ""}`}
-                onClick={() => setView("routes")}
-              >
-                <Navigation size={16} /> Routes
-              </button>
-              <button
-                className={`nav-btn ${view === "gear" ? "active" : ""}`}
-                onClick={() => setView("gear")}
-              >
-                <Footprints size={16} /> Gear
-              </button>
-              <button
-                className={`nav-btn ${view === "devtools" ? "active" : ""}`}
-                onClick={() => {
-                  setView("devtools");
-                  if (status.usb_serial_available) refreshDevTools();
-                }}
-              >
-                <Cpu size={16} /> Dev Tools
-              </button>
-              <button
-                className={`nav-btn ${view === "settings" ? "active" : ""}`}
-                onClick={() => setView("settings")}
-              >
-                <Settings size={16} /> Settings
-              </button>
-            </>
-          )}
-
           <button
-            type="button"
-            className="nav-section-toggle"
-            style={{ marginTop: 10 }}
-            aria-expanded={navSections.insights}
-            onClick={() => toggleNavSection("insights")}
+            className={`nav-btn ${view === "activities" ? "active" : ""}`}
+            onClick={() => setView("activities")}
           >
-            <span className="row" style={{ gap: 4 }}>
-              {navSections.insights ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              App Integrations
-            </span>
-            {!navSections.insights && watchApps.length > 0 && (
-              <span className="nav-section-count tabular">{watchApps.length}</span>
-            )}
+            <Activity size={16} /> Activities
           </button>
-          {navSections.insights &&
-            (watchApps.length === 0 ? (
-              <button
-                className={`nav-btn ${view === "apps" ? "active" : ""}`}
-                onClick={() => {
-                  setSelectedAppId(null);
-                  setView("apps");
-                }}
-              >
-                <LayoutGrid size={16} /> Companion Apps
-              </button>
-            ) : (
-              watchApps.map((app) => {
-                const Icon = resolveAppIcon(app.icon);
-                const isActive = view === "apps" && selectedAppId === app.app_id;
-                return (
-                  <button
-                    key={app.app_id}
-                    className={`nav-btn ${isActive ? "active" : ""}`}
-                    onClick={() => {
-                      setSelectedAppId(app.app_id);
-                      setView("apps");
-                    }}
-                  >
-                    <Icon size={16} />
-                    <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {app.name}
-                    </span>
-                  </button>
-                );
-              })
-            ))}
-
           <button
-            type="button"
-            className="nav-section-toggle"
-            style={{ marginTop: 10 }}
-            aria-expanded={navSections.blazeApps}
-            onClick={() => toggleNavSection("blazeApps")}
+            className={`nav-btn ${view === "calendar" ? "active" : ""}`}
+            onClick={() => setView("calendar")}
           >
-            <span className="row" style={{ gap: 4 }}>
-              {navSections.blazeApps ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              Blaze Apps
-            </span>
-            {!navSections.blazeApps && blazeApps.length > 0 && (
-              <span className="nav-section-count tabular">{blazeApps.length}</span>
-            )}
+            <Calendar size={16} /> Calendar
           </button>
-          {navSections.blazeApps &&
-            (blazeApps.length === 0 ? (
-              <button
-                className={`nav-btn ${view === "blaze_apps" ? "active" : ""}`}
-                onClick={() => setView("blaze_apps")}
-              >
-                <Package size={16} /> Blaze Run
-              </button>
-            ) : (
-              blazeApps.map((app) => {
-                const isActive = view === "blaze_apps" && selectedBlazeAppId === app.entry.id;
-                const dotColor =
-                  app.status === "installed"
-                    ? "var(--ok)"
-                    : app.status === "update_available"
-                    ? "var(--warn)"
-                    : "var(--muted)";
-                return (
-                  <button
-                    key={app.entry.id}
-                    className={`nav-btn ${isActive ? "active" : ""}`}
-                    style={{ justifyContent: "space-between" }}
-                    onClick={() => {
-                      setSelectedBlazeAppId(app.entry.id);
-                      setView("blaze_apps");
-                    }}
-                  >
-                    <span className="row" style={{ gap: 8, overflow: "hidden" }}>
-                      <Package size={15} />
-                      <span
-                        style={{
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {app.entry.name}
-                      </span>
-                    </span>
-                    <span
-                      title={app.status.replace("_", " ")}
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: "50%",
-                        background: dotColor,
-                        flexShrink: 0,
-                      }}
-                    />
-                  </button>
-                );
-              })
-            ))}
+          <button
+            className={`nav-btn ${view === "plan" ? "active" : ""}`}
+            onClick={() => setView("plan")}
+          >
+            <CalendarDays size={16} /> Plan
+          </button>
+          <button
+            className={`nav-btn ${view === "gear" ? "active" : ""}`}
+            onClick={() => setView("gear")}
+          >
+            <Footprints size={16} /> Gear
+          </button>
+          <button
+            className={`nav-btn ${view === "watch" ? "active" : ""}`}
+            onClick={() => setView("watch")}
+          >
+            <Watch size={16} /> Watch
+          </button>
         </nav>
+
+        <div style={{ marginTop: "auto", paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+          <button
+            className={`nav-btn ${view === "settings" ? "active" : ""}`}
+            style={{ width: "100%" }}
+            onClick={() => setView("settings")}
+          >
+            <Settings size={16} /> Settings
+          </button>
+        </div>
       </aside>
 
       <main className="main">
@@ -1555,10 +1346,21 @@ export default function App() {
               setView("activities");
             }}
             onOpenPrRecord={handleOpenPrRecord}
-            onNavigate={(nextView) => setView(nextView)}
+            onNavigate={(nextView) => {
+              if (nextView === "workouts") {
+                setPlanSubTab("workouts");
+                setView("plan");
+              } else if (nextView === "routes") {
+                setPlanSubTab("routes");
+                setView("plan");
+              } else {
+                setView(nextView);
+              }
+            }}
             onOpenWatchApp={(appId) => {
               setSelectedAppId(appId);
-              setView("apps");
+              setWatchSubTab("integrations");
+              setView("watch");
             }}
           />
         )}
@@ -1580,43 +1382,69 @@ export default function App() {
           />
         )}
 
-        {view === "workouts" && (
+        {view === "plan" && (
           <>
             <div className="page-header">
               <div>
-                <h2>Workouts</h2>
-                <p>Structured workouts on the watch synced from Intervals.icu or local FIT files.</p>
+                <h2>Plan</h2>
+                <p>Structured workouts, offline routes, and watch app routines.</p>
               </div>
-              <div className="row">
-                <button
-                  className="btn"
-                  onClick={() => setEverfitOpen(true)}
-                >
-                  <Upload size={14} /> Import Everfit
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button className="btn sm" onClick={() => setEverfitOpen(true)}>
+                  <Upload size={13} /> Import Everfit
                 </button>
+                {planSubTab === "workouts" && (
+                  <button
+                    className="btn sm"
+                    disabled={!watchConnected}
+                    onClick={handlePushLocalWorkout}
+                  >
+                    <Upload size={13} /> Push FIT
+                  </button>
+                )}
+                {planSubTab === "workouts" && (
+                  <button
+                    className="btn sm"
+                    disabled={!watchConnected}
+                    onClick={refreshWorkouts}
+                  >
+                    <RefreshCw size={13} /> Refresh
+                  </button>
+                )}
                 <button
-                  className="btn"
-                  disabled={!hasKey}
-                  onClick={handlePreviewIntervals}
+                  className="btn primary sm"
+                  onClick={() =>
+                    setPlanSubTab(planSubTab === "create" ? "workouts" : "create")
+                  }
                 >
-                  <CalendarDays size={14} /> Preview Intervals.icu
-                </button>
-                <button
-                  className="btn"
-                  disabled={!watchConnected}
-                  onClick={handlePushLocalWorkout}
-                >
-                  <Upload size={14} /> Push Local FIT
-                </button>
-                <button
-                  className="btn"
-                  disabled={!watchConnected}
-                  onClick={refreshWorkouts}
-                >
-                  <RefreshCw size={14} /> Refresh
+                  {planSubTab === "create" ? "Back to Workouts" : "+ New Workout"}
                 </button>
               </div>
             </div>
+
+            {planSubTab !== "create" && (
+              <div className="tabs">
+                <button
+                  className={`tab ${planSubTab === "workouts" ? "active" : ""}`}
+                  onClick={() => setPlanSubTab("workouts")}
+                >
+                  Scheduled Workouts
+                </button>
+                <button
+                  className={`tab ${planSubTab === "routes" ? "active" : ""}`}
+                  onClick={() => setPlanSubTab("routes")}
+                >
+                  Routes
+                </button>
+                <button
+                  className={`tab ${planSubTab === "routines" ? "active" : ""}`}
+                  onClick={() => setPlanSubTab("routines")}
+                >
+                  App Routines
+                  {routineApps.length > 0 ? ` (${routineApps.length})` : ""}
+                </button>
+              </div>
+            )}
 
             {everfitOpen && (
               <EverfitImportModal
@@ -1625,11 +1453,106 @@ export default function App() {
                 onClose={() => setEverfitOpen(false)}
                 onPushed={() => {
                   void refreshWorkouts();
+                  setPlanSubTab("workouts");
                   setWorkoutTab("upcoming");
                 }}
                 onToast={showToast}
               />
             )}
+
+            {planSubTab === "routes" && (
+              <RoutesView
+                units={settings.units}
+                theme={effectiveTheme}
+                accentHex={accentHex}
+                watchConnected={watchConnected}
+                onToast={showToast}
+              />
+            )}
+
+            {planSubTab === "create" && (
+              <WorkoutBuilder
+                units={settings.units}
+                watchConnected={watchConnected}
+                onPushed={() => {
+                  void refreshWorkouts();
+                  setPlanSubTab("workouts");
+                  setWorkoutTab("upcoming");
+                }}
+                onToast={showToast}
+              />
+            )}
+
+            {planSubTab === "routines" &&
+              (routineApps.length === 0 ? (
+                <div className="card empty-state" style={{ padding: 32 }}>
+                  <LayoutGrid size={28} className="muted" />
+                  <strong>No routine-capable watch apps synced yet</strong>
+                  <p className="muted" style={{ maxWidth: 460 }}>
+                    Any watch app that declares a <code>routine_builder</code> block in{" "}
+                    <code>blaze_manifest.json</code> (such as Stretching) appears here automatically
+                    after you sync your watch.
+                  </p>
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  {routineApps.length > 1 && (
+                    <div className="tabs">
+                      {routineApps.map((ra) => (
+                        <button
+                          key={ra.summary.app_id}
+                          type="button"
+                          className={`tab ${
+                            selectedRoutineAppId === ra.summary.app_id ? "active" : ""
+                          }`}
+                          onClick={() => setSelectedRoutineAppId(ra.summary.app_id)}
+                        >
+                          {ra.summary.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {(() => {
+                    const active =
+                      routineApps.find((ra) => ra.summary.app_id === selectedRoutineAppId) ??
+                      routineApps[0];
+                    if (!active || !active.manifest.routine_builder) return null;
+                    return (
+                      <RoutineBuilder
+                        appId={active.summary.app_id}
+                        appName={active.summary.name}
+                        spec={active.manifest.routine_builder}
+                        watchConnected={watchConnected}
+                        onToast={showToast}
+                      />
+                    );
+                  })()}
+                </div>
+              ))}
+
+            {planSubTab === "workouts" && (
+              <>
+                <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                  <div className="tabs">
+                    <button
+                      className={`tab ${workoutTab === "upcoming" ? "active" : ""}`}
+                      onClick={() => setWorkoutTab("upcoming")}
+                    >
+                      Upcoming &amp; Library
+                    </button>
+                    <button
+                      className={`tab ${workoutTab === "past" ? "active" : ""}`}
+                      onClick={() => setWorkoutTab("past")}
+                    >
+                      Past Scheduled
+                    </button>
+                  </div>
+                  {hasKey && (
+                    <button className="btn sm" onClick={handlePreviewIntervals}>
+                      <CalendarDays size={13} /> Preview Intervals.icu
+                    </button>
+                  )}
+                </div>
 
             {syncReport && (
               <div className="banner banner-dismissible ok tabular">
@@ -1700,91 +1623,6 @@ export default function App() {
               </div>
             )}
 
-            <div className="tabs">
-              <button
-                className={`tab ${workoutTab === "upcoming" ? "active" : ""}`}
-                onClick={() => setWorkoutTab("upcoming")}
-              >
-                Upcoming &amp; Library
-              </button>
-              <button
-                className={`tab ${workoutTab === "past" ? "active" : ""}`}
-                onClick={() => setWorkoutTab("past")}
-              >
-                Past Scheduled
-              </button>
-              <button
-                className={`tab ${workoutTab === "create" ? "active" : ""}`}
-                onClick={() => setWorkoutTab("create")}
-              >
-                Create Workout
-              </button>
-              <button
-                className={`tab ${workoutTab === "routines" ? "active" : ""}`}
-                onClick={() => setWorkoutTab("routines")}
-              >
-                App Routines
-                {routineApps.length > 0 ? ` (${routineApps.length})` : ""}
-              </button>
-            </div>
-
-            {workoutTab === "create" ? (
-              <WorkoutBuilder
-                units={settings.units}
-                watchConnected={watchConnected}
-                onPushed={() => {
-                  void refreshWorkouts();
-                  setWorkoutTab("upcoming");
-                }}
-                onToast={showToast}
-              />
-            ) : workoutTab === "routines" ? (
-              routineApps.length === 0 ? (
-                <div className="card empty-state" style={{ padding: 32 }}>
-                  <LayoutGrid size={28} className="muted" />
-                  <strong>No routine-capable watch apps synced yet</strong>
-                  <p className="muted" style={{ maxWidth: 460 }}>
-                    Any watch app that declares a <code>routine_builder</code> block in{" "}
-                    <code>blaze_manifest.json</code> (such as Stretching) appears here automatically
-                    after you sync your watch.
-                  </p>
-                </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                  {routineApps.length > 1 && (
-                    <div className="tabs">
-                      {routineApps.map((ra) => (
-                        <button
-                          key={ra.summary.app_id}
-                          type="button"
-                          className={`tab ${
-                            selectedRoutineAppId === ra.summary.app_id ? "active" : ""
-                          }`}
-                          onClick={() => setSelectedRoutineAppId(ra.summary.app_id)}
-                        >
-                          {ra.summary.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {(() => {
-                    const active =
-                      routineApps.find((ra) => ra.summary.app_id === selectedRoutineAppId) ??
-                      routineApps[0];
-                    if (!active || !active.manifest.routine_builder) return null;
-                    return (
-                      <RoutineBuilder
-                        appId={active.summary.app_id}
-                        appName={active.summary.name}
-                        spec={active.manifest.routine_builder}
-                        watchConnected={watchConnected}
-                        onToast={showToast}
-                      />
-                    );
-                  })()}
-                </div>
-              )
-            ) : (
             <div className="split-grid">
               <div className="list split-list-scroll">
                 {!watchConnected && (
@@ -1869,6 +1707,7 @@ export default function App() {
                 )}
               </div>
             </div>
+            </>
             )}
           </>
         )}
@@ -2197,35 +2036,6 @@ export default function App() {
               </div>
             )}
 
-            {weeklyTotals.length > 0 && (
-              <div className="card">
-                <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-                  <strong>Weekly Distance ({settings.units})</strong>
-                  <span className="muted tabular">{activities.length} total activities archived</span>
-                </div>
-                <div style={{ width: "100%", height: 140 }}>
-                  <ResponsiveContainer>
-                    <BarChart data={weeklyChartData}>
-                      <XAxis dataKey="week" stroke="var(--muted)" fontSize={11} />
-                      <YAxis stroke="var(--muted)" fontSize={11} />
-                      <Tooltip
-                        cursor={weeklyTooltipCursor}
-                        contentStyle={weeklyTooltipStyle}
-                      />
-                      <Bar
-                        dataKey="dist"
-                        name={`Distance (${settings.units})`}
-                        fill={accentHex}
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={44}
-                        isAnimationActive={false}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            )}
-
             <div className="split-grid">
               <div className="list split-list-scroll">
                 {activities.length > 0 && (
@@ -2254,34 +2064,26 @@ export default function App() {
                 {activities.length > 0 && filteredActivities.length === 0 && (
                   <div className="card muted">No activities match &ldquo;{activitySearch}&rdquo;.</div>
                 )}
-                {filteredActivities.map((a) => (
+                {filteredActivities.map((a) => {
+                  const badges = personalRecords?.activity_badges[a.id] ?? [];
+                  const hasPr = badges.length > 0;
+                  return (
                   <button
                     key={a.id}
                     className={`list-item ${selectedActivity?.id === a.id ? "selected" : ""}`}
                     onClick={() => setSelectedActivity(a)}
                   >
                     <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
-                      <strong>{a.name}</strong>
-                      <div className="row" style={{ gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
-                        {(personalRecords?.activity_badges[a.id] ?? []).slice(0, 2).map((b) => (
-                          <span
-                            key={`${b.scope}-${b.kind}`}
-                            className={`pr-badge ${b.scope === "all_time" ? "all-time" : "year"}`}
-                            title={
-                              b.scope === "all_time"
-                                ? `All-Time PR: ${b.label}`
-                                : `${personalRecords?.year ?? ""} Best: ${b.label}`
-                            }
-                          >
-                            {b.scope === "all_time" ? <Trophy size={10} /> : <Award size={10} />}
-                            {b.label}
-                          </span>
-                        ))}
-                        {a.raw_format === "remote" && <span className="pill">Summary</span>}
-                        {a.raw_format === "streams" && <span className="pill accent">Streams</span>}
-                        {a.uploaded_intervals && <span className="pill ok">Intervals</span>}
-                        {a.uploaded_smashrun && <span className="pill ok">Smashrun</span>}
-                      </div>
+                      <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {a.name}
+                      </strong>
+                      {hasPr && (
+                        <Trophy
+                          size={13}
+                          className="pr-icon-gold"
+                          aria-label={badges.map((b) => b.label).join(", ")}
+                        />
+                      )}
                     </div>
                     <span className="muted tabular">
                       {formatDate(a.started_at)} · {formatDistance(a.distance_m, settings.units)} ·{" "}
@@ -2292,7 +2094,8 @@ export default function App() {
                       {a.avg_hr ? ` · ${a.avg_hr} bpm` : ""}
                     </span>
                   </button>
-                ))}
+                  );
+                })}
               </div>
 
               <div className="card split-detail-sticky">
@@ -2320,6 +2123,8 @@ export default function App() {
                         </div>
                         <span className="muted">
                           {formatDate(selectedActivity.started_at)} · {selectedActivity.sport}
+                          {selectedActivity.uploaded_intervals ? " · Intervals" : ""}
+                          {selectedActivity.uploaded_smashrun ? " · Smashrun" : ""}
                         </span>
                         {(personalRecords?.activity_badges[selectedActivity.id] ?? []).length > 0 && (
                           <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 6 }}>
@@ -2363,193 +2168,54 @@ export default function App() {
                         )}
                       </div>
                       <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
-                        {isRunningSport(selectedActivity.sport) && (
-                          <button
-                            type="button"
-                            className={`btn sm${selectedActivity.exclude_from_pr ? " warn" : ""}`}
-                            title={
-                              selectedActivity.exclude_from_pr
-                                ? "Include this activity in Personal Records again"
-                                : "Exclude this activity from Personal Records (e.g. bad GPS or mis-tagged bike ride)"
-                            }
-                            onClick={async () => {
-                              const nextExcluded = !selectedActivity.exclude_from_pr;
-                              try {
-                                await invoke("set_activity_exclude_pr", {
-                                  id: selectedActivity.id,
-                                  excluded: nextExcluded,
-                                });
-                                setActivities((prev) =>
-                                  prev.map((a) =>
-                                    a.id === selectedActivity.id
-                                      ? { ...a, exclude_from_pr: nextExcluded }
-                                      : a
-                                  )
-                                );
-                                setSelectedActivity((prev) =>
-                                  prev && prev.id === selectedActivity.id
-                                    ? { ...prev, exclude_from_pr: nextExcluded }
-                                    : prev
-                                );
-                                const updatedPr = await invoke<PersonalRecordsSummary>(
-                                  "get_personal_records"
-                                );
-                                setPersonalRecords(updatedPr);
-                                showToast(
-                                  "ok",
-                                  nextExcluded
-                                    ? "Excluded from Personal Records."
-                                    : "Included in Personal Records."
-                                );
-                              } catch (e) {
-                                showToast("err", String(e));
-                              }
-                            }}
-                          >
-                            {selectedActivity.exclude_from_pr ? "PR Excluded" : "Exclude PR"}
-                          </button>
-                        )}
-                        {selectedActivity.uploaded_smashrun && (
-                          <button
-                            type="button"
-                            className="btn sm"
-                            title="Open deeper analysis on Smashrun"
-                            onClick={() => {
-                              invoke("open_activity_external", {
-                                activityId: selectedActivity.id,
-                                provider: "smashrun",
-                              }).catch((e) => showToast("err", String(e)));
-                            }}
-                          >
-                            Smashrun <ExternalLink size={12} />
-                          </button>
-                        )}
-                        {selectedActivity.uploaded_intervals && (
-                          <button
-                            type="button"
-                            className="btn sm"
-                            title="Open deeper analysis on Intervals.icu"
-                            onClick={() => {
-                              invoke("open_activity_external", {
-                                activityId: selectedActivity.id,
-                                provider: "intervals_icu",
-                              }).catch((e) => showToast("err", String(e)));
-                            }}
-                          >
-                            Intervals <ExternalLink size={12} />
-                          </button>
-                        )}
                         {selectedActivity.raw_format !== "remote" && (
-                          <>
-                            <ActionMenu
-                              label="Upload"
-                              icon={<Upload size={13} />}
-                              size="sm"
-                              width={235}
-                            >
-                              {(close) => {
-                                const isFit = selectedActivity.raw_format === "fit";
-                                const canSmashrun =
-                                  smashrunStatus.connected &&
-                                  isFit &&
-                                  isRunningSport(selectedActivity.sport);
-                                const smashrunSub = !isRunningSport(selectedActivity.sport)
-                                  ? "Runs only"
-                                  : !smashrunStatus.connected
-                                  ? "Not connected"
-                                  : !isFit
-                                  ? "FIT only"
-                                  : selectedActivity.uploaded_smashrun
-                                  ? "Uploaded"
-                                  : "Send FIT";
-                                return (
-                                  <>
-                                    <div className="action-menu-section">Send to Service</div>
-                                    <button
-                                      type="button"
-                                      className="action-menu-item"
-                                      disabled={!hasKey || !isFit}
-                                      onClick={() => {
-                                        close();
-                                        handleUploadIntervals();
-                                      }}
-                                    >
-                                      <span className="action-menu-item-main">Intervals.icu</span>
-                                      <span className="action-menu-sub">
-                                        {!hasKey
-                                          ? "Not connected"
-                                          : !isFit
-                                          ? "FIT only"
-                                          : selectedActivity.uploaded_intervals
-                                          ? "Uploaded"
-                                          : "Send FIT"}
-                                      </span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="action-menu-item"
-                                      disabled={!canSmashrun}
-                                      onClick={() => {
-                                        close();
-                                        handleUploadSmashrun();
-                                      }}
-                                    >
-                                      <span className="action-menu-item-main">Smashrun</span>
-                                      <span className="action-menu-sub">{smashrunSub}</span>
-                                    </button>
-                                  </>
-                                );
-                              }}
-                            </ActionMenu>
-
-                            <ActionMenu
-                              label="Export"
-                              icon={<Download size={13} />}
-                              size="sm"
-                              width={200}
-                            >
-                              {(close) => (
-                                <>
-                                  <div className="action-menu-section">Save Copy</div>
-                                  {selectedActivity.raw_format === "fit" && (
-                                    <button
-                                      type="button"
-                                      className="action-menu-item"
-                                      onClick={() => {
-                                        close();
-                                        handleExportActivity("fit");
-                                      }}
-                                    >
-                                      <span className="action-menu-item-main">Original FIT</span>
-                                      <span className="action-menu-sub">.fit</span>
-                                    </button>
-                                  )}
+                          <ActionMenu
+                            label="Export"
+                            icon={<Download size={13} />}
+                            size="sm"
+                            width={200}
+                          >
+                            {(close) => (
+                              <>
+                                <div className="action-menu-section">Save Copy</div>
+                                {selectedActivity.raw_format === "fit" && (
                                   <button
                                     type="button"
                                     className="action-menu-item"
                                     onClick={() => {
                                       close();
-                                      handleExportActivity("gpx");
+                                      handleExportActivity("fit");
                                     }}
                                   >
-                                    <span className="action-menu-item-main">GPX Track</span>
-                                    <span className="action-menu-sub">.gpx</span>
+                                    <span className="action-menu-item-main">Original FIT</span>
+                                    <span className="action-menu-sub">.fit</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    className="action-menu-item"
-                                    onClick={() => {
-                                      close();
-                                      handleExportActivity("tcx");
-                                    }}
-                                  >
-                                    <span className="action-menu-item-main">TCX Activity</span>
-                                    <span className="action-menu-sub">.tcx</span>
-                                  </button>
-                                </>
-                              )}
-                            </ActionMenu>
-                          </>
+                                )}
+                                <button
+                                  type="button"
+                                  className="action-menu-item"
+                                  onClick={() => {
+                                    close();
+                                    handleExportActivity("gpx");
+                                  }}
+                                >
+                                  <span className="action-menu-item-main">GPX Track</span>
+                                  <span className="action-menu-sub">.gpx</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="action-menu-item"
+                                  onClick={() => {
+                                    close();
+                                    handleExportActivity("tcx");
+                                  }}
+                                >
+                                  <span className="action-menu-item-main">TCX Activity</span>
+                                  <span className="action-menu-sub">.tcx</span>
+                                </button>
+                              </>
+                            )}
+                          </ActionMenu>
                         )}
                         {confirmDeleteId === selectedActivity.id ? (
                           <>
@@ -2565,13 +2231,151 @@ export default function App() {
                             </button>
                           </>
                         ) : (
-                          <button
-                            className="btn sm"
-                            aria-label="Delete activity"
-                            onClick={() => setConfirmDeleteId(selectedActivity.id)}
+                          <ActionMenu
+                            label="More"
+                            icon={<MoreHorizontal size={14} />}
+                            size="sm"
+                            width={225}
                           >
-                            <Trash2 size={13} /> Delete
-                          </button>
+                            {(close) => {
+                              const isFit = selectedActivity.raw_format === "fit";
+                              const canSmashrun =
+                                smashrunStatus.connected &&
+                                isFit &&
+                                isRunningSport(selectedActivity.sport);
+                              return (
+                                <>
+                                  {selectedActivity.raw_format !== "remote" && (
+                                    <>
+                                      <div className="action-menu-section">Upload</div>
+                                      <button
+                                        type="button"
+                                        className="action-menu-item"
+                                        disabled={!hasKey || !isFit}
+                                        onClick={() => {
+                                          close();
+                                          handleUploadIntervals();
+                                        }}
+                                      >
+                                        <span className="action-menu-item-main">Intervals.icu</span>
+                                        <span className="action-menu-sub">
+                                          {!hasKey ? "Off" : selectedActivity.uploaded_intervals ? "Sent" : "Send"}
+                                        </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="action-menu-item"
+                                        disabled={!canSmashrun}
+                                        onClick={() => {
+                                          close();
+                                          handleUploadSmashrun();
+                                        }}
+                                      >
+                                        <span className="action-menu-item-main">Smashrun</span>
+                                        <span className="action-menu-sub">
+                                          {!smashrunStatus.connected ? "Off" : selectedActivity.uploaded_smashrun ? "Sent" : "Send"}
+                                        </span>
+                                      </button>
+                                    </>
+                                  )}
+                                  {(selectedActivity.uploaded_smashrun || selectedActivity.uploaded_intervals) && (
+                                    <div className="action-menu-section">View Online</div>
+                                  )}
+                                  {selectedActivity.uploaded_smashrun && (
+                                    <button
+                                      type="button"
+                                      className="action-menu-item"
+                                      onClick={() => {
+                                        close();
+                                        invoke("open_activity_external", {
+                                          activityId: selectedActivity.id,
+                                          provider: "smashrun",
+                                        }).catch((e) => showToast("err", String(e)));
+                                      }}
+                                    >
+                                      <span className="action-menu-item-main">Open on Smashrun</span>
+                                      <ExternalLink size={12} />
+                                    </button>
+                                  )}
+                                  {selectedActivity.uploaded_intervals && (
+                                    <button
+                                      type="button"
+                                      className="action-menu-item"
+                                      onClick={() => {
+                                        close();
+                                        invoke("open_activity_external", {
+                                          activityId: selectedActivity.id,
+                                          provider: "intervals_icu",
+                                        }).catch((e) => showToast("err", String(e)));
+                                      }}
+                                    >
+                                      <span className="action-menu-item-main">Open on Intervals.icu</span>
+                                      <ExternalLink size={12} />
+                                    </button>
+                                  )}
+                                  <div className="action-menu-section">Actions</div>
+                                  {isRunningSport(selectedActivity.sport) && (
+                                    <button
+                                      type="button"
+                                      className="action-menu-item"
+                                      onClick={async () => {
+                                        close();
+                                        const nextExcluded = !selectedActivity.exclude_from_pr;
+                                        try {
+                                          await invoke("set_activity_exclude_pr", {
+                                            id: selectedActivity.id,
+                                            excluded: nextExcluded,
+                                          });
+                                          setActivities((prev) =>
+                                            prev.map((a) =>
+                                              a.id === selectedActivity.id
+                                                ? { ...a, exclude_from_pr: nextExcluded }
+                                                : a
+                                            )
+                                          );
+                                          setSelectedActivity((prev) =>
+                                            prev && prev.id === selectedActivity.id
+                                              ? { ...prev, exclude_from_pr: nextExcluded }
+                                              : prev
+                                          );
+                                          const updatedPr = await invoke<PersonalRecordsSummary>(
+                                            "get_personal_records"
+                                          );
+                                          setPersonalRecords(updatedPr);
+                                          showToast(
+                                            "ok",
+                                            nextExcluded
+                                              ? "Excluded from Personal Records."
+                                              : "Included in Personal Records."
+                                          );
+                                        } catch (e) {
+                                          showToast("err", String(e));
+                                        }
+                                      }}
+                                    >
+                                      <span className="action-menu-item-main">
+                                        {selectedActivity.exclude_from_pr
+                                          ? "Include in PRs"
+                                          : "Exclude from PRs"}
+                                      </span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="action-menu-item"
+                                    style={{ color: "var(--err-text)" }}
+                                    onClick={() => {
+                                      close();
+                                      setConfirmDeleteId(selectedActivity.id);
+                                    }}
+                                  >
+                                    <span className="action-menu-item-main">Delete Activity</span>
+                                    <Trash2 size={12} />
+                                  </button>
+                                </>
+                              );
+                            }}
+                          </ActionMenu>
                         )}
                       </div>
                     </div>
@@ -2829,113 +2633,7 @@ export default function App() {
               </div>
             </div>
 
-            {activities.length > 0 && (
-              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div className="collapsible-head">
-                  <button
-                    type="button"
-                    className="collapsible-toggle"
-                    onClick={() => setPrOpen((o) => !o)}
-                    aria-expanded={prOpen}
-                  >
-                    {prOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    <strong>Personal Records</strong>
-                    <span className="muted tabular" style={{ fontWeight: 400 }}>
-                      All-Time &amp; {personalRecords?.year ?? new Date().getFullYear()} best efforts
-                    </span>
-                  </button>
-                </div>
-                {prOpen && (
-                  <PersonalRecordsCard
-                    records={personalRecords}
-                    loading={loadingPr}
-                    units={settings.units}
-                    onOpenRecord={handleOpenPrRecord}
-                  />
-                )}
-              </div>
-            )}
-
-            {activities.length > 0 && (
-              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div className="collapsible-head">
-                  <button
-                    type="button"
-                    className="collapsible-toggle"
-                    onClick={() => setZoneSummaryOpen((o) => !o)}
-                    aria-expanded={zoneSummaryOpen}
-                  >
-                    {zoneSummaryOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    <strong>Zone Distribution</strong>
-                    <span className="muted tabular" style={{ fontWeight: 400 }}>
-                      {zoneSummaryMode === "hr"
-                        ? `${aggregateZones?.hr_activity_count ?? 0} HR activities`
-                        : `${aggregateZones?.pace_activity_count ?? 0} running activities`}
-                      {" · "}past {zoneDaysBack}d
-                    </span>
-                  </button>
-                  {zoneSummaryOpen && (
-                    <div className="row" style={{ gap: 6 }}>
-                      <div className="tabs">
-                        {([7, 30, 90] as const).map((d) => (
-                          <button
-                            key={d}
-                            className={`tab ${zoneDaysBack === d ? "active" : ""}`}
-                            onClick={() => setZoneDaysBack(d)}
-                          >
-                            {d}d
-                          </button>
-                        ))}
-                      </div>
-                      <div className="tabs">
-                        <button
-                          className={`tab ${zoneSummaryMode === "hr" ? "active" : ""}`}
-                          onClick={() => setZoneSummaryMode("hr")}
-                        >
-                          HR
-                        </button>
-                        <button
-                          className={`tab ${zoneSummaryMode === "pace" ? "active" : ""}`}
-                          onClick={() => setZoneSummaryMode("pace")}
-                        >
-                          Pace
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {zoneSummaryOpen && (
-                  <ZoneDistributionBars
-                    mode={zoneSummaryMode}
-                    seconds={
-                      zoneSummaryMode === "hr"
-                        ? aggregateZones?.hr_seconds ?? [0, 0, 0, 0, 0]
-                        : aggregateZones?.pace_seconds ?? [0, 0, 0, 0, 0]
-                    }
-                    zones={settings.zones}
-                    units={settings.units}
-                    showIntensitySplit
-                    emptyMessage={
-                      zoneSummaryMode === "hr"
-                        ? `No heart rate samples archived in the past ${zoneDaysBack} days.`
-                        : `No running pace samples archived in the past ${zoneDaysBack} days.`
-                    }
-                  />
-                )}
-              </div>
-            )}
           </>
-        )}
-
-        {view === "routes" && (
-          <RoutesView
-            units={settings.units}
-            theme={effectiveTheme}
-            accentHex={accentHex}
-            watchConnected={watchConnected}
-            onToast={showToast}
-          />
         )}
 
         {view === "gear" && (
@@ -2947,71 +2645,122 @@ export default function App() {
           />
         )}
 
-        {view === "blaze_apps" && (
-          <BlazeAppsView
-            apps={blazeApps}
-            selectedAppId={selectedBlazeAppId}
-            watchConnected={watchConnected}
-            checkingUpdates={checkingBlazeApps}
-            onRefresh={refreshBlazeApps}
-            onSelectApp={setSelectedBlazeAppId}
-            onToast={showToast}
-          />
-        )}
-
-        {view === "apps" && (
-          <>
-            {!selectedAppId || watchApps.length === 0 ? (
-              <div className="card empty-state" style={{ padding: 36 }}>
-                <LayoutGrid size={32} className="muted" />
-                <strong>No watch companion apps synced yet</strong>
-                <p className="muted" style={{ maxWidth: 460 }}>
-                  Any UNA Watch utility or activity app that writes a{" "}
-                  <code>blaze_manifest.json</code> (via <code>una-app-kit</code>&apos;s{" "}
-                  <code>BlazeBridge</code>) automatically appears here with long-term trends,
-                  KPIs, and CSV/JSON exports after you sync.
-                </p>
-                <button
-                  className="btn primary"
-                  disabled={!watchConnected || syncing}
-                  onClick={handleSync}
-                >
-                  <RefreshCw size={14} className={syncing ? "spin" : ""} />
-                  {watchConnected ? "Sync Watch Now" : "Connect Watch to Sync"}
-                </button>
-              </div>
-            ) : loadingAppDashboard || !appDashboard ? (
-              <div className="card muted">Loading app dashboard...</div>
-            ) : (
-              <AppDashboard
-                data={appDashboard}
-                daysBack={appDaysBack}
-                onChangeDaysBack={setAppDaysBack}
-                theme={effectiveTheme}
-                accentHex={accentHex}
-                watchConnected={watchConnected}
-                onToast={showToast}
-              />
-            )}
-          </>
-        )}
-
-        {view === "devtools" && (
+        {view === "watch" && (
           <>
             <div className="page-header">
               <div>
-                <h2>Dev Tools</h2>
-                <p>USB serial console tools (requires Settings &gt; Device &gt; Developer = On).</p>
-              </div>
-              <div className="row">
-                <button className="btn" onClick={handleInstallUapp}>
-                  <Upload size={14} /> Sideload .uapp
-                </button>
-                <button className="btn primary" onClick={refreshDevTools}>
-                  <RefreshCw size={14} /> Query Watch
-                </button>
+                <h2>Watch</h2>
+                <p>App Integrations, Blaze Apps, and device management.</p>
               </div>
             </div>
+            <div className="tabs">
+              <button
+                type="button"
+                className={`tab ${watchSubTab === "integrations" ? "active" : ""}`}
+                onClick={() => setWatchSubTab("integrations")}
+              >
+                App Integrations
+                {watchApps.length > 0 ? ` (${watchApps.length})` : ""}
+              </button>
+              <button
+                type="button"
+                className={`tab ${watchSubTab === "blaze_apps" ? "active" : ""}`}
+                onClick={() => setWatchSubTab("blaze_apps")}
+              >
+                Blaze Apps
+              </button>
+              {devMode && (
+                <button
+                  type="button"
+                  className={`tab ${watchSubTab === "devtools" ? "active" : ""}`}
+                  onClick={() => {
+                    setWatchSubTab("devtools");
+                    if (status.usb_serial_available) refreshDevTools();
+                  }}
+                >
+                  Dev Tools
+                </button>
+              )}
+            </div>
+
+            {watchSubTab === "blaze_apps" && (
+              <BlazeAppsView
+                apps={blazeApps}
+                selectedAppId={selectedBlazeAppId}
+                watchConnected={watchConnected}
+                checkingUpdates={checkingBlazeApps}
+                onRefresh={refreshBlazeApps}
+                onSelectApp={setSelectedBlazeAppId}
+                onToast={showToast}
+              />
+            )}
+
+            {watchSubTab === "integrations" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {watchApps.length > 1 && (
+                  <div className="tabs">
+                    {watchApps.map((app) => (
+                      <button
+                        key={app.app_id}
+                        type="button"
+                        className={`tab ${selectedAppId === app.app_id ? "active" : ""}`}
+                        onClick={() => setSelectedAppId(app.app_id)}
+                      >
+                        {app.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {!selectedAppId || watchApps.length === 0 ? (
+                  <div className="card empty-state" style={{ padding: 36 }}>
+                    <LayoutGrid size={32} className="muted" />
+                    <strong>No watch companion apps synced yet</strong>
+                    <p className="muted" style={{ maxWidth: 460 }}>
+                      Any UNA Watch utility or activity app that writes a{" "}
+                      <code>blaze_manifest.json</code> (via <code>una-app-kit</code>&apos;s{" "}
+                      <code>BlazeBridge</code>) automatically appears here with long-term trends,
+                      KPIs, and CSV/JSON exports after you sync.
+                    </p>
+                    <button
+                      className="btn primary"
+                      disabled={!watchConnected || syncing}
+                      onClick={handleSync}
+                    >
+                      <RefreshCw size={14} className={syncing ? "spin" : ""} />
+                      {watchConnected ? "Sync Watch Now" : "Connect Watch to Sync"}
+                    </button>
+                  </div>
+                ) : loadingAppDashboard || !appDashboard ? (
+                  <div className="card muted">Loading app dashboard...</div>
+                ) : (
+                  <AppDashboard
+                    data={appDashboard}
+                    daysBack={appDaysBack}
+                    onChangeDaysBack={setAppDaysBack}
+                    theme={effectiveTheme}
+                    accentHex={accentHex}
+                    watchConnected={watchConnected}
+                    onToast={showToast}
+                  />
+                )}
+              </div>
+            )}
+
+            {devMode && watchSubTab === "devtools" && (
+              <>
+                <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    USB serial console tools (requires watch Settings &gt; Device &gt; Developer = On).
+                  </span>
+                  <div className="row">
+                    <button className="btn sm" onClick={handleInstallUapp}>
+                      <Upload size={13} /> Sideload .uapp
+                    </button>
+                    <button className="btn primary sm" onClick={refreshDevTools}>
+                      <RefreshCw size={13} /> Query Watch
+                    </button>
+                  </div>
+                </div>
 
             {devInfo && (
               <div className="banner ok tabular">
@@ -3176,6 +2925,8 @@ export default function App() {
             </div>
           </>
         )}
+        </>
+        )}
 
         {view === "settings" && (
           <>
@@ -3183,6 +2934,25 @@ export default function App() {
               <div>
                 <h2>Settings</h2>
                 <p>Appearance, automation, training providers, and display preferences.</p>
+              </div>
+            </div>
+
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <h3 style={{ margin: 0 }}>Developer Mode</h3>
+                  <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                    Show Dev Tools (serial console, RAM/stack monitor, raw .uapp sideloading) under Watch.
+                  </p>
+                </div>
+                <label className="dash-check-label" style={{ fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    checked={devMode}
+                    onChange={(e) => toggleDevMode(e.target.checked)}
+                  />
+                  <span>{devMode ? "Enabled" : "Off"}</span>
+                </label>
               </div>
             </div>
 

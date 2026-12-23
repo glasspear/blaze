@@ -423,17 +423,15 @@ html, body, #root {
 .activity-extras-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 2px 0;
 }
 
 .activity-extra-chip {
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  align-items: baseline;
+  gap: 5px;
   font-size: 12px;
 }
 

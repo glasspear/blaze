@@ -27,7 +27,7 @@ export const DEFAULT_DASHBOARD_PREFS: DashboardPrefs = {
   showUpcomingWorkout: true,
   showRecentActivities: true,
   showPersonalRecords: true,
-  showZones: false,
+  showZones: true,
   showGear: false,
   showRoutes: false,
   enabledWatchAppIds: [],
