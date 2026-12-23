@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod everfit;
 pub mod ingest;
 pub mod manifest;
 pub mod query;
@@ -9,6 +10,10 @@ pub use catalog::{
     load_merged_catalog, parse_uapp_version, resolve_blaze_update_manifest_url, resolve_local_uapp,
     upsert_custom_app, write_uapp_to_transport, AppCatalogEntry, CatalogAppView,
     BLAZE_STABLE_UPDATER_URL,
+};
+pub use everfit::{
+    everfit_to_fit_training_program, parse_everfit_pdf_bytes, parse_everfit_text,
+    EverfitParsedWorkout,
 };
 pub use ingest::{sync_watch_apps, AppSyncReport};
 pub use manifest::{

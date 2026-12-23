@@ -314,6 +314,13 @@ export interface RoutineSyncReport {
   removed: boolean;
 }
 
+export interface EverfitParsedWorkout {
+  name: string;
+  equipment: string[];
+  nodes: RoutineNode[];
+  warnings: string[];
+}
+
 export interface BlazeAppManifest {
   schema_version: number;
   app_id: string;

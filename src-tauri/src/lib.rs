@@ -5,13 +5,15 @@ use std::time::Duration;
 
 use blaze_core::apps::{
     custom_apps_path as core_custom_apps_path, delete_custom_app as core_delete_custom_app,
-    export_stream_csv, export_stream_json, get_app_dashboard as core_get_app_dashboard,
-    inspect_catalog as core_inspect_catalog, install_catalog_app as core_install_catalog_app,
+    everfit_to_fit_training_program, export_stream_csv, export_stream_json,
+    get_app_dashboard as core_get_app_dashboard, inspect_catalog as core_inspect_catalog,
+    install_catalog_app as core_install_catalog_app,
     list_calendar_app_badges as core_list_calendar_app_badges,
-    list_watch_apps as core_list_watch_apps, resolve_blaze_update_manifest_url,
-    sync_app_routines_to_watch as core_sync_app_routines,
+    list_watch_apps as core_list_watch_apps, parse_everfit_pdf_bytes, parse_everfit_text,
+    resolve_blaze_update_manifest_url, sync_app_routines_to_watch as core_sync_app_routines,
     upsert_custom_app as core_upsert_custom_app, AppCatalogEntry, AppDashboardData,
-    CalendarAppBadge, CatalogAppView, RoutineSyncReport, SavedAppRoutine, WatchAppSummary,
+    CalendarAppBadge, CatalogAppView, EverfitParsedWorkout, RoutineSyncReport, SavedAppRoutine,
+    WatchAppSummary,
 };
 use blaze_core::archive::{
     import_from_path_with_progress, ActivitySummary, AggregateZoneDistribution, AppSettings,
@@ -1451,6 +1453,53 @@ fn sync_app_routines(
 }
 
 #[tauri::command]
+fn import_everfit_pdf(file_path: String) -> Result<EverfitParsedWorkout, String> {
+    let bytes = std::fs::read(&file_path).map_err(|e| e.to_string())?;
+    parse_everfit_pdf_bytes(&bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn parse_everfit_workout_text(raw_text: String) -> Result<EverfitParsedWorkout, String> {
+    parse_everfit_text(&raw_text).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn push_everfit_as_training_fit(
+    state: State<'_, AppState>,
+    parsed: EverfitParsedWorkout,
+    scheduled_date: Option<String>,
+) -> Result<String, String> {
+    let program = everfit_to_fit_training_program(&parsed);
+    validate_program(&program).map_err(|e| e.to_string())?;
+    let bytes = encode_workout(&program).map_err(|e| e.to_string())?;
+    let slug: String = parsed
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .chars()
+        .take(40)
+        .collect();
+    let fname = if slug.is_empty() {
+        "everfit_strength.fit".to_string()
+    } else {
+        format!("{slug}.fit")
+    };
+    let date = scheduled_date
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+    let transport = active_transport(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        push_local_workout_fit(transport.as_ref(), &bytes, &fname, date)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn list_blaze_apps(
     check_github: bool,
     state: State<'_, AppState>,
@@ -1718,6 +1767,9 @@ pub fn run() {
             set_app_routine_active,
             delete_app_routine,
             sync_app_routines,
+            import_everfit_pdf,
+            parse_everfit_workout_text,
+            push_everfit_as_training_fit,
             list_blaze_apps,
             install_blaze_app,
             save_custom_blaze_app,

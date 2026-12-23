@@ -42,6 +42,7 @@ import { AppDashboard } from "./components/AppDashboard";
 import { BlazeAppsView } from "./components/BlazeAppsView";
 import { BlazeLogo } from "./components/BlazeLogo";
 import { DashboardView } from "./components/DashboardView";
+import { EverfitImportModal } from "./components/EverfitImportModal";
 import { GearView } from "./components/GearView";
 import { PersonalRecordsCard } from "./components/PersonalRecordsCard";
 import { RouteMap } from "./components/RouteMap";
@@ -232,6 +233,7 @@ export default function App() {
   const [selectedWorkout, setSelectedWorkout] = useState<WatchWorkoutItem | null>(null);
   const [routineApps, setRoutineApps] = useState<AppDashboardData[]>([]);
   const [selectedRoutineAppId, setSelectedRoutineAppId] = useState<string | null>(null);
+  const [everfitOpen, setEverfitOpen] = useState(false);
 
   // Activities state
   const [activities, setActivities] = useState<ActivitySummary[]>([]);
@@ -1588,6 +1590,12 @@ export default function App() {
               <div className="row">
                 <button
                   className="btn"
+                  onClick={() => setEverfitOpen(true)}
+                >
+                  <Upload size={14} /> Import Everfit
+                </button>
+                <button
+                  className="btn"
                   disabled={!hasKey}
                   onClick={handlePreviewIntervals}
                 >
@@ -1609,6 +1617,19 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            {everfitOpen && (
+              <EverfitImportModal
+                watchConnected={watchConnected}
+                routineApps={routineApps}
+                onClose={() => setEverfitOpen(false)}
+                onPushed={() => {
+                  void refreshWorkouts();
+                  setWorkoutTab("upcoming");
+                }}
+                onToast={showToast}
+              />
+            )}
 
             {syncReport && (
               <div className="banner banner-dismissible ok tabular">
