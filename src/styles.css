@@ -536,6 +536,10 @@ html, body, #root {
   gap: 18px;
 }
 
+.main > * {
+  flex-shrink: 0;
+}
+
 .page-header {
   display: flex;
   align-items: center;
@@ -670,7 +674,8 @@ html, body, #root {
   display: grid;
   grid-template-columns: 360px 1fr;
   gap: 16px;
-  min-height: 0;
+  flex-shrink: 0;
+  align-items: start;
 }
 
 .list {
