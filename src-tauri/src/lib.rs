@@ -9,8 +9,9 @@ use blaze_core::apps::{
     inspect_catalog as core_inspect_catalog, install_catalog_app as core_install_catalog_app,
     list_calendar_app_badges as core_list_calendar_app_badges,
     list_watch_apps as core_list_watch_apps, resolve_blaze_update_manifest_url,
+    sync_app_routines_to_watch as core_sync_app_routines,
     upsert_custom_app as core_upsert_custom_app, AppCatalogEntry, AppDashboardData,
-    CalendarAppBadge, CatalogAppView, WatchAppSummary,
+    CalendarAppBadge, CatalogAppView, RoutineSyncReport, SavedAppRoutine, WatchAppSummary,
 };
 use blaze_core::archive::{
     import_from_path_with_progress, ActivitySummary, AggregateZoneDistribution, AppSettings,
@@ -1315,6 +1316,75 @@ fn sync_routes_now(state: State<'_, AppState>) -> Result<RouteSyncReport, String
 }
 
 #[tauri::command]
+fn list_app_routines(
+    app_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SavedAppRoutine>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.list_app_routines(&app_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_app_routine(
+    routine: SavedAppRoutine,
+    state: State<'_, AppState>,
+) -> Result<SavedAppRoutine, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let (manifest, _) = store
+        .get_watch_app_manifest_and_dir(&routine.app_id)
+        .map_err(|e| e.to_string())?;
+    let max_active = manifest
+        .routine_builder
+        .map(|rb| rb.max_routines)
+        .unwrap_or(1);
+    store
+        .save_app_routine(&routine, max_active)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_app_routine_active(
+    app_id: String,
+    routine_id: String,
+    active: bool,
+    state: State<'_, AppState>,
+) -> Result<Vec<SavedAppRoutine>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let (manifest, _) = store
+        .get_watch_app_manifest_and_dir(&app_id)
+        .map_err(|e| e.to_string())?;
+    let max_active = manifest
+        .routine_builder
+        .map(|rb| rb.max_routines)
+        .unwrap_or(1);
+    store
+        .set_app_routine_active(&app_id, &routine_id, active, max_active)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_app_routine(
+    app_id: String,
+    routine_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .delete_app_routine(&app_id, &routine_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn sync_app_routines(
+    app_id: String,
+    state: State<'_, AppState>,
+) -> Result<RoutineSyncReport, String> {
+    let transport = active_transport(&state)?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    core_sync_app_routines(&store, transport.as_ref(), &app_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn list_blaze_apps(
     check_github: bool,
     state: State<'_, AppState>,
@@ -1574,6 +1644,11 @@ pub fn run() {
             set_route_sync,
             delete_route,
             sync_routes_now,
+            list_app_routines,
+            save_app_routine,
+            set_app_routine_active,
+            delete_app_routine,
+            sync_app_routines,
             list_blaze_apps,
             install_blaze_app,
             save_custom_blaze_app,

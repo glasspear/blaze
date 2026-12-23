@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{BlazeError, Result};
 
-pub const MAX_MANIFEST_BYTES: usize = 32 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_SNAPSHOT_BYTES: usize = 64 * 1024;
 pub const MAX_STREAM_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_LINE_BYTES: usize = 4 * 1024;
@@ -160,6 +160,62 @@ fn default_mid() -> f64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineCatalogItem {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub default_duration_s: Option<u32>,
+    #[serde(default)]
+    pub default_sets: Option<u32>,
+    #[serde(default)]
+    pub default_reps: Option<u32>,
+    #[serde(default)]
+    pub default_rest_s: Option<u32>,
+    #[serde(default)]
+    pub bilateral: bool,
+}
+
+fn default_output_format() -> String {
+    "routines_v1".into()
+}
+fn default_max_routines() -> usize {
+    1
+}
+fn default_max_items_per_routine() -> usize {
+    20
+}
+fn default_max_bytes() -> usize {
+    4096
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineBuilderSpec {
+    pub output_path: String,
+    #[serde(default = "default_output_format")]
+    pub output_format: String,
+    #[serde(default = "default_max_routines")]
+    pub max_routines: usize,
+    #[serde(default = "default_max_items_per_routine")]
+    pub max_items_per_routine: usize,
+    #[serde(default = "default_max_bytes")]
+    pub max_bytes: usize,
+    #[serde(default)]
+    pub min_duration_s: Option<u32>,
+    #[serde(default)]
+    pub max_duration_s: Option<u32>,
+    #[serde(default)]
+    pub allow_custom_items: bool,
+    #[serde(default)]
+    pub allow_repeat_blocks: bool,
+    #[serde(default)]
+    pub step_fields: Vec<String>,
+    #[serde(default)]
+    pub catalog: Vec<RoutineCatalogItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlazeAppManifest {
     pub schema_version: u32,
     pub app_id: String,
@@ -169,8 +225,12 @@ pub struct BlazeAppManifest {
     pub icon: String,
     #[serde(default = "default_accent")]
     pub accent: String,
+    #[serde(default)]
     pub streams: Vec<StreamSpec>,
+    #[serde(default)]
     pub widgets: Vec<WidgetSpec>,
+    #[serde(default)]
+    pub routine_builder: Option<RoutineBuilderSpec>,
 }
 
 fn default_icon() -> String {
@@ -253,7 +313,7 @@ impl BlazeAppManifest {
         }
 
         let mut manifest: Self = serde_json::from_slice(raw)?;
-        if manifest.schema_version != 1 {
+        if manifest.schema_version != 1 && manifest.schema_version != 2 {
             return Err(BlazeError::InvalidPath(format!(
                 "Unsupported Blaze app schema_version: {}",
                 manifest.schema_version
@@ -278,15 +338,55 @@ impl BlazeAppManifest {
                 manifest.category
             )));
         }
-        if manifest.streams.is_empty() || manifest.streams.len() > MAX_STREAMS {
+        let has_routine_builder = manifest.routine_builder.is_some();
+        if (!has_routine_builder && manifest.streams.is_empty())
+            || manifest.streams.len() > MAX_STREAMS
+        {
             return Err(BlazeError::InvalidPath(format!(
                 "Manifest streams must contain 1..={MAX_STREAMS} entries"
             )));
         }
-        if manifest.widgets.is_empty() || manifest.widgets.len() > MAX_WIDGETS {
+        if (!has_routine_builder && manifest.widgets.is_empty())
+            || manifest.widgets.len() > MAX_WIDGETS
+        {
             return Err(BlazeError::InvalidPath(format!(
                 "Manifest widgets must contain 1..={MAX_WIDGETS} entries"
             )));
+        }
+
+        if let Some(ref rb) = manifest.routine_builder {
+            validate_and_resolve_stream_path(app_dir, &rb.output_path)?;
+            if rb.output_format != "flat_items_id_sec" && rb.output_format != "routines_v1" {
+                return Err(BlazeError::InvalidPath(format!(
+                    "Unsupported routine_builder output_format: {}",
+                    rb.output_format
+                )));
+            }
+            if !(1..=32).contains(&rb.max_routines) {
+                return Err(BlazeError::InvalidPath(
+                    "routine_builder.max_routines must be in 1..=32".into(),
+                ));
+            }
+            if !(1..=100).contains(&rb.max_items_per_routine) {
+                return Err(BlazeError::InvalidPath(
+                    "routine_builder.max_items_per_routine must be in 1..=100".into(),
+                ));
+            }
+            if !(64..=65536).contains(&rb.max_bytes) {
+                return Err(BlazeError::InvalidPath(
+                    "routine_builder.max_bytes must be in 64..=65536".into(),
+                ));
+            }
+            if rb.catalog.len() > 256 {
+                return Err(BlazeError::InvalidPath(
+                    "routine_builder.catalog exceeds 256 entries".into(),
+                ));
+            }
+            if rb.catalog.is_empty() && !rb.allow_custom_items {
+                return Err(BlazeError::InvalidPath(
+                    "routine_builder must provide catalog items or allow_custom_items".into(),
+                ));
+            }
         }
 
         let mut stream_ids = HashSet::new();

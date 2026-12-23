@@ -369,6 +369,17 @@ impl ArchiveStore {
                 end_tp_idx INTEGER NOT NULL,
                 PRIMARY KEY (activity_id, kind)
             );
+            CREATE TABLE IF NOT EXISTS app_routines (
+                id TEXT PRIMARY KEY,
+                app_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                nodes_json TEXT NOT NULL,
+                active_on_watch INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_app_routines_app_id
+                ON app_routines (app_id, sort_order, updated_at);
             CREATE TABLE IF NOT EXISTS routes (
                 id TEXT PRIMARY KEY,
                 slug TEXT NOT NULL UNIQUE,
@@ -2658,5 +2669,159 @@ impl ArchiveStore {
             }
         }
         Ok(out)
+    }
+
+    // --- App Routine Builder Library (#48) -----------------------------------
+
+    pub fn get_watch_app_manifest_and_dir(
+        &self,
+        app_id: &str,
+    ) -> Result<(crate::apps::BlazeAppManifest, String)> {
+        let row = self.get_watch_app(app_id)?.ok_or_else(|| {
+            crate::error::BlazeError::NotFound(format!("Watch app '{app_id}' not found"))
+        })?;
+        let manifest: crate::apps::BlazeAppManifest = serde_json::from_str(&row.manifest_json)?;
+        Ok((manifest, row.dir_name))
+    }
+
+    pub fn list_app_routines(&self, app_id: &str) -> Result<Vec<crate::apps::SavedAppRoutine>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, app_id, name, nodes_json, active_on_watch, sort_order, updated_at
+             FROM app_routines
+             WHERE app_id = ?1
+             ORDER BY active_on_watch DESC, sort_order ASC, updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![app_id], |r| {
+                let nodes_json: String = r.get(3)?;
+                let nodes: Vec<crate::apps::RoutineNode> =
+                    serde_json::from_str(&nodes_json).unwrap_or_default();
+                Ok(crate::apps::SavedAppRoutine {
+                    id: r.get(0)?,
+                    app_id: r.get(1)?,
+                    name: r.get(2)?,
+                    nodes,
+                    active_on_watch: r.get::<_, i64>(4)? != 0,
+                    sort_order: r.get(5)?,
+                    updated_at: r.get(6)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn save_app_routine(
+        &self,
+        routine: &crate::apps::SavedAppRoutine,
+        max_active: usize,
+    ) -> Result<crate::apps::SavedAppRoutine> {
+        let name = routine.name.trim();
+        if name.is_empty() {
+            return Err(crate::error::BlazeError::InvalidPath(
+                "Routine name must not be empty".into(),
+            ));
+        }
+        let id = if routine.id.trim().is_empty() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            routine.id.trim().to_string()
+        };
+        let nodes_json = serde_json::to_string(&routine.nodes)?;
+        let now = Utc::now().to_rfc3339();
+
+        if routine.active_on_watch {
+            if max_active <= 1 {
+                self.conn.execute(
+                    "UPDATE app_routines SET active_on_watch = 0 WHERE app_id = ?1 AND id != ?2",
+                    params![routine.app_id, id],
+                )?;
+            } else {
+                let active_count: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM app_routines
+                     WHERE app_id = ?1 AND active_on_watch = 1 AND id != ?2",
+                    params![routine.app_id, id],
+                    |r| r.get(0),
+                )?;
+                if active_count as usize >= max_active {
+                    return Err(crate::error::BlazeError::InvalidPath(format!(
+                        "Watch already has {max_active} active routine(s). Disable one before enabling another."
+                    )));
+                }
+            }
+        }
+
+        self.conn.execute(
+            "INSERT INTO app_routines (id, app_id, name, nodes_json, active_on_watch, sort_order, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               nodes_json = excluded.nodes_json,
+               active_on_watch = excluded.active_on_watch,
+               sort_order = excluded.sort_order,
+               updated_at = excluded.updated_at",
+            params![
+                id,
+                routine.app_id,
+                name,
+                nodes_json,
+                if routine.active_on_watch { 1 } else { 0 },
+                routine.sort_order,
+                now,
+            ],
+        )?;
+
+        Ok(crate::apps::SavedAppRoutine {
+            id,
+            app_id: routine.app_id.clone(),
+            name: name.to_string(),
+            nodes: routine.nodes.clone(),
+            active_on_watch: routine.active_on_watch,
+            sort_order: routine.sort_order,
+            updated_at: now,
+        })
+    }
+
+    pub fn set_app_routine_active(
+        &self,
+        app_id: &str,
+        routine_id: &str,
+        active: bool,
+        max_active: usize,
+    ) -> Result<Vec<crate::apps::SavedAppRoutine>> {
+        if active {
+            if max_active <= 1 {
+                self.conn.execute(
+                    "UPDATE app_routines SET active_on_watch = 0 WHERE app_id = ?1 AND id != ?2",
+                    params![app_id, routine_id],
+                )?;
+            } else {
+                let active_count: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM app_routines
+                     WHERE app_id = ?1 AND active_on_watch = 1 AND id != ?2",
+                    params![app_id, routine_id],
+                    |r| r.get(0),
+                )?;
+                if active_count as usize >= max_active {
+                    return Err(crate::error::BlazeError::InvalidPath(format!(
+                        "Watch already has {max_active} active routine(s). Disable one first."
+                    )));
+                }
+            }
+        }
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE app_routines SET active_on_watch = ?3, updated_at = ?4
+             WHERE app_id = ?1 AND id = ?2",
+            params![app_id, routine_id, if active { 1 } else { 0 }, now],
+        )?;
+        self.list_app_routines(app_id)
+    }
+
+    pub fn delete_app_routine(&self, app_id: &str, routine_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM app_routines WHERE app_id = ?1 AND id = ?2",
+            params![app_id, routine_id],
+        )?;
+        Ok(())
     }
 }

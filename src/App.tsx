@@ -2806,6 +2806,7 @@ export default function App() {
                 onChangeDaysBack={setAppDaysBack}
                 theme={effectiveTheme}
                 accentHex={accentHex}
+                watchConnected={watchConnected}
                 onToast={showToast}
               />
             )}

@@ -1,0 +1,863 @@
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  ArrowDown,
+  ArrowUp,
+  Plus,
+  RefreshCw,
+  Repeat,
+  Save,
+  Search,
+  Trash2,
+  Watch,
+  X,
+} from "lucide-react";
+import type {
+  RoutineBuilderSpec,
+  RoutineCatalogItem,
+  RoutineNode,
+  RoutineStep,
+  RoutineSyncReport,
+  SavedAppRoutine,
+} from "../types";
+
+interface RoutineBuilderProps {
+  appId: string;
+  appName: string;
+  spec: RoutineBuilderSpec;
+  watchConnected: boolean;
+  onToast: (kind: "ok" | "err", text: string) => void;
+}
+
+function makeStepFromCatalog(spec: RoutineBuilderSpec, item: RoutineCatalogItem): RoutineStep {
+  const fields = new Set(spec.step_fields);
+  return {
+    id: item.id,
+    name: item.name,
+    duration_s: fields.has("duration_s")
+      ? item.default_duration_s ?? spec.min_duration_s ?? 30
+      : null,
+    sets: fields.has("sets") ? item.default_sets ?? 3 : null,
+    reps: fields.has("reps") ? item.default_reps ?? 10 : null,
+    rest_s: fields.has("rest_s") ? item.default_rest_s ?? 60 : null,
+    bilateral: !!item.bilateral,
+  };
+}
+
+function countSteps(nodes: RoutineNode[]): number {
+  return nodes.reduce((acc, n) => acc + (n.kind === "step" ? 1 : n.steps.length), 0);
+}
+
+function countExpandedSteps(nodes: RoutineNode[]): number {
+  return nodes.reduce(
+    (acc, n) => acc + (n.kind === "step" ? 1 : n.steps.length * Math.max(1, n.rounds)),
+    0
+  );
+}
+
+function estimateDurationSec(spec: RoutineBuilderSpec, nodes: RoutineNode[]): number {
+  const isDuration = spec.step_fields.includes("duration_s");
+  let total = 0;
+  for (const n of nodes) {
+    if (n.kind === "step") {
+      if (isDuration) {
+        total += n.step.duration_s ?? 30;
+      } else {
+        total += (n.step.sets ?? 1) * (35 + (n.step.rest_s ?? 60));
+      }
+    } else {
+      const rounds = Math.max(1, n.rounds);
+      let roundSec = 0;
+      for (const s of n.steps) {
+        roundSec += isDuration ? s.duration_s ?? 30 : 35 + (s.rest_s ?? 45);
+      }
+      total += rounds * roundSec + Math.max(0, rounds - 1) * (n.rest_between_rounds_s ?? 0);
+    }
+  }
+  return total;
+}
+
+function formatMMSS(totalSec: number): string {
+  const m = Math.floor(totalSec / 60);
+  const s = Math.floor(totalSec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function estimateSerializedBytes(spec: RoutineBuilderSpec, activeRoutines: SavedAppRoutine[]): number {
+  if (spec.output_format === "flat_items_id_sec") {
+    const r = activeRoutines[0];
+    if (!r) return 0;
+    const items: { id: number; sec: number }[] = [];
+    for (const n of r.nodes) {
+      if (n.kind === "step") {
+        items.push({ id: Number(n.step.id) || 0, sec: n.step.duration_s ?? 30 });
+      } else {
+        for (let i = 0; i < Math.max(1, n.rounds); i++) {
+          for (const s of n.steps) {
+            items.push({ id: Number(s.id) || 0, sec: s.duration_s ?? 30 });
+          }
+        }
+      }
+    }
+    return new TextEncoder().encode(JSON.stringify({ items })).length;
+  }
+  const payload = {
+    version: 1,
+    routines: activeRoutines.map((r) => ({ name: r.name, nodes: r.nodes })),
+  };
+  return new TextEncoder().encode(JSON.stringify(payload)).length;
+}
+
+function blankRoutine(appId: string, name: string, activeOnWatch: boolean): SavedAppRoutine {
+  return {
+    id: "",
+    app_id: appId,
+    name,
+    nodes: [],
+    active_on_watch: activeOnWatch,
+    sort_order: 0,
+    updated_at: "",
+  };
+}
+
+export function RoutineBuilder({
+  appId,
+  appName,
+  spec,
+  watchConnected,
+  onToast,
+}: RoutineBuilderProps) {
+  const [routines, setRoutines] = useState<SavedAppRoutine[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<SavedAppRoutine | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("All");
+  const [customName, setCustomName] = useState("");
+  const [targetBlockIdx, setTargetBlockIdx] = useState<number | null>(null);
+
+  const loadRoutines = async (preferId?: string | null) => {
+    try {
+      const list = await invoke<SavedAppRoutine[]>("list_app_routines", { appId });
+      setRoutines(list);
+      const pick =
+        (preferId ? list.find((r) => r.id === preferId) : null) ??
+        list.find((r) => r.active_on_watch) ??
+        list[0] ??
+        null;
+      setSelectedId(pick?.id ?? null);
+      setDraft(pick ? structuredClone(pick) : blankRoutine(appId, "Custom Routine", true));
+      setDirty(false);
+      setTargetBlockIdx(null);
+    } catch (e) {
+      onToast("err", String(e));
+    }
+  };
+
+  useEffect(() => {
+    void loadRoutines();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appId]);
+
+  const categories = useMemo(() => {
+    const seen = new Set<string>(["All"]);
+    for (const item of spec.catalog) {
+      if (item.category) seen.add(item.category);
+    }
+    return Array.from(seen);
+  }, [spec.catalog]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return spec.catalog.filter((it) => {
+      const catOk = category === "All" || it.category === category;
+      const qOk =
+        !q || it.name.toLowerCase().includes(q) || (it.category ?? "").toLowerCase().includes(q);
+      return catOk && qOk;
+    });
+  }, [spec.catalog, category, search]);
+
+  const activeCount = useMemo(
+    () => routines.filter((r) => r.active_on_watch).length,
+    [routines]
+  );
+
+  const stepCount = draft
+    ? spec.output_format === "flat_items_id_sec"
+      ? countExpandedSteps(draft.nodes)
+      : countSteps(draft.nodes)
+    : 0;
+  const estDuration = draft ? estimateDurationSec(spec, draft.nodes) : 0;
+
+  const projectedActive = useMemo(() => {
+    if (!draft) return routines.filter((r) => r.active_on_watch);
+    const others = routines.filter((r) => r.id !== draft.id && r.active_on_watch);
+    if (draft.active_on_watch) {
+      return spec.max_routines <= 1 ? [draft] : [draft, ...others].slice(0, spec.max_routines);
+    }
+    return others;
+  }, [draft, routines, spec.max_routines]);
+
+  const estBytes = estimateSerializedBytes(spec, projectedActive);
+  const atLimit = stepCount >= spec.max_items_per_routine;
+  const overBytes = estBytes > spec.max_bytes;
+  const fields = new Set(spec.step_fields);
+
+  const updateDraft = (fn: (prev: SavedAppRoutine) => SavedAppRoutine) => {
+    setDraft((prev) => (prev ? fn(prev) : prev));
+    setDirty(true);
+  };
+
+  const handleAddStep = (step: RoutineStep) => {
+    if (!draft) return;
+    if (stepCount >= spec.max_items_per_routine) {
+      onToast("err", `Limit reached: max ${spec.max_items_per_routine} items.`);
+      return;
+    }
+    updateDraft((prev) => {
+      const nodes = [...prev.nodes];
+      if (
+        targetBlockIdx !== null &&
+        nodes[targetBlockIdx] &&
+        nodes[targetBlockIdx].kind === "repeat_block"
+      ) {
+        const blk = nodes[targetBlockIdx];
+        nodes[targetBlockIdx] = { ...blk, steps: [...blk.steps, step] };
+      } else {
+        nodes.push({ kind: "step", step });
+      }
+      return { ...prev, nodes };
+    });
+  };
+
+  const handleAddRepeatBlock = () => {
+    updateDraft((prev) => {
+      const nextNodes: RoutineNode[] = [
+        ...prev.nodes,
+        {
+          kind: "repeat_block",
+          label: "Circuit / Superset",
+          rounds: 3,
+          rest_between_rounds_s: 60,
+          steps: [],
+        },
+      ];
+      setTargetBlockIdx(nextNodes.length - 1);
+      return { ...prev, nodes: nextNodes };
+    });
+  };
+
+  const handleSave = async (): Promise<SavedAppRoutine | null> => {
+    if (!draft) return null;
+    if (!draft.name.trim()) {
+      onToast("err", "Routine name cannot be empty.");
+      return null;
+    }
+    if (overBytes) {
+      onToast("err", `Routine output exceeds ${spec.max_bytes} byte watch limit.`);
+      return null;
+    }
+    setSaving(true);
+    try {
+      const saved = await invoke<SavedAppRoutine>("save_app_routine", { routine: draft });
+      await loadRoutines(saved.id);
+      onToast("ok", `Saved "${saved.name}".`);
+      return saved;
+    } catch (e) {
+      onToast("err", String(e));
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSync = async () => {
+    if (dirty) {
+      const saved = await handleSave();
+      if (!saved) return;
+    }
+    setSyncing(true);
+    try {
+      const rep = await invoke<RoutineSyncReport>("sync_app_routines", { appId });
+      if (rep.removed) {
+        onToast("ok", `Cleared active routine from ${appName}.`);
+      } else {
+        onToast(
+          "ok",
+          `Synced ${rep.routines_synced} routine(s) (${rep.bytes_written} B) to ${appName}.`
+        );
+      }
+    } catch (e) {
+      onToast("err", String(e));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleToggleActive = async (r: SavedAppRoutine) => {
+    try {
+      await invoke<SavedAppRoutine[]>("set_app_routine_active", {
+        appId,
+        routineId: r.id,
+        active: !r.active_on_watch,
+      });
+      await loadRoutines(selectedId ?? r.id);
+      onToast(
+        "ok",
+        !r.active_on_watch
+          ? `"${r.name}" queued for watch.`
+          : `"${r.name}" removed from watch slot.`
+      );
+    } catch (e) {
+      onToast("err", String(e));
+    }
+  };
+
+  const handleDelete = async (r: SavedAppRoutine) => {
+    try {
+      await invoke("delete_app_routine", { appId, routineId: r.id });
+      await loadRoutines(selectedId === r.id ? null : selectedId);
+      onToast("ok", `Deleted "${r.name}".`);
+    } catch (e) {
+      onToast("err", String(e));
+    }
+  };
+
+  const moveNode = (idx: number, dir: -1 | 1) => {
+    updateDraft((prev) => {
+      const j = idx + dir;
+      if (j < 0 || j >= prev.nodes.length) return prev;
+      const next = [...prev.nodes];
+      [next[idx], next[j]] = [next[j], next[idx]];
+      return { ...prev, nodes: next };
+    });
+  };
+
+  const updateStepFields = (
+    step: RoutineStep,
+    patch: Partial<RoutineStep>
+  ): RoutineStep => {
+    const next = { ...step, ...patch };
+    if (next.duration_s != null) {
+      const lo = spec.min_duration_s ?? 5;
+      const hi = spec.max_duration_s ?? 3600;
+      next.duration_s = Math.min(hi, Math.max(lo, next.duration_s));
+    }
+    return next;
+  };
+
+  const renderStepControls = (
+    step: RoutineStep,
+    onPatch: (patch: Partial<RoutineStep>) => void
+  ) => (
+    <div className="rb-step-controls">
+      {fields.has("duration_s") && (
+        <div className="rb-stepper">
+          <span className="muted">Hold</span>
+          <button type="button" onClick={() => onPatch({ duration_s: (step.duration_s ?? 30) - 5 })}>
+            -
+          </button>
+          <span className="tabular">{step.duration_s ?? 30}s</span>
+          <button type="button" onClick={() => onPatch({ duration_s: (step.duration_s ?? 30) + 5 })}>
+            +
+          </button>
+        </div>
+      )}
+      {fields.has("sets") && (
+        <div className="rb-stepper">
+          <span className="muted">Sets</span>
+          <button type="button" onClick={() => onPatch({ sets: Math.max(1, (step.sets ?? 3) - 1) })}>
+            -
+          </button>
+          <span className="tabular">{step.sets ?? 3}</span>
+          <button type="button" onClick={() => onPatch({ sets: Math.min(12, (step.sets ?? 3) + 1) })}>
+            +
+          </button>
+        </div>
+      )}
+      {fields.has("reps") && (
+        <div className="rb-stepper">
+          <span className="muted">Reps</span>
+          <button type="button" onClick={() => onPatch({ reps: Math.max(1, (step.reps ?? 10) - 1) })}>
+            -
+          </button>
+          <span className="tabular">{step.reps ?? 10}</span>
+          <button type="button" onClick={() => onPatch({ reps: Math.min(100, (step.reps ?? 10) + 1) })}>
+            +
+          </button>
+        </div>
+      )}
+      {fields.has("rest_s") && (
+        <div className="rb-stepper">
+          <span className="muted">Rest</span>
+          <button type="button" onClick={() => onPatch({ rest_s: Math.max(15, (step.rest_s ?? 60) - 15) })}>
+            -
+          </button>
+          <span className="tabular">{step.rest_s ?? 60}s</span>
+          <button type="button" onClick={() => onPatch({ rest_s: Math.min(300, (step.rest_s ?? 60) + 15) })}>
+            +
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      {/* Library / Slot Rotation Bar */}
+      <div className="card rb-library-bar">
+        <div className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
+          <div className="row" style={{ gap: 8 }}>
+            <strong style={{ fontSize: 13 }}>Saved Library</strong>
+            <span className="pill tabular">
+              <Watch size={11} /> {activeCount} / {spec.max_routines} on watch
+            </span>
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => {
+                setSelectedId(null);
+                setDraft(
+                  blankRoutine(
+                    appId,
+                    `Routine ${routines.length + 1}`,
+                    activeCount < spec.max_routines
+                  )
+                );
+                setDirty(true);
+                setTargetBlockIdx(null);
+              }}
+            >
+              <Plus size={13} /> New Routine
+            </button>
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={!watchConnected || syncing || saving || overBytes}
+              onClick={handleSync}
+              title={watchConnected ? `Write to ${spec.output_path}` : "Connect watch to sync"}
+            >
+              <RefreshCw size={13} className={syncing ? "spin" : ""} />
+              Sync to Watch
+            </button>
+          </div>
+        </div>
+
+        {routines.length > 0 && (
+          <div className="rb-routine-chips">
+            {routines.map((r) => (
+              <div
+                key={r.id}
+                className={`rb-routine-chip ${selectedId === r.id ? "selected" : ""} ${
+                  r.active_on_watch ? "active-watch" : ""
+                }`}
+              >
+                <button
+                  type="button"
+                  className="rb-chip-select"
+                  onClick={() => {
+                    setSelectedId(r.id);
+                    setDraft(structuredClone(r));
+                    setDirty(false);
+                    setTargetBlockIdx(null);
+                  }}
+                >
+                  <span>{r.name}</span>
+                  <span className="muted tabular">{countSteps(r.nodes)}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`rb-chip-action ${r.active_on_watch ? "on" : ""}`}
+                  title={r.active_on_watch ? "On watch (click to remove)" : "Send to watch slot"}
+                  onClick={() => handleToggleActive(r)}
+                >
+                  <Watch size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="rb-chip-action"
+                  title="Delete routine"
+                  onClick={() => handleDelete(r)}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Main Two-Pane Builder */}
+      <div className="rb-grid">
+        {/* Catalog */}
+        <section className="card rb-pane">
+          <div className="row between">
+            <strong style={{ fontSize: 13 }}>Catalog</strong>
+            <span className="muted tabular" style={{ fontSize: 12 }}>
+              {spec.catalog.length} items
+            </span>
+          </div>
+
+          <div className="search-box">
+            <Search size={14} className="muted" />
+            <input
+              placeholder="Search items..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          {categories.length > 1 && (
+            <div className="rb-cat-pills">
+              {categories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className={`tab ${category === cat ? "active" : ""}`}
+                  onClick={() => setCategory(cat)}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {spec.allow_custom_items && (
+            <div className="row" style={{ gap: 6 }}>
+              <input
+                type="text"
+                className="rb-input"
+                placeholder="Add custom exercise..."
+                value={customName}
+                onChange={(e) => setCustomName(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  const nm = customName.trim();
+                  if (!nm) return;
+                  const id = nm.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "custom";
+                  handleAddStep(
+                    makeStepFromCatalog(spec, {
+                      id,
+                      name: nm,
+                      default_duration_s: 30,
+                      default_sets: 3,
+                      default_reps: 10,
+                      default_rest_s: 60,
+                    })
+                  );
+                  setCustomName("");
+                }}
+              >
+                <Plus size={12} /> Add
+              </button>
+            </div>
+          )}
+
+          <div className="rb-catalog-list">
+            {filteredCatalog.map((item) => (
+              <div key={item.id} className="rb-catalog-row">
+                <div style={{ minWidth: 0 }}>
+                  <div className="rb-truncate" style={{ fontSize: 13, fontWeight: 500 }}>
+                    {item.name}
+                  </div>
+                  <div className="muted" style={{ fontSize: 11 }}>
+                    {item.category ?? "General"}
+                    {item.default_duration_s ? ` · ${item.default_duration_s}s` : ""}
+                    {item.bilateral ? " · L/R" : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={atLimit}
+                  onClick={() => handleAddStep(makeStepFromCatalog(spec, item))}
+                >
+                  {atLimit ? "Full" : "Add"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Routine Editor */}
+        <section className="card rb-pane">
+          {draft && (
+            <>
+              <div className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
+                <input
+                  type="text"
+                  className="rb-input"
+                  style={{ fontWeight: 600, maxWidth: 260 }}
+                  value={draft.name}
+                  onChange={(e) => updateDraft((p) => ({ ...p, name: e.target.value }))}
+                  aria-label="Routine name"
+                />
+                <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                  {spec.allow_repeat_blocks && (
+                    <button type="button" className="btn sm" onClick={handleAddRepeatBlock}>
+                      <Repeat size={12} /> Add Circuit
+                    </button>
+                  )}
+                  <label className="dash-check-label" style={{ fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={draft.active_on_watch}
+                      onChange={(e) =>
+                        updateDraft((p) => ({ ...p, active_on_watch: e.target.checked }))
+                      }
+                    />
+                    <span>On Watch</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn primary sm"
+                    disabled={saving || overBytes}
+                    onClick={handleSave}
+                  >
+                    <Save size={13} /> {dirty ? "Save*" : "Save"}
+                  </button>
+                </div>
+              </div>
+
+              {/* Meters */}
+              <div className="rb-meters">
+                <div>
+                  <div className="row between muted" style={{ fontSize: 11 }}>
+                    <span>Steps</span>
+                    <span className="tabular">
+                      {stepCount} / {spec.max_items_per_routine}
+                    </span>
+                  </div>
+                  <div className="rb-bar">
+                    <div
+                      style={{
+                        width: `${Math.min(100, (stepCount / spec.max_items_per_routine) * 100)}%`,
+                        background: atLimit ? "var(--warn)" : "var(--accent)",
+                      }}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <div className="row between muted" style={{ fontSize: 11 }}>
+                    <span>Est. Duration</span>
+                    <span className="tabular">{formatMMSS(estDuration)}</span>
+                  </div>
+                  <div className="muted" style={{ fontSize: 11 }}>
+                    {spec.output_path}
+                  </div>
+                </div>
+                <div>
+                  <div className="row between muted" style={{ fontSize: 11 }}>
+                    <span>Watch Payload</span>
+                    <span className="tabular">
+                      {estBytes} / {spec.max_bytes} B
+                    </span>
+                  </div>
+                  <div className="rb-bar">
+                    <div
+                      style={{
+                        width: `${Math.min(100, (estBytes / spec.max_bytes) * 100)}%`,
+                        background: overBytes ? "var(--err)" : "var(--ok)",
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Steps & Repeat Blocks */}
+              <div className="rb-steps">
+                {draft.nodes.length === 0 ? (
+                  <div className="rb-empty muted">
+                    Add items from the catalog on the left to build this routine.
+                  </div>
+                ) : (
+                  draft.nodes.map((node, idx) =>
+                    node.kind === "step" ? (
+                      <div key={idx} className="rb-step-row">
+                        <div className="row" style={{ gap: 8, minWidth: 0 }}>
+                          <span className="rb-step-num tabular">{idx + 1}</span>
+                          <div style={{ minWidth: 0 }}>
+                            <div className="rb-truncate" style={{ fontSize: 13, fontWeight: 500 }}>
+                              {node.step.name}
+                            </div>
+                            {node.step.bilateral && (
+                              <span className="muted" style={{ fontSize: 11 }}>
+                                Left / Right
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                          {renderStepControls(node.step, (patch) =>
+                            updateDraft((p) => {
+                              const next = [...p.nodes];
+                              next[idx] = {
+                                kind: "step",
+                                step: updateStepFields(node.step, patch),
+                              };
+                              return { ...p, nodes: next };
+                            })
+                          )}
+                          <button
+                            type="button"
+                            className="rb-icon-btn"
+                            disabled={idx === 0}
+                            onClick={() => moveNode(idx, -1)}
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="rb-icon-btn"
+                            disabled={idx === draft.nodes.length - 1}
+                            onClick={() => moveNode(idx, 1)}
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="rb-icon-btn"
+                            onClick={() =>
+                              updateDraft((p) => ({
+                                ...p,
+                                nodes: p.nodes.filter((_, i) => i !== idx),
+                              }))
+                            }
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        key={idx}
+                        className={`rb-block ${targetBlockIdx === idx ? "targeting" : ""}`}
+                      >
+                        <div className="row between" style={{ flexWrap: "wrap", gap: 6 }}>
+                          <div className="row" style={{ gap: 6 }}>
+                            <Repeat size={13} />
+                            <input
+                              type="text"
+                              className="rb-input"
+                              style={{ width: 150, padding: "2px 6px", fontSize: 12 }}
+                              value={node.label ?? "Circuit"}
+                              onChange={(e) =>
+                                updateDraft((p) => {
+                                  const next = [...p.nodes];
+                                  next[idx] = { ...node, label: e.target.value };
+                                  return { ...p, nodes: next };
+                                })
+                              }
+                            />
+                            <div className="rb-stepper">
+                              <span className="muted">Rounds</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateDraft((p) => {
+                                    const next = [...p.nodes];
+                                    next[idx] = { ...node, rounds: Math.max(1, node.rounds - 1) };
+                                    return { ...p, nodes: next };
+                                  })
+                                }
+                              >
+                                -
+                              </button>
+                              <span className="tabular">{node.rounds}x</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateDraft((p) => {
+                                    const next = [...p.nodes];
+                                    next[idx] = { ...node, rounds: Math.min(12, node.rounds + 1) };
+                                    return { ...p, nodes: next };
+                                  })
+                                }
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+                          <div className="row" style={{ gap: 4 }}>
+                            <button
+                              type="button"
+                              className={`btn sm ${targetBlockIdx === idx ? "primary" : ""}`}
+                              onClick={() =>
+                                setTargetBlockIdx(targetBlockIdx === idx ? null : idx)
+                              }
+                            >
+                              {targetBlockIdx === idx ? "Adding here" : "Add items here"}
+                            </button>
+                            <button
+                              type="button"
+                              className="rb-icon-btn"
+                              onClick={() =>
+                                updateDraft((p) => ({
+                                  ...p,
+                                  nodes: p.nodes.filter((_, i) => i !== idx),
+                                }))
+                              }
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="rb-block-steps">
+                          {node.steps.length === 0 ? (
+                            <div className="muted" style={{ fontSize: 12 }}>
+                              Click items in the catalog to add exercises to this circuit.
+                            </div>
+                          ) : (
+                            node.steps.map((s, si) => (
+                              <div key={si} className="rb-step-row">
+                                <span style={{ fontSize: 12, fontWeight: 500 }}>{s.name}</span>
+                                <div className="row" style={{ gap: 6 }}>
+                                  {renderStepControls(s, (patch) =>
+                                    updateDraft((p) => {
+                                      const next = [...p.nodes];
+                                      const nextSteps = [...node.steps];
+                                      nextSteps[si] = updateStepFields(s, patch);
+                                      next[idx] = { ...node, steps: nextSteps };
+                                      return { ...p, nodes: next };
+                                    })
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="rb-icon-btn"
+                                    onClick={() =>
+                                      updateDraft((p) => {
+                                        const next = [...p.nodes];
+                                        next[idx] = {
+                                          ...node,
+                                          steps: node.steps.filter((_, k) => k !== si),
+                                        };
+                                        return { ...p, nodes: next };
+                                      })
+                                    }
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    )
+                  )
+                )}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

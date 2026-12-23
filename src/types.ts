@@ -251,6 +251,69 @@ export type WidgetSpec =
       columns: TableColumnSpec[];
     };
 
+export interface RoutineCatalogItem {
+  id: string;
+  name: string;
+  category?: string | null;
+  default_duration_s?: number | null;
+  default_sets?: number | null;
+  default_reps?: number | null;
+  default_rest_s?: number | null;
+  bilateral?: boolean;
+}
+
+export interface RoutineBuilderSpec {
+  output_path: string;
+  output_format: "flat_items_id_sec" | "routines_v1" | string;
+  max_routines: number;
+  max_items_per_routine: number;
+  max_bytes: number;
+  min_duration_s?: number | null;
+  max_duration_s?: number | null;
+  allow_custom_items: boolean;
+  allow_repeat_blocks: boolean;
+  step_fields: string[];
+  catalog: RoutineCatalogItem[];
+}
+
+export interface RoutineStep {
+  id: string;
+  name: string;
+  duration_s?: number | null;
+  sets?: number | null;
+  reps?: number | null;
+  rest_s?: number | null;
+  bilateral?: boolean;
+}
+
+export type RoutineNode =
+  | { kind: "step"; step: RoutineStep }
+  | {
+      kind: "repeat_block";
+      label?: string | null;
+      rounds: number;
+      rest_between_rounds_s?: number | null;
+      steps: RoutineStep[];
+    };
+
+export interface SavedAppRoutine {
+  id: string;
+  app_id: string;
+  name: string;
+  nodes: RoutineNode[];
+  active_on_watch: boolean;
+  sort_order: number;
+  updated_at: string;
+}
+
+export interface RoutineSyncReport {
+  app_id: string;
+  output_path: string;
+  routines_synced: number;
+  bytes_written: number;
+  removed: boolean;
+}
+
 export interface BlazeAppManifest {
   schema_version: number;
   app_id: string;
@@ -260,6 +323,7 @@ export interface BlazeAppManifest {
   accent: string;
   streams: StreamSpec[];
   widgets: WidgetSpec[];
+  routine_builder?: RoutineBuilderSpec | null;
 }
 
 export interface WatchAppSummary {

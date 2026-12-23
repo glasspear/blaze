@@ -7,6 +7,7 @@ import type { AppDashboardData } from "../types";
 import { HeatmapWidget } from "./widgets/HeatmapWidget";
 import { KpiRowWidget } from "./widgets/KpiRowWidget";
 import { QuadrantWidget } from "./widgets/QuadrantWidget";
+import { RoutineBuilder } from "./RoutineBuilder";
 import { StateStripWidget } from "./widgets/StateStripWidget";
 import { TableWidget } from "./widgets/TableWidget";
 import { TrendChartWidget } from "./widgets/TrendChartWidget";
@@ -18,6 +19,7 @@ interface Props {
   onChangeDaysBack: (days: number) => void;
   theme: "dark" | "light";
   accentHex: string;
+  watchConnected: boolean;
   onToast: (kind: "ok" | "err", text: string) => void;
 }
 
@@ -35,10 +37,16 @@ export function AppDashboard({
   onChangeDaysBack,
   theme,
   accentHex,
+  watchConnected,
   onToast,
 }: Props) {
   const jsonlStreams = data.manifest.streams.filter((s) => s.kind === "jsonl");
+  const routineSpec = data.manifest.routine_builder ?? null;
+  const hasWidgets = data.manifest.widgets.length > 0;
   const [exportStream, setExportStream] = useState<string>(jsonlStreams[0]?.id ?? "");
+  const [activeTab, setActiveTab] = useState<"insights" | "routines">(
+    hasWidgets ? "insights" : "routines"
+  );
   const Icon = resolveAppIcon(data.summary.icon);
   const appAccent = resolveWidgetColor(data.summary.accent, theme, accentHex, 0);
 
@@ -83,18 +91,38 @@ export function AppDashboard({
           </div>
         </div>
         <div className="row">
-          <div className="tabs" role="group" aria-label="Date range">
-            {RANGE_OPTIONS.map((opt) => (
+          {routineSpec && hasWidgets && (
+            <div className="tabs" role="tablist" aria-label="App section">
               <button
-                key={opt.value}
-                className={`tab ${daysBack === opt.value ? "active" : ""}`}
-                onClick={() => onChangeDaysBack(opt.value)}
+                type="button"
+                className={`tab ${activeTab === "insights" ? "active" : ""}`}
+                onClick={() => setActiveTab("insights")}
               >
-                {opt.label}
+                Insights
               </button>
-            ))}
-          </div>
-          {jsonlStreams.length > 0 && (
+              <button
+                type="button"
+                className={`tab ${activeTab === "routines" ? "active" : ""}`}
+                onClick={() => setActiveTab("routines")}
+              >
+                Routines
+              </button>
+            </div>
+          )}
+          {activeTab === "insights" && hasWidgets && (
+            <div className="tabs" role="group" aria-label="Date range">
+              {RANGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  className={`tab ${daysBack === opt.value ? "active" : ""}`}
+                  onClick={() => onChangeDaysBack(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {activeTab === "insights" && jsonlStreams.length > 0 && (
             <ActionMenu label="Export" icon={<Download size={14} />} width={230}>
               {(close) => (
                 <>
@@ -147,6 +175,15 @@ export function AppDashboard({
         </div>
       </div>
 
+      {activeTab === "routines" && routineSpec ? (
+        <RoutineBuilder
+          appId={data.summary.app_id}
+          appName={data.summary.name}
+          spec={routineSpec}
+          watchConnected={watchConnected}
+          onToast={onToast}
+        />
+      ) : (
       <div className="widget-grid">
         {data.manifest.widgets.map((w, idx) => {
           switch (w.type) {
@@ -250,6 +287,7 @@ export function AppDashboard({
           }
         })}
       </div>
+      )}
     </div>
   );
 }

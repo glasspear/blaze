@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod ingest;
 pub mod manifest;
 pub mod query;
+pub mod routines;
 
 pub use catalog::{
     builtin_catalog, custom_apps_path, delete_custom_app, inspect_catalog, install_catalog_app,
@@ -12,11 +13,15 @@ pub use catalog::{
 pub use ingest::{sync_watch_apps, AppSyncReport};
 pub use manifest::{
     validate_and_resolve_stream_path, BlazeAppManifest, KpiItemSpec, QuadrantLabelsSpec,
-    SeriesSpec, StateStyleSpec, StreamKind, StreamSpec, TableColumnSpec, WidgetSpec,
-    MAX_LINES_PER_SYNC, MAX_LINE_BYTES, MAX_MANIFEST_BYTES, MAX_SNAPSHOT_BYTES, MAX_STREAMS,
-    MAX_STREAM_BYTES, MAX_WIDGETS,
+    RoutineBuilderSpec, RoutineCatalogItem, SeriesSpec, StateStyleSpec, StreamKind, StreamSpec,
+    TableColumnSpec, WidgetSpec, MAX_LINES_PER_SYNC, MAX_LINE_BYTES, MAX_MANIFEST_BYTES,
+    MAX_SNAPSHOT_BYTES, MAX_STREAMS, MAX_STREAM_BYTES, MAX_WIDGETS,
 };
 pub use query::{
     export_stream_csv, export_stream_json, get_app_dashboard, list_calendar_app_badges,
     list_watch_apps, AppDashboardData, CalendarAppBadge, WatchAppSummary,
+};
+pub use routines::{
+    count_routine_steps, serialize_routines_for_watch, sync_app_routines_to_watch, RoutineNode,
+    RoutineStep, RoutineSyncReport, SavedAppRoutine,
 };
