@@ -14,8 +14,8 @@ use blaze_core::apps::{
 };
 use blaze_core::archive::{
     import_from_path_with_progress, ActivitySummary, AggregateZoneDistribution, AppSettings,
-    ArchiveStore, BulkImportReport, GearInput, GearItem, IngestOutcome, SecretStore, TrainingZones,
-    WeeklyTotal,
+    ArchiveStore, BulkImportReport, GearInput, GearItem, IngestOutcome, PersonalRecordsSummary,
+    SecretStore, TrainingZones, WeeklyTotal,
 };
 use blaze_core::fit::{export_gpx, export_tcx, ParsedActivity};
 use blaze_core::providers::{
@@ -43,7 +43,7 @@ use blaze_core::transport::{
     detect_watch_volume, eject_volume, scan_ble_watches, BleFtsTransport, BleWatchDevice,
     BleWatchInfo, UsbMassStorageTransport, WatchTransport,
 };
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, Url};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -523,6 +523,23 @@ async fn get_aggregate_zones(
         store
             .aggregate_zones(days_back, today)
             .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_personal_records(
+    state: State<'_, AppState>,
+) -> Result<PersonalRecordsSummary, String> {
+    let data_dir = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.data_dir().to_path_buf()
+    };
+    let year = Local::now().year();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = ArchiveStore::open_at(data_dir).map_err(|e| e.to_string())?;
+        store.personal_records(year).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1548,6 +1565,7 @@ pub fn run() {
             delete_gear,
             set_activity_gear,
             get_aggregate_zones,
+            get_personal_records,
             pull_intervals_zones,
             list_routes,
             get_route_detail,

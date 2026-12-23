@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   Activity,
+  Award,
   Bluetooth,
   Calendar,
   CalendarDays,
@@ -22,6 +23,7 @@ import {
   Settings,
   Terminal,
   Trash2,
+  Trophy,
   Unplug,
   Upload,
   Usb,
@@ -41,6 +43,7 @@ import { BlazeAppsView } from "./components/BlazeAppsView";
 import { BlazeLogo } from "./components/BlazeLogo";
 import { DashboardView } from "./components/DashboardView";
 import { GearView } from "./components/GearView";
+import { PersonalRecordsCard } from "./components/PersonalRecordsCard";
 import { RouteMap } from "./components/RouteMap";
 import { RoutesView } from "./components/RoutesView";
 import { TrainingCalendar } from "./components/TrainingCalendar";
@@ -71,6 +74,8 @@ import type {
   InstalledApp,
   InstallResult,
   ParsedActivity,
+  PersonalRecordEntry,
+  PersonalRecordsSummary,
   PlannedWorkout,
   ProviderAccount,
   PullRemoteReport,
@@ -242,6 +247,10 @@ export default function App() {
   const [zoneSummaryMode, setZoneSummaryMode] = useState<"hr" | "pace">("hr");
   const [aggregateZones, setAggregateZones] = useState<AggregateZoneDistribution | null>(null);
   const [detailZoneMode, setDetailZoneMode] = useState<"hr" | "pace">("hr");
+  const [prOpen, setPrOpen] = useState(true);
+  const [personalRecords, setPersonalRecords] = useState<PersonalRecordsSummary | null>(null);
+  const [loadingPr, setLoadingPr] = useState(false);
+  const pendingPrSliceRef = useRef<{ activityId: string; range: [number, number] } | null>(null);
 
   // Blaze Apps catalog state (built-in + private custom_apps.json)
   const [blazeApps, setBlazeApps] = useState<CatalogAppView[]>([]);
@@ -619,15 +628,28 @@ export default function App() {
       setActivityDetail(null);
       setHoverTrackIndex(null);
       setSliceRange(null);
+      pendingPrSliceRef.current = null;
       return;
     }
     setHoverTrackIndex(null);
-    setSliceRange(null);
+    const pending = pendingPrSliceRef.current;
+    if (pending && pending.activityId === selectedActivity.id) {
+      setSliceRange(pending.range);
+    } else {
+      setSliceRange(null);
+    }
     let cancelled = false;
     setLoadingActivity(true);
     invoke<ParsedActivity>("get_activity_detail", { id: selectedActivity.id })
       .then((d) => {
-        if (!cancelled) setActivityDetail(d);
+        if (!cancelled) {
+          setActivityDetail(d);
+          const p = pendingPrSliceRef.current;
+          if (p && p.activityId === selectedActivity.id) {
+            setSliceRange(p.range);
+            pendingPrSliceRef.current = null;
+          }
+        }
       })
       .catch((e) => {
         if (!cancelled) showToast("err", String(e));
@@ -1075,6 +1097,46 @@ export default function App() {
       .catch(() => {});
   }, [zoneDaysBack, activities.length, settings.zones]);
 
+  useEffect(() => {
+    if (activities.length === 0) {
+      setPersonalRecords(null);
+      return;
+    }
+    setLoadingPr(true);
+    invoke<PersonalRecordsSummary>("get_personal_records")
+      .then(setPersonalRecords)
+      .catch(() => {})
+      .finally(() => setLoadingPr(false));
+  }, [activities.length]);
+
+  const handleOpenPrRecord = useCallback(
+    (entry: PersonalRecordEntry) => {
+      const target = activities.find((a) => a.id === entry.activity_id);
+      if (!target) {
+        showToast("err", "Activity not found in archive.");
+        return;
+      }
+      const hasRange =
+        entry.start_tp_idx !== null &&
+        entry.end_tp_idx !== null &&
+        entry.end_tp_idx > entry.start_tp_idx;
+      if (hasRange) {
+        const range: [number, number] = [entry.start_tp_idx!, entry.end_tp_idx!];
+        if (selectedActivity?.id === target.id && activityDetail) {
+          setSliceRange(range);
+          pendingPrSliceRef.current = null;
+        } else {
+          pendingPrSliceRef.current = { activityId: target.id, range };
+        }
+      } else {
+        pendingPrSliceRef.current = null;
+      }
+      setSelectedActivity(target);
+      setView("activities");
+    },
+    [activities, selectedActivity?.id, activityDetail, showToast]
+  );
+
   const weeklyChartData = useMemo(
     () =>
       weeklyTotals.map((w) => ({
@@ -1447,6 +1509,7 @@ export default function App() {
             watchApps={watchApps}
             gear={gear}
             aggregateZones={aggregateZones}
+            personalRecords={personalRecords}
             settings={settings}
             effectiveTheme={effectiveTheme}
             accentHex={accentHex}
@@ -1454,6 +1517,7 @@ export default function App() {
               setSelectedActivity(act);
               setView("activities");
             }}
+            onOpenPrRecord={handleOpenPrRecord}
             onNavigate={(nextView) => setView(nextView)}
             onOpenWatchApp={(appId) => {
               setSelectedAppId(appId);
@@ -2071,7 +2135,21 @@ export default function App() {
                   >
                     <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
                       <strong>{a.name}</strong>
-                      <div className="row" style={{ gap: 4 }}>
+                      <div className="row" style={{ gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                        {(personalRecords?.activity_badges[a.id] ?? []).slice(0, 2).map((b) => (
+                          <span
+                            key={`${b.scope}-${b.kind}`}
+                            className={`pr-badge ${b.scope === "all_time" ? "all-time" : "year"}`}
+                            title={
+                              b.scope === "all_time"
+                                ? `All-Time PR: ${b.label}`
+                                : `${personalRecords?.year ?? ""} Best: ${b.label}`
+                            }
+                          >
+                            {b.scope === "all_time" ? <Trophy size={10} /> : <Award size={10} />}
+                            {b.label}
+                          </span>
+                        ))}
                         {a.raw_format === "remote" && <span className="pill">Summary</span>}
                         {a.raw_format === "streams" && <span className="pill accent">Streams</span>}
                         {a.uploaded_intervals && <span className="pill ok">Intervals</span>}
@@ -2116,6 +2194,46 @@ export default function App() {
                         <span className="muted">
                           {formatDate(selectedActivity.started_at)} · {selectedActivity.sport}
                         </span>
+                        {(personalRecords?.activity_badges[selectedActivity.id] ?? []).length > 0 && (
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                            {(personalRecords?.activity_badges[selectedActivity.id] ?? []).map(
+                              (b) => {
+                                const canHighlight =
+                                  b.start_tp_idx !== null &&
+                                  b.end_tp_idx !== null &&
+                                  b.end_tp_idx > b.start_tp_idx;
+                                return (
+                                  <button
+                                    key={`${b.scope}-${b.kind}`}
+                                    type="button"
+                                    className={`pr-badge ${
+                                      b.scope === "all_time" ? "all-time" : "year"
+                                    }${canHighlight ? " clickable" : ""}`}
+                                    disabled={!canHighlight}
+                                    title={
+                                      canHighlight
+                                        ? `Highlight ${b.label} effort on map & chart`
+                                        : b.label
+                                    }
+                                    onClick={() => {
+                                      if (canHighlight) {
+                                        setSliceRange([b.start_tp_idx!, b.end_tp_idx!]);
+                                      }
+                                    }}
+                                  >
+                                    {b.scope === "all_time" ? (
+                                      <Trophy size={11} />
+                                    ) : (
+                                      <Award size={11} />
+                                    )}
+                                    {b.scope === "all_time" ? "PR" : personalRecords?.year}{" "}
+                                    {b.label}
+                                  </button>
+                                );
+                              }
+                            )}
+                          </div>
+                        )}
                       </div>
                       <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
                         {selectedActivity.uploaded_smashrun && (
@@ -2593,6 +2711,33 @@ export default function App() {
                         ? `No heart rate samples archived in the past ${zoneDaysBack} days.`
                         : `No running pace samples archived in the past ${zoneDaysBack} days.`
                     }
+                  />
+                )}
+              </div>
+            )}
+
+            {activities.length > 0 && (
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div className="collapsible-head">
+                  <button
+                    type="button"
+                    className="collapsible-toggle"
+                    onClick={() => setPrOpen((o) => !o)}
+                    aria-expanded={prOpen}
+                  >
+                    {prOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    <strong>Personal Records</strong>
+                    <span className="muted tabular" style={{ fontWeight: 400 }}>
+                      All-Time &amp; {personalRecords?.year ?? new Date().getFullYear()} best efforts
+                    </span>
+                  </button>
+                </div>
+                {prOpen && (
+                  <PersonalRecordsCard
+                    records={personalRecords}
+                    loading={loadingPr}
+                    units={settings.units}
+                    onOpenRecord={handleOpenPrRecord}
                   />
                 )}
               </div>

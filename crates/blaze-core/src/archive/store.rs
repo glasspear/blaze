@@ -360,6 +360,15 @@ impl ArchiveStore {
                 pace_z4_s INTEGER NOT NULL,
                 pace_z5_s INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS activity_pr_cache (
+                activity_id TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                duration_s REAL NOT NULL,
+                start_tp_idx INTEGER NOT NULL,
+                end_tp_idx INTEGER NOT NULL,
+                PRIMARY KEY (activity_id, kind)
+            );
             CREATE TABLE IF NOT EXISTS routes (
                 id TEXT PRIMARY KEY,
                 slug TEXT NOT NULL UNIQUE,
@@ -656,6 +665,7 @@ impl ArchiveStore {
             ],
         )?;
         self.invalidate_activity_zones_cache(activity_id);
+        self.invalidate_activity_pr_cache(activity_id);
         Ok(true)
     }
 
@@ -700,6 +710,7 @@ impl ArchiveStore {
                 ],
             )?;
             self.invalidate_activity_zones_cache(id);
+            self.invalidate_activity_pr_cache(id);
             return Ok(true);
         }
 
@@ -922,6 +933,7 @@ impl ArchiveStore {
             ],
         )?;
         self.invalidate_activity_zones_cache(existing_id);
+        self.invalidate_activity_pr_cache(existing_id);
         self.list_activities()?
             .into_iter()
             .find(|a| a.id == existing_id)
@@ -1049,6 +1061,7 @@ impl ArchiveStore {
             params![id],
         )?;
         self.invalidate_activity_zones_cache(id);
+        self.invalidate_activity_pr_cache(id);
         self.conn
             .execute("DELETE FROM activities WHERE id = ?1", params![id])?;
 
@@ -2150,6 +2163,265 @@ impl ArchiveStore {
         }
 
         Ok(out)
+    }
+
+    fn invalidate_activity_pr_cache(&self, activity_id: &str) {
+        let _ = self.conn.execute(
+            "DELETE FROM activity_pr_cache WHERE activity_id = ?1",
+            params![activity_id],
+        );
+    }
+
+    /// Scan all archived running activities (using SQLite `activity_pr_cache`) to compute
+    /// All-Time and Current Year Personal Records, Longest Run, Biggest Climb, and activity badges.
+    pub fn personal_records(
+        &self,
+        current_year: i32,
+    ) -> Result<crate::archive::records::PersonalRecordsSummary> {
+        use std::collections::{BTreeMap, HashSet};
+        use crate::archive::records::{
+            compute_activity_best_efforts, effort_label_and_distance, PersonalRecordBoard,
+            PersonalRecordEntry, PersonalRecordsSummary, PrBadge, BEST_EFFORT_TARGETS,
+        };
+
+        let year_prefix = format!("{current_year}-");
+        let activities = self.list_activities()?;
+
+        let mut all_efforts: BTreeMap<String, PersonalRecordEntry> = BTreeMap::new();
+        let mut yr_efforts: BTreeMap<String, PersonalRecordEntry> = BTreeMap::new();
+        let mut all_longest: Option<PersonalRecordEntry> = None;
+        let mut yr_longest: Option<PersonalRecordEntry> = None;
+        let mut all_climb: Option<PersonalRecordEntry> = None;
+        let mut yr_climb: Option<PersonalRecordEntry> = None;
+        let mut scanned_count: u32 = 0;
+
+        let update_min_effort = |map: &mut BTreeMap<String, PersonalRecordEntry>,
+                                 entry: PersonalRecordEntry| {
+            let replace = map
+                .get(&entry.kind)
+                .is_none_or(|cur| entry.value < cur.value);
+            if replace {
+                map.insert(entry.kind.clone(), entry);
+            }
+        };
+
+        for act in activities {
+            if !crate::providers::is_smashrun_supported_sport(&act.sport) {
+                continue;
+            }
+            scanned_count += 1;
+            let in_year = act
+                .started_at
+                .as_deref()
+                .is_some_and(|s| s.starts_with(&year_prefix));
+
+            if act.distance_m > 0.0 {
+                let dur_s = if act.duration_ms > 0 {
+                    Some(act.duration_ms as f64 / 1000.0)
+                } else {
+                    None
+                };
+                let entry = PersonalRecordEntry {
+                    kind: "longest_run".to_string(),
+                    label: "Longest Run".to_string(),
+                    activity_id: act.id.clone(),
+                    activity_name: act.name.clone(),
+                    started_at: act.started_at.clone(),
+                    value: act.distance_m,
+                    distance_m: Some(act.distance_m),
+                    duration_s: dur_s,
+                    avg_speed_mps: act.avg_speed_mps,
+                    start_tp_idx: None,
+                    end_tp_idx: None,
+                };
+                if all_longest.as_ref().is_none_or(|cur| entry.value > cur.value) {
+                    all_longest = Some(entry.clone());
+                }
+                if in_year && yr_longest.as_ref().is_none_or(|cur| entry.value > cur.value) {
+                    yr_longest = Some(entry);
+                }
+            }
+
+            if let Some(ascent) = act.ascent_m.filter(|&a| a > 0.0 && a.is_finite()) {
+                let dur_s = if act.duration_ms > 0 {
+                    Some(act.duration_ms as f64 / 1000.0)
+                } else {
+                    None
+                };
+                let entry = PersonalRecordEntry {
+                    kind: "biggest_climb".to_string(),
+                    label: "Biggest Climb".to_string(),
+                    activity_id: act.id.clone(),
+                    activity_name: act.name.clone(),
+                    started_at: act.started_at.clone(),
+                    value: ascent,
+                    distance_m: if act.distance_m > 0.0 {
+                        Some(act.distance_m)
+                    } else {
+                        None
+                    },
+                    duration_s: dur_s,
+                    avg_speed_mps: act.avg_speed_mps,
+                    start_tp_idx: None,
+                    end_tp_idx: None,
+                };
+                if all_climb.as_ref().is_none_or(|cur| entry.value > cur.value) {
+                    all_climb = Some(entry.clone());
+                }
+                if in_year && yr_climb.as_ref().is_none_or(|cur| entry.value > cur.value) {
+                    yr_climb = Some(entry);
+                }
+            }
+
+            if act.raw_format == "remote" {
+                continue;
+            }
+
+            let is_cached: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT sha256 FROM activity_pr_cache
+                     WHERE activity_id = ?1 AND kind = '__scanned__'",
+                    params![act.id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+
+            let cached_rows: Vec<(String, f64, usize, usize)> =
+                if is_cached.as_deref() == Some(act.sha256.as_str()) {
+                    let mut stmt = self.conn.prepare(
+                        "SELECT kind, duration_s, start_tp_idx, end_tp_idx
+                         FROM activity_pr_cache
+                         WHERE activity_id = ?1 AND kind != '__scanned__'",
+                    )?;
+                    let rows = stmt
+                        .query_map(params![act.id], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, f64>(1)?,
+                                r.get::<_, i64>(2)?.max(0) as usize,
+                                r.get::<_, i64>(3)?.max(0) as usize,
+                            ))
+                        })?
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    rows
+                } else {
+                    let Ok(detail) = self.load_activity_detail(&act.id) else {
+                        continue;
+                    };
+                    let computed =
+                        compute_activity_best_efforts(&detail.trackpoints, &act.sport);
+                    self.invalidate_activity_pr_cache(&act.id);
+                    let _ = self.conn.execute(
+                        "INSERT OR REPLACE INTO activity_pr_cache
+                         (activity_id, sha256, kind, duration_s, start_tp_idx, end_tp_idx)
+                         VALUES (?1, ?2, '__scanned__', 0.0, 0, 0)",
+                        params![act.id, act.sha256],
+                    );
+                    let mut out_rows = Vec::with_capacity(computed.len());
+                    for c in computed {
+                        let _ = self.conn.execute(
+                            "INSERT OR REPLACE INTO activity_pr_cache
+                             (activity_id, sha256, kind, duration_s, start_tp_idx, end_tp_idx)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                            params![
+                                act.id,
+                                act.sha256,
+                                c.kind,
+                                c.duration_s,
+                                c.start_tp_idx as i64,
+                                c.end_tp_idx as i64,
+                            ],
+                        );
+                        out_rows.push((c.kind, c.duration_s, c.start_tp_idx, c.end_tp_idx));
+                    }
+                    out_rows
+                };
+
+            for (kind, duration_s, start_tp_idx, end_tp_idx) in cached_rows {
+                let Some((label, dist_m)) = effort_label_and_distance(&kind) else {
+                    continue;
+                };
+                if duration_s <= 0.0 || !duration_s.is_finite() {
+                    continue;
+                }
+                let entry = PersonalRecordEntry {
+                    kind: kind.clone(),
+                    label: label.to_string(),
+                    activity_id: act.id.clone(),
+                    activity_name: act.name.clone(),
+                    started_at: act.started_at.clone(),
+                    value: duration_s,
+                    distance_m: Some(dist_m),
+                    duration_s: Some(duration_s),
+                    avg_speed_mps: Some(dist_m / duration_s),
+                    start_tp_idx: Some(start_tp_idx),
+                    end_tp_idx: Some(end_tp_idx),
+                };
+                update_min_effort(&mut all_efforts, entry.clone());
+                if in_year {
+                    update_min_effort(&mut yr_efforts, entry);
+                }
+            }
+        }
+
+        let ordered = |map: &mut BTreeMap<String, PersonalRecordEntry>| -> Vec<PersonalRecordEntry> {
+            BEST_EFFORT_TARGETS
+                .iter()
+                .filter_map(|(k, _, _)| map.remove(*k))
+                .collect()
+        };
+
+        let all_time = PersonalRecordBoard {
+            efforts: ordered(&mut all_efforts),
+            longest_run: all_longest,
+            biggest_climb: all_climb,
+        };
+        let current_year_board = PersonalRecordBoard {
+            efforts: ordered(&mut yr_efforts),
+            longest_run: yr_longest,
+            biggest_climb: yr_climb,
+        };
+
+        let mut activity_badges: BTreeMap<String, Vec<PrBadge>> = BTreeMap::new();
+        let mut seen_all_time: HashSet<(String, String)> = HashSet::new();
+
+        let mut push_board_badges = |board: &PersonalRecordBoard, scope: &str| {
+            let iter = board
+                .efforts
+                .iter()
+                .chain(board.longest_run.iter())
+                .chain(board.biggest_climb.iter());
+            for e in iter {
+                let key = (e.activity_id.clone(), e.kind.clone());
+                if scope == "all_time" {
+                    seen_all_time.insert(key);
+                } else if seen_all_time.contains(&key) {
+                    continue;
+                }
+                activity_badges
+                    .entry(e.activity_id.clone())
+                    .or_default()
+                    .push(PrBadge {
+                        kind: e.kind.clone(),
+                        label: e.label.clone(),
+                        scope: scope.to_string(),
+                        start_tp_idx: e.start_tp_idx,
+                        end_tp_idx: e.end_tp_idx,
+                    });
+            }
+        };
+
+        push_board_badges(&all_time, "all_time");
+        push_board_badges(&current_year_board, "year");
+
+        Ok(PersonalRecordsSummary {
+            year: current_year,
+            scanned_count,
+            all_time,
+            current_year: current_year_board,
+            activity_badges,
+        })
     }
 
     // --- Planned Routes (`.uroute` watch navigation) -------------------------

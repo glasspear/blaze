@@ -1,10 +1,15 @@
 pub mod bulk_import;
+pub mod records;
 pub mod secrets;
 pub mod store;
 pub mod zones;
 
 pub use bulk_import::{
     import_from_path, import_from_path_with_progress, BulkImportProgress, BulkImportReport,
+};
+pub use records::{
+    compute_activity_best_efforts, BestEffortCandidate, PersonalRecordBoard, PersonalRecordEntry,
+    PersonalRecordsSummary, PrBadge, BEST_EFFORT_TARGETS,
 };
 pub use secrets::SecretStore;
 pub use store::{

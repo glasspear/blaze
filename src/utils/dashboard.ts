@@ -13,6 +13,7 @@ export interface DashboardPrefs {
   showThisWeek: boolean;
   showUpcomingWorkout: boolean;
   showRecentActivities: boolean;
+  showPersonalRecords: boolean;
   showZones: boolean;
   showGear: boolean;
   showRoutes: boolean;
@@ -25,6 +26,7 @@ export const DEFAULT_DASHBOARD_PREFS: DashboardPrefs = {
   showThisWeek: true,
   showUpcomingWorkout: true,
   showRecentActivities: true,
+  showPersonalRecords: true,
   showZones: false,
   showGear: false,
   showRoutes: false,
@@ -42,6 +44,8 @@ export function loadDashboardPrefs(): DashboardPrefs {
         parsed.showUpcomingWorkout ?? DEFAULT_DASHBOARD_PREFS.showUpcomingWorkout,
       showRecentActivities:
         parsed.showRecentActivities ?? DEFAULT_DASHBOARD_PREFS.showRecentActivities,
+      showPersonalRecords:
+        parsed.showPersonalRecords ?? DEFAULT_DASHBOARD_PREFS.showPersonalRecords,
       showZones: parsed.showZones ?? DEFAULT_DASHBOARD_PREFS.showZones,
       showGear: parsed.showGear ?? DEFAULT_DASHBOARD_PREFS.showGear,
       showRoutes: parsed.showRoutes ?? DEFAULT_DASHBOARD_PREFS.showRoutes,

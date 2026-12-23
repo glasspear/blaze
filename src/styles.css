@@ -1996,3 +1996,132 @@ select:focus-visible {
     gap: 6px;
   }
 }
+
+/* Personal Records & Best Efforts (#29) */
+.pr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 10px;
+}
+
+.pr-grid.compact {
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.pr-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+button.pr-card {
+  cursor: pointer;
+}
+
+button.pr-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-hover);
+}
+
+.pr-card.all-time {
+  border-color: rgba(234, 179, 8, 0.45);
+}
+
+.pr-card.year {
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.pr-card.empty {
+  opacity: 0.65;
+}
+
+.pr-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+}
+
+.pr-card-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.pr-card-value {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.pr-card-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pr-card-name {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+
+.pr-icon-gold {
+  color: var(--warn-text);
+  flex-shrink: 0;
+}
+
+.pr-icon-silver {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.pr-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.pr-badge.all-time {
+  background: var(--warn-dim);
+  border-color: rgba(234, 179, 8, 0.45);
+  color: var(--warn-text);
+}
+
+.pr-badge.year {
+  background: var(--surface-2);
+  border-color: var(--border-hover);
+  color: var(--muted);
+}
+
+.pr-badge.clickable {
+  cursor: pointer;
+}
+
+.pr-badge.clickable:hover {
+  filter: brightness(1.08);
+}

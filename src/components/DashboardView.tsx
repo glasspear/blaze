@@ -16,6 +16,8 @@ import type {
   AppDashboardData,
   AppSettings,
   GearItem,
+  PersonalRecordEntry,
+  PersonalRecordsSummary,
   PlannedWorkout,
   StoredRouteSummary,
   WatchAppSummary,
@@ -42,6 +44,7 @@ import {
 import { gearDisplayName, gearWearPercent, gearWearStatus } from "../utils/gear";
 import { resolveAppIcon, resolveWidgetColor } from "./widgets/widgetPalette";
 import { ZoneDistributionBars } from "./ZoneDistributionBars";
+import { PersonalRecordsCard } from "./PersonalRecordsCard";
 
 interface DashboardViewProps {
   activities: ActivitySummary[];
@@ -49,10 +52,12 @@ interface DashboardViewProps {
   watchApps: WatchAppSummary[];
   gear: GearItem[];
   aggregateZones: AggregateZoneDistribution | null;
+  personalRecords: PersonalRecordsSummary | null;
   settings: AppSettings;
   effectiveTheme: "dark" | "light";
   accentHex: string;
   onOpenActivity: (activity: ActivitySummary) => void;
+  onOpenPrRecord: (entry: PersonalRecordEntry) => void;
   onNavigate: (view: "calendar" | "workouts" | "routes" | "activities" | "gear") => void;
   onOpenWatchApp: (appId: string) => void;
 }
@@ -68,10 +73,12 @@ export function DashboardView({
   watchApps,
   gear,
   aggregateZones,
+  personalRecords,
   settings,
   effectiveTheme,
   accentHex,
   onOpenActivity,
+  onOpenPrRecord,
   onNavigate,
   onOpenWatchApp,
 }: DashboardViewProps) {
@@ -202,6 +209,7 @@ export function DashboardView({
     prefs.showThisWeek ||
     prefs.showUpcomingWorkout ||
     prefs.showRecentActivities ||
+    prefs.showPersonalRecords ||
     prefs.showZones ||
     prefs.showGear ||
     prefs.showRoutes ||
@@ -254,6 +262,7 @@ export function DashboardView({
                   ["showThisWeek", "This Week Snapshot"],
                   ["showUpcomingWorkout", "Today & Upcoming Workouts"],
                   ["showRecentActivities", "Recent Activities"],
+                  ["showPersonalRecords", "Personal Records & Best Efforts"],
                   ["showZones", "Training Zones (30d)"],
                   ["showGear", "Active Gear Mileage"],
                   ["showRoutes", "Synced Routes"],
@@ -545,6 +554,27 @@ export function DashboardView({
                   ))}
                 </div>
               )}
+            </section>
+          )}
+
+          {prefs.showPersonalRecords && (
+            <section className="card dash-card" style={{ gridColumn: "1 / -1" }}>
+              <div className="dash-card-head">
+                <h3 style={{ margin: 0 }}>Personal Records</h3>
+                <button
+                  type="button"
+                  className="dash-section-link"
+                  onClick={() => onNavigate("activities")}
+                >
+                  All Activities <ArrowRight size={13} />
+                </button>
+              </div>
+              <PersonalRecordsCard
+                records={personalRecords}
+                units={settings.units}
+                compact
+                onOpenRecord={onOpenPrRecord}
+              />
             </section>
           )}
 

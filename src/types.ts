@@ -626,3 +626,39 @@ export interface ProviderAccount {
   id: string;
   name: string;
 }
+
+export interface PersonalRecordEntry {
+  kind: string;
+  label: string;
+  activity_id: string;
+  activity_name: string;
+  started_at: string | null;
+  value: number;
+  distance_m: number | null;
+  duration_s: number | null;
+  avg_speed_mps: number | null;
+  start_tp_idx: number | null;
+  end_tp_idx: number | null;
+}
+
+export interface PersonalRecordBoard {
+  efforts: PersonalRecordEntry[];
+  longest_run: PersonalRecordEntry | null;
+  biggest_climb: PersonalRecordEntry | null;
+}
+
+export interface PrBadge {
+  kind: string;
+  label: string;
+  scope: "all_time" | "year";
+  start_tp_idx: number | null;
+  end_tp_idx: number | null;
+}
+
+export interface PersonalRecordsSummary {
+  year: number;
+  scanned_count: number;
+  all_time: PersonalRecordBoard;
+  current_year: PersonalRecordBoard;
+  activity_badges: Record<string, PrBadge[]>;
+}
