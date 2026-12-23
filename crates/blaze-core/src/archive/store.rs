@@ -112,6 +112,8 @@ pub struct ActivitySummary {
     pub uploaded_smashrun: bool,
     #[serde(default)]
     pub gear_id: Option<String>,
+    #[serde(default)]
+    pub exclude_from_pr: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -401,6 +403,23 @@ impl ArchiveStore {
             ",
         )?;
         self.migrate_gear_column()?;
+        self.migrate_exclude_pr_column()?;
+        Ok(())
+    }
+
+    fn migrate_exclude_pr_column(&self) -> Result<()> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(activities)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if !cols.iter().any(|c| c == "exclude_from_pr") {
+            self.conn.execute(
+                "ALTER TABLE activities ADD COLUMN exclude_from_pr INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+            // Flush PR cache once so existing databases re-scan with hardened v2 filters.
+            let _ = self.conn.execute("DELETE FROM activity_pr_cache", []);
+        }
         Ok(())
     }
 
@@ -557,6 +576,7 @@ impl ArchiveStore {
             uploaded_intervals: false,
             uploaded_smashrun: false,
             gear_id,
+            exclude_from_pr: false,
         })
     }
 
@@ -568,7 +588,8 @@ impl ArchiveStore {
                     a.has_gps, a.has_workout, a.raw_format,
                     EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'intervals_icu'),
                     EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'smashrun'),
-                    a.gear_id
+                    a.gear_id,
+                    COALESCE(a.exclude_from_pr, 0)
              FROM activities a
              ORDER BY COALESCE(a.started_at, a.imported_at) DESC",
         )?;
@@ -595,6 +616,7 @@ impl ArchiveStore {
                 uploaded_intervals: r.get::<_, i64>(18)? != 0,
                 uploaded_smashrun: r.get::<_, i64>(19)? != 0,
                 gear_id: r.get(20)?,
+                exclude_from_pr: r.get::<_, i64>(21)? != 0,
             })
         })?;
         let mut out = Vec::new();
@@ -855,6 +877,7 @@ impl ArchiveStore {
             uploaded_intervals: provider_id == "intervals_icu",
             uploaded_smashrun: provider_id == "smashrun",
             gear_id,
+            exclude_from_pr: false,
         }))
     }
 
@@ -1126,7 +1149,8 @@ impl ArchiveStore {
                     a.has_gps, a.has_workout, a.raw_format,
                     EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'intervals_icu'),
                     EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'smashrun'),
-                    a.gear_id
+                    a.gear_id,
+                    COALESCE(a.exclude_from_pr, 0)
              FROM activities a
              WHERE a.id = ?1",
             params![id],
@@ -1153,6 +1177,7 @@ impl ArchiveStore {
                     uploaded_intervals: r.get::<_, i64>(18)? != 0,
                     uploaded_smashrun: r.get::<_, i64>(19)? != 0,
                     gear_id: r.get(20)?,
+                    exclude_from_pr: r.get::<_, i64>(21)? != 0,
                 })
             },
         )?;
@@ -1249,7 +1274,8 @@ impl ArchiveStore {
                     a.has_gps, a.has_workout, a.raw_format,
                     EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'intervals_icu'),
                     EXISTS(SELECT 1 FROM activity_uploads u WHERE u.activity_id = a.id AND u.provider_id = 'smashrun'),
-                    a.gear_id
+                    a.gear_id,
+                    COALESCE(a.exclude_from_pr, 0)
              FROM activities a
              WHERE a.raw_format = 'fit'
                AND (
@@ -1287,6 +1313,7 @@ impl ArchiveStore {
                 uploaded_intervals: r.get::<_, i64>(18)? != 0,
                 uploaded_smashrun: r.get::<_, i64>(19)? != 0,
                 gear_id: r.get(20)?,
+                exclude_from_pr: r.get::<_, i64>(21)? != 0,
             })
         })?;
         let mut out = Vec::new();
@@ -2183,6 +2210,18 @@ impl ArchiveStore {
         );
     }
 
+    pub fn set_activity_exclude_from_pr(
+        &self,
+        activity_id: &str,
+        excluded: bool,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE activities SET exclude_from_pr = ?2 WHERE id = ?1",
+            params![activity_id, if excluded { 1 } else { 0 }],
+        )?;
+        Ok(())
+    }
+
     /// Scan all archived running activities (using SQLite `activity_pr_cache`) to compute
     /// All-Time and Current Year Personal Records, Longest Run, Biggest Climb, and activity badges.
     pub fn personal_records(
@@ -2217,7 +2256,7 @@ impl ArchiveStore {
         };
 
         for act in activities {
-            if !crate::providers::is_smashrun_supported_sport(&act.sport) {
+            if act.exclude_from_pr || !crate::providers::is_smashrun_supported_sport(&act.sport) {
                 continue;
             }
             scanned_count += 1;
@@ -2226,12 +2265,17 @@ impl ArchiveStore {
                 .as_deref()
                 .is_some_and(|s| s.starts_with(&year_prefix));
 
-            if act.distance_m > 0.0 {
-                let dur_s = if act.duration_ms > 0 {
-                    Some(act.duration_ms as f64 / 1000.0)
-                } else {
-                    None
-                };
+            let act_dur_s = if act.duration_ms > 0 {
+                Some(act.duration_ms as f64 / 1000.0)
+            } else {
+                None
+            };
+            let plausible_longest = act.distance_m > 0.0
+                && act_dur_s
+                    .map(|d| d <= 0.0 || act.distance_m / d <= 7.5)
+                    .unwrap_or(true);
+
+            if plausible_longest {
                 let entry = PersonalRecordEntry {
                     kind: "longest_run".to_string(),
                     label: "Longest Run".to_string(),
@@ -2240,7 +2284,7 @@ impl ArchiveStore {
                     started_at: act.started_at.clone(),
                     value: act.distance_m,
                     distance_m: Some(act.distance_m),
-                    duration_s: dur_s,
+                    duration_s: act_dur_s,
                     avg_speed_mps: act.avg_speed_mps,
                     start_tp_idx: None,
                     end_tp_idx: None,
@@ -2321,7 +2365,7 @@ impl ArchiveStore {
                         continue;
                     };
                     let computed =
-                        compute_activity_best_efforts(&detail.trackpoints, &act.sport);
+                        compute_activity_best_efforts(&detail.trackpoints, &act.sport, act_dur_s);
                     self.invalidate_activity_pr_cache(&act.id);
                     let _ = self.conn.execute(
                         "INSERT OR REPLACE INTO activity_pr_cache
@@ -2379,7 +2423,7 @@ impl ArchiveStore {
         let ordered = |map: &mut BTreeMap<String, PersonalRecordEntry>| -> Vec<PersonalRecordEntry> {
             BEST_EFFORT_TARGETS
                 .iter()
-                .filter_map(|(k, _, _)| map.remove(*k))
+                .filter_map(|(k, _, _, _)| map.remove(*k))
                 .collect()
         };
 

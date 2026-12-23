@@ -434,6 +434,7 @@ export interface ActivitySummary {
   uploaded_intervals: boolean;
   uploaded_smashrun: boolean;
   gear_id?: string | null;
+  exclude_from_pr?: boolean;
 }
 
 export type GearKind = "shoes" | "bike" | "other";

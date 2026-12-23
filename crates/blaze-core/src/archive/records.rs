@@ -7,25 +7,24 @@ use serde::{Deserialize, Serialize};
 use crate::fit::model::TrackPoint;
 use crate::providers::is_smashrun_supported_sport;
 
-/// Maximum plausible sustained running speed (m/s) used to reject GPS teleport spikes.
-/// 8.5 m/s ~= 1:57/km (well above world-record 1 km pace).
-pub const MAX_PLAUSIBLE_RUN_SPEED_MPS: f64 = 8.5;
-
-/// Canonical distance best-effort targets in ascending order.
-pub const BEST_EFFORT_TARGETS: &[(&str, &str, f64)] = &[
-    ("1k", "1 km", 1_000.0),
-    ("1mi", "1 mi", 1_609.344),
-    ("5k", "5K", 5_000.0),
-    ("10k", "10K", 10_000.0),
-    ("half", "Half Marathon", 21_097.5),
-    ("marathon", "Marathon", 42_195.0),
+/// Canonical distance best-effort targets in ascending order:
+/// `(kind, label, distance_m, max_plausible_speed_mps)`.
+/// Speed caps sit slightly above world-record pace so GPS glitches / bike rides
+/// logged as runs cannot pollute PR boards.
+pub const BEST_EFFORT_TARGETS: &[(&str, &str, f64, f64)] = &[
+    ("1k", "1 km", 1_000.0, 7.2),        // min ~2:19
+    ("1mi", "1 mi", 1_609.344, 6.9),     // min ~3:53
+    ("5k", "5K", 5_000.0, 6.4),          // min ~13:01
+    ("10k", "10K", 10_000.0, 6.0),       // min ~27:46
+    ("half", "Half Marathon", 21_097.5, 5.8), // min ~1:00:37
+    ("marathon", "Marathon", 42_195.0, 5.5),  // min ~2:07:51
 ];
 
 pub fn effort_label_and_distance(kind: &str) -> Option<(&'static str, f64)> {
     BEST_EFFORT_TARGETS
         .iter()
-        .find(|(k, _, _)| *k == kind)
-        .map(|(_, label, dist)| (*label, *dist))
+        .find(|(k, _, _, _)| *k == kind)
+        .map(|(_, label, dist, _)| (*label, *dist))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,9 +86,16 @@ struct DistPoint {
 
 /// Compute the fastest moving-window best efforts for each canonical distance target
 /// in a single activity's trackpoint stream.
+///
+/// Rejects:
+/// - Streams whose elapsed span is < 75% of `expected_duration_s` (e.g. smart-recorded
+///   Smashrun streams whose `elapsed_s` was compressed to sample indices).
+/// - Windows containing a GPS teleport spike (sudden large jump at impossible speed).
+/// - Windows faster than each distance's `max_plausible_speed_mps`.
 pub fn compute_activity_best_efforts(
     trackpoints: &[TrackPoint],
     sport: &str,
+    expected_duration_s: Option<f64>,
 ) -> Vec<BestEffortCandidate> {
     if !is_smashrun_supported_sport(sport) || trackpoints.len() < 2 {
         return Vec::new();
@@ -120,10 +126,31 @@ pub fn compute_activity_best_efforts(
     if pts.len() < 2 {
         return Vec::new();
     }
+
+    let span_s = pts.last().unwrap().elapsed_s - pts[0].elapsed_s;
+    if let Some(expected_s) = expected_duration_s {
+        if expected_s > 60.0 && span_s < expected_s * 0.75 {
+            return Vec::new();
+        }
+    }
+
+    // Prefix count of GPS teleport / corrupted distance jumps so any window
+    // spanning a bad step is skipped in O(1).
+    let mut bad_prefix: Vec<usize> = Vec::with_capacity(pts.len());
+    bad_prefix.push(0);
+    for k in 1..pts.len() {
+        let seg_dist = pts[k].dist_m - pts[k - 1].dist_m;
+        let seg_dt = pts[k].elapsed_s - pts[k - 1].elapsed_s;
+        let is_bad = (seg_dt == 0.0 && seg_dist > 25.0)
+            || (seg_dt > 0.0 && seg_dist > 40.0 && seg_dist / seg_dt > 9.5)
+            || (seg_dist > 150.0 && seg_dt <= 15.0);
+        bad_prefix.push(bad_prefix[k - 1] + usize::from(is_bad));
+    }
+
     let total_dist = pts.last().map(|p| p.dist_m - pts[0].dist_m).unwrap_or(0.0);
 
     let mut out = Vec::new();
-    for &(kind, _label, target_m) in BEST_EFFORT_TARGETS {
+    for &(kind, _label, target_m, max_speed_mps) in BEST_EFFORT_TARGETS {
         if total_dist < target_m {
             continue;
         }
@@ -143,6 +170,9 @@ pub fn compute_activity_best_efforts(
             if j >= pts.len() {
                 break;
             }
+            if bad_prefix[j] > bad_prefix[i] {
+                continue;
+            }
 
             let prev = &pts[j - 1];
             let curr = &pts[j];
@@ -159,7 +189,7 @@ pub fn compute_activity_best_efforts(
                 continue;
             }
             let speed = target_m / dt;
-            if speed > MAX_PLAUSIBLE_RUN_SPEED_MPS {
+            if speed > max_speed_mps {
                 continue;
             }
 
@@ -204,7 +234,7 @@ mod tests {
     fn constant_pace_6k_finds_exact_1k_1mi_5k() {
         // 4.0 m/s = 250 s/km (4:10/km) for 6000 m (1500 s).
         let tps: Vec<TrackPoint> = (0..=1500).map(|s| mk_tp(s as f64, s as f64 * 4.0)).collect();
-        let efforts = compute_activity_best_efforts(&tps, "running");
+        let efforts = compute_activity_best_efforts(&tps, "running", Some(1500.0));
         assert_eq!(efforts.len(), 3);
 
         let e1k = efforts.iter().find(|e| e.kind == "1k").unwrap();
@@ -230,11 +260,19 @@ mod tests {
         for s in 1..=200 {
             tps.push(mk_tp((400 + s) as f64, 1000.0 + s as f64 * 5.0));
         }
-        let efforts = compute_activity_best_efforts(&tps, "trail_running");
+        let efforts = compute_activity_best_efforts(&tps, "trail_running", Some(600.0));
         let e1k = efforts.iter().find(|e| e.kind == "1k").unwrap();
         assert!((e1k.duration_s - 200.0).abs() < 1e-6);
         assert_eq!(e1k.start_tp_idx, 400);
         assert_eq!(e1k.end_tp_idx, 600);
+    }
+
+    #[test]
+    fn rejects_compressed_smashrun_timestamps() {
+        // 875 samples covering 6021 m with elapsed_s = 0..874, while activity duration was 2751 s.
+        let tps: Vec<TrackPoint> = (0..875).map(|s| mk_tp(s as f64, s as f64 * 6.88)).collect();
+        let efforts = compute_activity_best_efforts(&tps, "running", Some(2751.6));
+        assert!(efforts.is_empty());
     }
 
     #[test]
@@ -245,16 +283,16 @@ mod tests {
             mk_tp(10.0, 1500.0),
             mk_tp(20.0, 1510.0),
         ];
-        let efforts = compute_activity_best_efforts(&tps, "running");
+        let efforts = compute_activity_best_efforts(&tps, "running", None);
         assert!(efforts.is_empty());
     }
 
     #[test]
     fn skips_non_running_and_short_runs() {
         let tps: Vec<TrackPoint> = (0..=500).map(|s| mk_tp(s as f64, s as f64 * 5.0)).collect();
-        assert!(compute_activity_best_efforts(&tps, "cycling").is_empty());
+        assert!(compute_activity_best_efforts(&tps, "cycling", None).is_empty());
 
         let short: Vec<TrackPoint> = (0..=200).map(|s| mk_tp(s as f64, s as f64 * 4.0)).collect();
-        assert!(compute_activity_best_efforts(&short, "running").is_empty());
+        assert!(compute_activity_best_efforts(&short, "running", None).is_empty());
     }
 }

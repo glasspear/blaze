@@ -2236,6 +2236,52 @@ export default function App() {
                         )}
                       </div>
                       <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+                        {isRunningSport(selectedActivity.sport) && (
+                          <button
+                            type="button"
+                            className={`btn sm${selectedActivity.exclude_from_pr ? " warn" : ""}`}
+                            title={
+                              selectedActivity.exclude_from_pr
+                                ? "Include this activity in Personal Records again"
+                                : "Exclude this activity from Personal Records (e.g. bad GPS or mis-tagged bike ride)"
+                            }
+                            onClick={async () => {
+                              const nextExcluded = !selectedActivity.exclude_from_pr;
+                              try {
+                                await invoke("set_activity_exclude_pr", {
+                                  id: selectedActivity.id,
+                                  excluded: nextExcluded,
+                                });
+                                setActivities((prev) =>
+                                  prev.map((a) =>
+                                    a.id === selectedActivity.id
+                                      ? { ...a, exclude_from_pr: nextExcluded }
+                                      : a
+                                  )
+                                );
+                                setSelectedActivity((prev) =>
+                                  prev && prev.id === selectedActivity.id
+                                    ? { ...prev, exclude_from_pr: nextExcluded }
+                                    : prev
+                                );
+                                const updatedPr = await invoke<PersonalRecordsSummary>(
+                                  "get_personal_records"
+                                );
+                                setPersonalRecords(updatedPr);
+                                showToast(
+                                  "ok",
+                                  nextExcluded
+                                    ? "Excluded from Personal Records."
+                                    : "Included in Personal Records."
+                                );
+                              } catch (e) {
+                                showToast("err", String(e));
+                              }
+                            }}
+                          >
+                            {selectedActivity.exclude_from_pr ? "PR Excluded" : "Exclude PR"}
+                          </button>
+                        )}
                         {selectedActivity.uploaded_smashrun && (
                           <button
                             type="button"

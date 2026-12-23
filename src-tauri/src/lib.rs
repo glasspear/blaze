@@ -510,6 +510,18 @@ fn set_activity_gear(
 }
 
 #[tauri::command]
+fn set_activity_exclude_pr(
+    state: State<'_, AppState>,
+    id: String,
+    excluded: bool,
+) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .set_activity_exclude_from_pr(&id, excluded)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn get_aggregate_zones(
     state: State<'_, AppState>,
     days_back: u32,
@@ -1634,6 +1646,7 @@ pub fn run() {
             set_gear_retired,
             delete_gear,
             set_activity_gear,
+            set_activity_exclude_pr,
             get_aggregate_zones,
             get_personal_records,
             pull_intervals_zones,
