@@ -344,6 +344,79 @@ async fn sync_pushes_updates_removes_and_prunes() {
     assert_eq!(list_watch_workouts(&transport).unwrap().len(), 0);
 }
 
+#[tokio::test]
+async fn sync_auto_removes_completed_scheduled_workout() {
+    let watch_dir = TempDir::new().unwrap();
+    let data_dir = TempDir::new().unwrap();
+    fs::create_dir_all(watch_dir.path().join("Apps/Running/Activity")).unwrap();
+    fs::create_dir_all(watch_dir.path().join("Workouts/Schedule")).unwrap();
+
+    let transport = UsbMassStorageTransport::new(watch_dir.path().to_path_buf());
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+
+    let today = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+    let tomorrow = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+    let wf_bytes = encode_workout(&sample_interval_workout()).unwrap();
+    transport
+        .write_file("/Workouts/Schedule/2026-12-23.fit", &wf_bytes)
+        .unwrap();
+
+    // Seed a completed activity on today's date via ingest_remote_summary
+    store
+        .ingest_remote_summary(
+            "intervals_icu",
+            "ev-done",
+            Some("2026-12-23T12:00:00+00:00"),
+            "Completed Run",
+            "running",
+            1_800_000,
+            1_800_000,
+            5_000.0,
+            Some(148),
+            Some(165),
+            Some(2.77),
+            Some(20.0),
+            Some(320),
+        )
+        .unwrap();
+
+    let prov = MockProvider {
+        workouts: vec![
+            PlannedWorkout {
+                provider_id: "intervals_icu".into(),
+                external_event_id: "ev-today".into(),
+                date: Some(today),
+                name: "Today Easy".into(),
+                description: String::new(),
+                sport: "Run".into(),
+                program: sample_interval_workout(),
+                raw_fit: None,
+                degraded_notes: Vec::new(),
+            },
+            PlannedWorkout {
+                provider_id: "intervals_icu".into(),
+                external_event_id: "ev-tomorrow".into(),
+                date: Some(tomorrow),
+                name: "Tomorrow Tempo".into(),
+                description: String::new(),
+                sport: "Run".into(),
+                program: sample_interval_workout(),
+                raw_fit: None,
+                degraded_notes: Vec::new(),
+            },
+        ],
+    };
+
+    let rep = sync_all(&transport, &store, Some(&prov), today)
+        .await
+        .unwrap();
+    assert_eq!(rep.workouts_pushed, 1); // only tomorrow
+    assert_eq!(rep.workouts_removed, 1); // removed today
+    let remaining = list_watch_workouts(&transport).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].file_name, "2026-12-24.fit");
+}
+
 #[test]
 fn serial_protocol_parsers_work() {
     let info = parse_dev_info("4 on 1.7.0", "/dev/cu.usbmodem1").unwrap();

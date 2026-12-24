@@ -159,6 +159,10 @@ fn default_mid() -> f64 {
     50.0
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutineCatalogItem {
     pub id: String,
@@ -175,6 +179,8 @@ pub struct RoutineCatalogItem {
     pub default_rest_s: Option<u32>,
     #[serde(default)]
     pub bilateral: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
 }
 
 fn default_output_format() -> String {

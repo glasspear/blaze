@@ -1401,6 +1401,32 @@ fn list_app_exercises(
 }
 
 #[tauri::command]
+fn save_app_exercise(
+    app_id: String,
+    item: blaze_core::apps::RoutineCatalogItem,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .save_app_exercise(&app_id, &item)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_app_exercise(
+    app_id: String,
+    exercise_id: String,
+    name: String,
+    is_builtin: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .remove_app_exercise(&app_id, &exercise_id, &name, is_builtin)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn list_scheduled_plan_items(
     state: State<'_, AppState>,
 ) -> Result<Vec<blaze_core::archive::ScheduledPlanItem>, String> {
@@ -1847,6 +1873,8 @@ pub fn run() {
             sync_routes_now,
             list_app_routines,
             list_app_exercises,
+            save_app_exercise,
+            remove_app_exercise,
             list_scheduled_plan_items,
             add_scheduled_plan_item,
             delete_scheduled_plan_item,

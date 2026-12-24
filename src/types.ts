@@ -260,6 +260,7 @@ export interface RoutineCatalogItem {
   default_reps?: number | null;
   default_rest_s?: number | null;
   bilateral?: boolean;
+  hidden?: boolean;
 }
 
 export interface RoutineBuilderSpec {

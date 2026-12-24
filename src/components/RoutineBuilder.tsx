@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   CalendarPlus,
+  Pencil,
   Plus,
   RefreshCw,
   Repeat,
@@ -160,6 +161,15 @@ export function RoutineBuilder({
   const [category, setCategory] = useState("All");
   const [customName, setCustomName] = useState("");
   const [targetBlockIdx, setTargetBlockIdx] = useState<number | null>(null);
+  const [editingExerciseId, setEditingExerciseId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    name: string;
+    bilateral: boolean;
+    mode: "reps" | "hold";
+    reps: number;
+    duration_s: number;
+    rest_s: number;
+  } | null>(null);
 
   const loadRoutines = async (preferId?: string | null) => {
     try {
@@ -239,24 +249,108 @@ export function RoutineBuilder({
   };
 
   const mergedCatalog = useMemo(() => {
+    const learnedById = new Map<string, RoutineCatalogItem>();
+    for (const item of learnedExercises) {
+      learnedById.set(item.id.toLowerCase(), item);
+    }
     const seenIds = new Set<string>();
-    const seenNames = new Set<string>();
-    const out: RoutineCatalogItem[] = [];
+    const out: (RoutineCatalogItem & { isBuiltin: boolean })[] = [];
     for (const item of spec.catalog) {
-      seenIds.add(item.id.toLowerCase());
-      seenNames.add(item.name.trim().toLowerCase());
-      out.push(item);
+      const idKey = item.id.toLowerCase();
+      seenIds.add(idKey);
+      const ov = learnedById.get(idKey);
+      if (ov?.hidden) continue;
+      if (ov) {
+        out.push({
+          ...item,
+          name: ov.name || item.name,
+          default_duration_s: ov.default_duration_s ?? item.default_duration_s,
+          default_sets: ov.default_sets ?? item.default_sets,
+          default_reps: ov.default_reps ?? item.default_reps,
+          default_rest_s: ov.default_rest_s ?? item.default_rest_s,
+          bilateral: ov.bilateral,
+          isBuiltin: true,
+        });
+      } else {
+        out.push({ ...item, isBuiltin: true });
+      }
     }
     for (const item of learnedExercises) {
       const idKey = item.id.toLowerCase();
-      const nameKey = item.name.trim().toLowerCase();
-      if (seenIds.has(idKey) || seenNames.has(nameKey)) continue;
+      if (seenIds.has(idKey) || item.hidden) continue;
       seenIds.add(idKey);
-      seenNames.add(nameKey);
-      out.push(item);
+      out.push({ ...item, isBuiltin: false });
     }
     return out;
   }, [spec.catalog, learnedExercises]);
+
+  const startEditCatalogItem = (item: RoutineCatalogItem) => {
+    const supportsBoth = fields.has("reps") && fields.has("duration_s");
+    const isHold = supportsBoth
+      ? item.default_duration_s != null && item.default_reps == null
+      : fields.has("duration_s");
+    setEditingExerciseId(item.id);
+    setEditDraft({
+      name: item.name,
+      bilateral: !!item.bilateral,
+      mode: isHold ? "hold" : "reps",
+      reps: item.default_reps ?? 10,
+      duration_s: item.default_duration_s ?? 30,
+      rest_s: item.default_rest_s ?? 45,
+    });
+  };
+
+  const handleSaveCatalogEdit = async (item: RoutineCatalogItem) => {
+    if (!editDraft || !editDraft.name.trim()) {
+      onToast("err", "Exercise name cannot be empty.");
+      return;
+    }
+    try {
+      await invoke("save_app_exercise", {
+        appId,
+        item: {
+          id: item.id,
+          name: editDraft.name.trim(),
+          category: item.category ?? null,
+          default_duration_s: editDraft.mode === "hold" ? editDraft.duration_s : null,
+          default_sets: item.default_sets ?? null,
+          default_reps: editDraft.mode === "reps" ? editDraft.reps : null,
+          default_rest_s: fields.has("rest_s") ? editDraft.rest_s : null,
+          bilateral: editDraft.bilateral,
+          hidden: false,
+        },
+      });
+      const learned = await invoke<RoutineCatalogItem[]>("list_app_exercises", { appId });
+      setLearnedExercises(learned);
+      setEditingExerciseId(null);
+      setEditDraft(null);
+      onToast("ok", `Updated "${editDraft.name.trim()}".`);
+    } catch (e) {
+      onToast("err", String(e));
+    }
+  };
+
+  const handleRemoveCatalogItem = async (
+    item: RoutineCatalogItem & { isBuiltin: boolean }
+  ) => {
+    try {
+      await invoke("remove_app_exercise", {
+        appId,
+        exerciseId: item.id,
+        name: item.name,
+        isBuiltin: item.isBuiltin,
+      });
+      const learned = await invoke<RoutineCatalogItem[]>("list_app_exercises", { appId });
+      setLearnedExercises(learned);
+      if (editingExerciseId === item.id) {
+        setEditingExerciseId(null);
+        setEditDraft(null);
+      }
+      onToast("ok", `Removed "${item.name}" from catalog.`);
+    } catch (e) {
+      onToast("err", String(e));
+    }
+  };
 
   const categories = useMemo(() => {
     const seen = new Set<string>(["All"]);
@@ -603,6 +697,14 @@ export function RoutineBuilder({
             </button>
           </div>
         )}
+        <button
+          type="button"
+          className={`rb-toggle-pill ${step.bilateral ? "active" : ""}`}
+          title="Toggle Left / Right (each side)"
+          onClick={() => onPatch({ bilateral: !step.bilateral })}
+        >
+          L/R
+        </button>
       </div>
     );
   };
@@ -841,28 +943,175 @@ export function RoutineBuilder({
           )}
 
           <div className="rb-catalog-list">
-            {filteredCatalog.map((item) => (
-              <div key={item.id} className="rb-catalog-row">
-                <div style={{ minWidth: 0 }}>
-                  <div className="rb-truncate" style={{ fontSize: 13, fontWeight: 500 }}>
-                    {item.name}
+            {filteredCatalog.map((item) => {
+              const isEditing = editingExerciseId === item.id && editDraft !== null;
+              return (
+                <div key={item.id} className="rb-catalog-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+                  <div className="row between" style={{ gap: 6, width: "100%" }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="rb-truncate" style={{ fontSize: 13, fontWeight: 500 }}>
+                        {item.name}
+                      </div>
+                      <div className="muted" style={{ fontSize: 11 }}>
+                        {item.category ?? "General"}
+                        {item.default_duration_s ? ` · ${item.default_duration_s}s` : ""}
+                        {item.default_reps ? ` · ${item.default_reps} reps` : ""}
+                        {item.bilateral ? " · L/R" : ""}
+                      </div>
+                    </div>
+                    <div className="rb-step-actions">
+                      <button
+                        type="button"
+                        className="rb-icon-btn"
+                        title="Edit exercise"
+                        aria-label={`Edit ${item.name}`}
+                        onClick={() =>
+                          isEditing
+                            ? (setEditingExerciseId(null), setEditDraft(null))
+                            : startEditCatalogItem(item)
+                        }
+                      >
+                        <Pencil size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        className="rb-icon-btn"
+                        title="Remove from catalog"
+                        aria-label={`Remove ${item.name}`}
+                        onClick={() => handleRemoveCatalogItem(item)}
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={atLimit}
+                        onClick={() => handleAddStep(makeStepFromCatalog(spec, item))}
+                      >
+                        {atLimit ? "Full" : "Add"}
+                      </button>
+                    </div>
                   </div>
-                  <div className="muted" style={{ fontSize: 11 }}>
-                    {item.category ?? "General"}
-                    {item.default_duration_s ? ` · ${item.default_duration_s}s` : ""}
-                    {item.bilateral ? " · L/R" : ""}
-                  </div>
+                  {isEditing && editDraft && (
+                    <div className="rb-catalog-edit">
+                      <input
+                        type="text"
+                        className="rb-input"
+                        style={{ padding: "4px 6px", fontSize: 12 }}
+                        value={editDraft.name}
+                        onChange={(e) => setEditDraft({ ...editDraft, name: e.target.value })}
+                        aria-label="Exercise name"
+                      />
+                      <div className="row" style={{ gap: 6, flexWrap: "wrap", fontSize: 11.5 }}>
+                        <label className="dash-check-label" style={{ gap: 4 }}>
+                          <input
+                            type="checkbox"
+                            checked={editDraft.bilateral}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, bilateral: e.target.checked })
+                            }
+                          />
+                          <span>L/R (each side)</span>
+                        </label>
+                        {fields.has("reps") && fields.has("duration_s") && (
+                          <div className="rb-mode-toggle">
+                            <button
+                              type="button"
+                              className={editDraft.mode === "reps" ? "active" : ""}
+                              onClick={() => setEditDraft({ ...editDraft, mode: "reps" })}
+                            >
+                              Reps
+                            </button>
+                            <button
+                              type="button"
+                              className={editDraft.mode === "hold" ? "active" : ""}
+                              onClick={() => setEditDraft({ ...editDraft, mode: "hold" })}
+                            >
+                              Hold
+                            </button>
+                          </div>
+                        )}
+                        {editDraft.mode === "hold" ? (
+                          <label className="row" style={{ gap: 4 }}>
+                            <span className="muted">Sec</span>
+                            <input
+                              type="number"
+                              min={5}
+                              max={600}
+                              className="rb-input"
+                              style={{ width: 52, padding: "2px 4px", fontSize: 12 }}
+                              value={editDraft.duration_s}
+                              onChange={(e) =>
+                                setEditDraft({
+                                  ...editDraft,
+                                  duration_s: Math.max(5, Number(e.target.value) || 30),
+                                })
+                              }
+                            />
+                          </label>
+                        ) : (
+                          <label className="row" style={{ gap: 4 }}>
+                            <span className="muted">Reps</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              className="rb-input"
+                              style={{ width: 48, padding: "2px 4px", fontSize: 12 }}
+                              value={editDraft.reps}
+                              onChange={(e) =>
+                                setEditDraft({
+                                  ...editDraft,
+                                  reps: Math.max(1, Number(e.target.value) || 10),
+                                })
+                              }
+                            />
+                          </label>
+                        )}
+                        {fields.has("rest_s") && (
+                          <label className="row" style={{ gap: 4 }}>
+                            <span className="muted">Rest</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={300}
+                              className="rb-input"
+                              style={{ width: 48, padding: "2px 4px", fontSize: 12 }}
+                              value={editDraft.rest_s}
+                              onChange={(e) =>
+                                setEditDraft({
+                                  ...editDraft,
+                                  rest_s: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                            />
+                          </label>
+                        )}
+                      </div>
+                      <div className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          onClick={() => {
+                            setEditingExerciseId(null);
+                            setEditDraft(null);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          onClick={() => handleSaveCatalogEdit(item)}
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={atLimit}
-                  onClick={() => handleAddStep(makeStepFromCatalog(spec, item))}
-                >
-                  {atLimit ? "Full" : "Add"}
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 

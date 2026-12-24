@@ -392,6 +392,7 @@ impl ArchiveStore {
                 default_reps INTEGER,
                 default_rest_s INTEGER,
                 bilateral INTEGER NOT NULL DEFAULT 0,
+                hidden INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (app_id, exercise_id)
             );
@@ -429,6 +430,10 @@ impl ArchiveStore {
         )?;
         self.migrate_gear_column()?;
         self.migrate_exclude_pr_column()?;
+        let _ = self.conn.execute(
+            "ALTER TABLE app_learned_exercises ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(())
     }
 
@@ -1446,6 +1451,25 @@ impl ArchiveStore {
             params![provider_id],
         )?;
         Ok(paths)
+    }
+
+    /// Distinct YYYY-MM-DD dates with at least one completed activity in `[oldest_iso, newest_iso]`.
+    pub fn completed_activity_dates(
+        &self,
+        oldest_iso: &str,
+        newest_iso: &str,
+    ) -> Result<std::collections::HashSet<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT substr(started_at, 1, 10)
+             FROM activities
+             WHERE started_at IS NOT NULL
+               AND substr(started_at, 1, 10) >= ?1
+               AND substr(started_at, 1, 10) <= ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![oldest_iso, newest_iso], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<std::collections::HashSet<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn clear_provider_planned_workouts(&self, provider_id: &str) -> Result<usize> {
@@ -2944,7 +2968,7 @@ impl ArchiveStore {
         }
 
         let mut stmt = self.conn.prepare(
-            "SELECT exercise_id, name, default_duration_s, default_sets, default_reps, default_rest_s, bilateral
+            "SELECT exercise_id, name, default_duration_s, default_sets, default_reps, default_rest_s, bilateral, hidden
              FROM app_learned_exercises
              WHERE app_id = ?1
              ORDER BY name COLLATE NOCASE ASC",
@@ -2960,10 +2984,88 @@ impl ArchiveStore {
                     default_reps: r.get::<_, Option<i64>>(4)?.map(|v| v as u32),
                     default_rest_s: r.get::<_, Option<i64>>(5)?.map(|v| v as u32),
                     bilateral: r.get::<_, i64>(6)? != 0,
+                    hidden: r.get::<_, i64>(7)? != 0,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    pub fn save_app_exercise(
+        &self,
+        app_id: &str,
+        item: &crate::apps::RoutineCatalogItem,
+    ) -> Result<()> {
+        let trimmed = item.name.trim();
+        if trimmed.is_empty() {
+            return Err(crate::error::BlazeError::InvalidPath(
+                "Exercise name cannot be empty.".into(),
+            ));
+        }
+        let ex_id = if item.id.trim().is_empty() {
+            trimmed
+                .to_ascii_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect::<String>()
+        } else {
+            item.id.trim().to_string()
+        };
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO app_learned_exercises (
+                app_id, exercise_id, name, default_duration_s, default_sets,
+                default_reps, default_rest_s, bilateral, hidden, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)
+             ON CONFLICT(app_id, exercise_id) DO UPDATE SET
+                name = excluded.name,
+                default_duration_s = excluded.default_duration_s,
+                default_sets = excluded.default_sets,
+                default_reps = excluded.default_reps,
+                default_rest_s = excluded.default_rest_s,
+                bilateral = excluded.bilateral,
+                hidden = 0,
+                updated_at = excluded.updated_at",
+            params![
+                app_id,
+                ex_id,
+                trimmed,
+                item.default_duration_s.map(|v| v as i64),
+                item.default_sets.map(|v| v as i64),
+                item.default_reps.map(|v| v as i64),
+                item.default_rest_s.map(|v| v as i64),
+                if item.bilateral { 1 } else { 0 },
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_app_exercise(
+        &self,
+        app_id: &str,
+        exercise_id: &str,
+        name: &str,
+        is_builtin: bool,
+    ) -> Result<()> {
+        if is_builtin {
+            let now = Utc::now().to_rfc3339();
+            self.conn.execute(
+                "INSERT INTO app_learned_exercises (
+                    app_id, exercise_id, name, bilateral, hidden, updated_at
+                 ) VALUES (?1, ?2, ?3, 0, 1, ?4)
+                 ON CONFLICT(app_id, exercise_id) DO UPDATE SET
+                    hidden = 1,
+                    updated_at = excluded.updated_at",
+                params![app_id, exercise_id.trim(), name.trim(), now],
+            )?;
+        } else {
+            self.conn.execute(
+                "DELETE FROM app_learned_exercises WHERE app_id = ?1 AND exercise_id = ?2",
+                params![app_id, exercise_id.trim()],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn set_app_routine_active(

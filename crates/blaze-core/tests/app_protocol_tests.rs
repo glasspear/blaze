@@ -315,3 +315,43 @@ fn friendly_activity_names_and_rename() {
     )
     .ends_with("Trail Run"));
 }
+
+#[test]
+fn save_and_remove_catalog_exercises() {
+    let data = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
+    let app_id = "354103FD0F33AA9C";
+
+    // Save custom exercise with bilateral = true
+    let item = blaze_core::apps::RoutineCatalogItem {
+        id: "copenhagen_plank".into(),
+        name: "Copenhagen Plank".into(),
+        category: Some("Core".into()),
+        default_duration_s: Some(30),
+        default_sets: None,
+        default_reps: None,
+        default_rest_s: Some(30),
+        bilateral: true,
+        hidden: false,
+    };
+    store.save_app_exercise(app_id, &item).unwrap();
+    let list = store.list_learned_exercises(app_id).unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].bilateral);
+    assert!(!list[0].hidden);
+
+    // Hide a built-in exercise (leaves tombstone with hidden = true)
+    store
+        .remove_app_exercise(app_id, "wall_sit", "Wall Sit", true)
+        .unwrap();
+    let list = store.list_learned_exercises(app_id).unwrap();
+    let wall = list.iter().find(|e| e.id == "wall_sit").unwrap();
+    assert!(wall.hidden);
+
+    // Delete custom exercise completely
+    store
+        .remove_app_exercise(app_id, "copenhagen_plank", "Copenhagen Plank", false)
+        .unwrap();
+    let list = store.list_learned_exercises(app_id).unwrap();
+    assert!(list.iter().all(|e| e.id != "copenhagen_plank"));
+}

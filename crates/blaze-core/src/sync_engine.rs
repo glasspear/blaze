@@ -445,6 +445,7 @@ pub async fn sync_planned_workouts_for_provider(
     today: NaiveDate,
     window_days: (u32, u32),
     used_schedule_dates: &mut HashSet<NaiveDate>,
+    completed_dates: &HashSet<String>,
     report: &mut SyncReport,
 ) -> Result<()> {
     let (prune_after_days, sync_days_ahead) = window_days;
@@ -468,6 +469,14 @@ pub async fn sync_planned_workouts_for_provider(
             for w in planned {
                 for note in &w.degraded_notes {
                     report.warnings.push(format!("{}: {note}", w.name));
+                }
+
+                // Skip pushing workouts for days where a completed activity is already synced.
+                if let Some(d) = w.date {
+                    let d_iso = d.format("%Y-%m-%d").to_string();
+                    if d <= today && completed_dates.contains(&d_iso) {
+                        continue;
+                    }
                 }
 
                 let (sha, prebuilt_fit) = match w.raw_fit {
@@ -629,6 +638,13 @@ where
     }
 
     // 2. Provider sync (upload new activities + push upcoming workouts)
+    let oldest_window = today - Duration::days(settings.prune_after_days as i64);
+    let completed_dates = store
+        .completed_activity_dates(
+            &oldest_window.format("%Y-%m-%d").to_string(),
+            &today.format("%Y-%m-%d").to_string(),
+        )
+        .unwrap_or_default();
     let mut used_schedule_dates: HashSet<NaiveDate> = HashSet::new();
     if provider.is_none() && extra_workout_providers.is_empty() {
         report
@@ -695,6 +711,7 @@ where
             today,
             (settings.prune_after_days, settings.sync_days_ahead),
             &mut used_schedule_dates,
+            &completed_dates,
             &mut report,
         )
         .await?;
@@ -713,6 +730,7 @@ where
             today,
             (settings.prune_after_days, settings.sync_days_ahead),
             &mut used_schedule_dates,
+            &completed_dates,
             &mut report,
         )
         .await?;
@@ -770,11 +788,11 @@ where
         }
     }
 
-    // 3. Prune past scheduled workouts older than `prune_after_days`
+    // 3. Prune completed or expired scheduled workouts from `/Workouts/Schedule`
     emit(
         5,
         "Workouts",
-        "Pruning expired scheduled workouts...".into(),
+        "Pruning completed and expired scheduled workouts...".into(),
     );
     let cutoff = today - Duration::days(settings.prune_after_days as i64);
     for entry in transport.list_dir("/Workouts/Schedule").unwrap_or_default() {
@@ -782,7 +800,9 @@ where
             continue;
         }
         if let Some(d) = parse_schedule_date_from_filename(&entry.name) {
-            if d < cutoff && transport.delete_file(&entry.path).is_ok() {
+            let d_iso = d.format("%Y-%m-%d").to_string();
+            let completed = d <= today && completed_dates.contains(&d_iso);
+            if (d < cutoff || completed) && transport.delete_file(&entry.path).is_ok() {
                 let _ = store.delete_synced_workout(&entry.path);
                 report.workouts_removed += 1;
             }
