@@ -275,14 +275,17 @@ export function RoutineBuilder({
         out.push({ ...item, isBuiltin: true });
       }
     }
-    for (const item of learnedExercises) {
-      const idKey = item.id.toLowerCase();
-      if (seenIds.has(idKey) || item.hidden) continue;
-      seenIds.add(idKey);
-      out.push({ ...item, isBuiltin: false });
+    if (spec.allow_custom_items) {
+      for (const item of learnedExercises) {
+        const idKey = item.id.toLowerCase();
+        if (seenIds.has(idKey) || item.hidden) continue;
+        seenIds.add(idKey);
+        out.push({ ...item, isBuiltin: false });
+      }
     }
+    out.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
     return out;
-  }, [spec.catalog, learnedExercises]);
+  }, [spec.catalog, spec.allow_custom_items, learnedExercises]);
 
   const startEditCatalogItem = (item: RoutineCatalogItem) => {
     const supportsBoth = fields.has("reps") && fields.has("duration_s");
@@ -353,12 +356,23 @@ export function RoutineBuilder({
   };
 
   const categories = useMemo(() => {
-    const seen = new Set<string>(["All"]);
+    const rest = new Set<string>();
     for (const item of mergedCatalog) {
-      if (item.category) seen.add(item.category);
+      if (item.category) rest.add(item.category);
     }
-    return Array.from(seen);
+    const sorted = Array.from(rest).sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: "base" })
+    );
+    return ["All", ...sorted];
   }, [mergedCatalog]);
+
+  const sortedRoutines = useMemo(
+    () =>
+      [...routines].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
+      ),
+    [routines]
+  );
 
   const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -802,9 +816,9 @@ export function RoutineBuilder({
           </div>
         </div>
 
-        {routines.length > 0 && (
+        {sortedRoutines.length > 0 && (
           <div className="rb-routine-chips">
-            {routines.map((r) => (
+            {sortedRoutines.map((r) => (
               <div
                 key={r.id}
                 className={`rb-routine-chip ${selectedId === r.id ? "selected" : ""} ${
@@ -880,7 +894,7 @@ export function RoutineBuilder({
           <div className="row between">
             <strong style={{ fontSize: 13 }}>Catalog</strong>
             <span className="muted tabular" style={{ fontSize: 12 }}>
-              {spec.catalog.length} items
+              {mergedCatalog.length} items
             </span>
           </div>
 
