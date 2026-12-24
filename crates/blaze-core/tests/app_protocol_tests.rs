@@ -231,6 +231,8 @@ fn learned_exercises_persist_after_routine_deletion() {
                 sets: Some(1),
                 reps: Some(15),
                 rest_s: Some(30),
+                weight: None,
+                weight_unit: None,
                 bilateral: false,
             }],
         }],

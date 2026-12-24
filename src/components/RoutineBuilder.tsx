@@ -37,15 +37,19 @@ interface RoutineBuilderProps {
 
 function makeStepFromCatalog(spec: RoutineBuilderSpec, item: RoutineCatalogItem): RoutineStep {
   const fields = new Set(spec.step_fields);
+  const supportsBoth = fields.has("reps") && fields.has("duration_s");
+  const isHoldDefault = supportsBoth
+    ? item.default_duration_s != null && item.default_reps == null
+    : fields.has("duration_s");
   return {
     id: item.id,
     name: item.name,
-    duration_s: fields.has("duration_s")
-      ? item.default_duration_s ?? spec.min_duration_s ?? 30
-      : null,
+    duration_s: isHoldDefault ? item.default_duration_s ?? spec.min_duration_s ?? 30 : null,
     sets: fields.has("sets") ? item.default_sets ?? 3 : null,
-    reps: fields.has("reps") ? item.default_reps ?? 10 : null,
+    reps: !isHoldDefault && fields.has("reps") ? item.default_reps ?? 10 : null,
     rest_s: fields.has("rest_s") ? item.default_rest_s ?? 60 : null,
+    weight: null,
+    weight_unit: "lb",
     bilateral: !!item.bilateral,
   };
 }
@@ -61,13 +65,12 @@ function countExpandedSteps(nodes: RoutineNode[]): number {
   );
 }
 
-function estimateDurationSec(spec: RoutineBuilderSpec, nodes: RoutineNode[]): number {
-  const isDuration = spec.step_fields.includes("duration_s");
+function estimateDurationSec(_spec: RoutineBuilderSpec, nodes: RoutineNode[]): number {
   let total = 0;
   for (const n of nodes) {
     if (n.kind === "step") {
-      if (isDuration) {
-        total += n.step.duration_s ?? 30;
+      if (n.step.duration_s != null) {
+        total += (n.step.sets ?? 1) * n.step.duration_s + Math.max(0, (n.step.sets ?? 1) - 1) * (n.step.rest_s ?? 0);
       } else {
         total += (n.step.sets ?? 1) * (35 + (n.step.rest_s ?? 60));
       }
@@ -75,7 +78,7 @@ function estimateDurationSec(spec: RoutineBuilderSpec, nodes: RoutineNode[]): nu
       const rounds = Math.max(1, n.rounds);
       let roundSec = 0;
       for (const s of n.steps) {
-        roundSec += isDuration ? s.duration_s ?? 30 : 35 + (s.rest_s ?? 45);
+        roundSec += (s.duration_s != null ? s.duration_s : 35) + (s.rest_s ?? 45);
       }
       total += rounds * roundSec + Math.max(0, rounds - 1) * (n.rest_between_rounds_s ?? 0);
     }
@@ -429,6 +432,20 @@ export function RoutineBuilder({
     });
   };
 
+  const moveBlockStep = (blockIdx: number, stepIdx: number, dir: -1 | 1) => {
+    updateDraft((prev) => {
+      const blk = prev.nodes[blockIdx];
+      if (!blk || blk.kind !== "repeat_block") return prev;
+      const j = stepIdx + dir;
+      if (j < 0 || j >= blk.steps.length) return prev;
+      const nextSteps = [...blk.steps];
+      [nextSteps[stepIdx], nextSteps[j]] = [nextSteps[j], nextSteps[stepIdx]];
+      const nextNodes = [...prev.nodes];
+      nextNodes[blockIdx] = { ...blk, steps: nextSteps };
+      return { ...prev, nodes: nextNodes };
+    });
+  };
+
   const updateStepFields = (
     step: RoutineStep,
     patch: Partial<RoutineStep>
@@ -444,59 +461,151 @@ export function RoutineBuilder({
 
   const renderStepControls = (
     step: RoutineStep,
-    onPatch: (patch: Partial<RoutineStep>) => void
-  ) => (
-    <div className="rb-step-controls">
-      {fields.has("duration_s") && (
-        <div className="rb-stepper">
-          <span className="muted">Hold</span>
-          <button type="button" onClick={() => onPatch({ duration_s: (step.duration_s ?? 30) - 5 })}>
-            -
-          </button>
-          <span className="tabular">{step.duration_s ?? 30}s</span>
-          <button type="button" onClick={() => onPatch({ duration_s: (step.duration_s ?? 30) + 5 })}>
-            +
-          </button>
-        </div>
-      )}
-      {fields.has("sets") && (
-        <div className="rb-stepper">
-          <span className="muted">Sets</span>
-          <button type="button" onClick={() => onPatch({ sets: Math.max(1, (step.sets ?? 3) - 1) })}>
-            -
-          </button>
-          <span className="tabular">{step.sets ?? 3}</span>
-          <button type="button" onClick={() => onPatch({ sets: Math.min(12, (step.sets ?? 3) + 1) })}>
-            +
-          </button>
-        </div>
-      )}
-      {fields.has("reps") && (
-        <div className="rb-stepper">
-          <span className="muted">Reps</span>
-          <button type="button" onClick={() => onPatch({ reps: Math.max(1, (step.reps ?? 10) - 1) })}>
-            -
-          </button>
-          <span className="tabular">{step.reps ?? 10}</span>
-          <button type="button" onClick={() => onPatch({ reps: Math.min(100, (step.reps ?? 10) + 1) })}>
-            +
-          </button>
-        </div>
-      )}
-      {fields.has("rest_s") && (
-        <div className="rb-stepper">
-          <span className="muted">Rest</span>
-          <button type="button" onClick={() => onPatch({ rest_s: Math.max(15, (step.rest_s ?? 60) - 15) })}>
-            -
-          </button>
-          <span className="tabular">{step.rest_s ?? 60}s</span>
-          <button type="button" onClick={() => onPatch({ rest_s: Math.min(300, (step.rest_s ?? 60) + 15) })}>
-            +
-          </button>
-        </div>
-      )}
-    </div>
-  );
+    onPatch: (patch: Partial<RoutineStep>) => void,
+    inRepeatBlock = false
+  ) => {
+    const supportsBoth = fields.has("reps") && fields.has("duration_s");
+    const isHold = supportsBoth
+      ? step.duration_s != null && step.reps == null
+      : fields.has("duration_s");
+    const showSets = fields.has("sets") && (!inRepeatBlock || (step.sets ?? 1) > 1);
+    const weightUnit = step.weight_unit === "kg" ? "kg" : "lb";
+
+    return (
+      <div className="rb-step-controls">
+        {supportsBoth && (
+          <div className="rb-mode-toggle" role="group" aria-label="Exercise mode">
+            <button
+              type="button"
+              className={!isHold ? "active" : ""}
+              onClick={() =>
+                onPatch({
+                  reps: step.reps ?? 10,
+                  duration_s: null,
+                })
+              }
+            >
+              Reps
+            </button>
+            <button
+              type="button"
+              className={isHold ? "active" : ""}
+              onClick={() =>
+                onPatch({
+                  duration_s: step.duration_s ?? spec.min_duration_s ?? 30,
+                  reps: null,
+                  weight: null,
+                })
+              }
+            >
+              Hold
+            </button>
+          </div>
+        )}
+        {isHold && (
+          <div className="rb-stepper">
+            <span className="muted">Hold</span>
+            <button type="button" onClick={() => onPatch({ duration_s: (step.duration_s ?? 30) - 5 })}>
+              -
+            </button>
+            <span className="tabular">{step.duration_s ?? 30}s</span>
+            <button type="button" onClick={() => onPatch({ duration_s: (step.duration_s ?? 30) + 5 })}>
+              +
+            </button>
+          </div>
+        )}
+        {!isHold && fields.has("reps") && (
+          <div className="rb-stepper">
+            <span className="muted">Reps</span>
+            <button type="button" onClick={() => onPatch({ reps: Math.max(1, (step.reps ?? 10) - 1) })}>
+              -
+            </button>
+            <span className="tabular">{step.reps ?? 10}</span>
+            <button type="button" onClick={() => onPatch({ reps: Math.min(100, (step.reps ?? 10) + 1) })}>
+              +
+            </button>
+          </div>
+        )}
+        {!isHold && fields.has("reps") && (
+          <div className="rb-stepper">
+            <span className="muted">Wt</span>
+            <button
+              type="button"
+              onClick={() => {
+                const next = Math.max(0, (step.weight ?? 0) - 5);
+                onPatch({ weight: next === 0 ? null : next, weight_unit: weightUnit });
+              }}
+            >
+              -
+            </button>
+            <input
+              type="number"
+              className="rb-weight-input tabular"
+              min={0}
+              max={999}
+              placeholder="BW"
+              value={step.weight ?? ""}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                if (!raw) {
+                  onPatch({ weight: null, weight_unit: weightUnit });
+                  return;
+                }
+                const n = Number.parseInt(raw, 10);
+                if (Number.isFinite(n) && n >= 0 && n <= 999) {
+                  onPatch({ weight: n === 0 ? null : n, weight_unit: weightUnit });
+                }
+              }}
+              aria-label="Weight"
+            />
+            <button
+              type="button"
+              className="rb-unit-btn"
+              title="Toggle lb / kg"
+              onClick={() => onPatch({ weight_unit: weightUnit === "kg" ? "lb" : "kg" })}
+            >
+              {weightUnit}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onPatch({
+                  weight: Math.min(999, (step.weight ?? 0) + 5),
+                  weight_unit: weightUnit,
+                })
+              }
+            >
+              +
+            </button>
+          </div>
+        )}
+        {showSets && (
+          <div className="rb-stepper">
+            <span className="muted">Sets</span>
+            <button type="button" onClick={() => onPatch({ sets: Math.max(1, (step.sets ?? 3) - 1) })}>
+              -
+            </button>
+            <span className="tabular">{step.sets ?? 3}</span>
+            <button type="button" onClick={() => onPatch({ sets: Math.min(12, (step.sets ?? 3) + 1) })}>
+              +
+            </button>
+          </div>
+        )}
+        {fields.has("rest_s") && (
+          <div className="rb-stepper">
+            <span className="muted">Rest</span>
+            <button type="button" onClick={() => onPatch({ rest_s: Math.max(0, (step.rest_s ?? 60) - 15) })}>
+              -
+            </button>
+            <span className="tabular">{step.rest_s ?? 60}s</span>
+            <button type="button" onClick={() => onPatch({ rest_s: Math.min(300, (step.rest_s ?? 60) + 15) })}>
+              +
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -852,21 +961,60 @@ export function RoutineBuilder({
                   draft.nodes.map((node, idx) =>
                     node.kind === "step" ? (
                       <div key={idx} className="rb-step-row">
-                        <div className="row" style={{ gap: 8, minWidth: 0 }}>
-                          <span className="rb-step-num tabular">{idx + 1}</span>
-                          <div style={{ minWidth: 0 }}>
-                            <div className="rb-truncate" style={{ fontSize: 13, fontWeight: 500 }}>
-                              {node.step.name}
+                        <div className="rb-step-header">
+                          <div className="row" style={{ gap: 8, minWidth: 0 }}>
+                            <span className="rb-step-num tabular">{idx + 1}</span>
+                            <div style={{ minWidth: 0 }}>
+                              <div className="rb-truncate" style={{ fontSize: 13, fontWeight: 500 }}>
+                                {node.step.name}
+                              </div>
+                              {node.step.bilateral && (
+                                <span className="muted" style={{ fontSize: 11 }}>
+                                  Left / Right
+                                </span>
+                              )}
                             </div>
-                            {node.step.bilateral && (
-                              <span className="muted" style={{ fontSize: 11 }}>
-                                Left / Right
-                              </span>
-                            )}
+                          </div>
+                          <div className="rb-step-actions">
+                            <button
+                              type="button"
+                              className="rb-icon-btn"
+                              disabled={idx === 0}
+                              onClick={() => moveNode(idx, -1)}
+                              title="Move up"
+                              aria-label="Move up"
+                            >
+                              <ArrowUp size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="rb-icon-btn"
+                              disabled={idx === draft.nodes.length - 1}
+                              onClick={() => moveNode(idx, 1)}
+                              title="Move down"
+                              aria-label="Move down"
+                            >
+                              <ArrowDown size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="rb-icon-btn"
+                              onClick={() =>
+                                updateDraft((p) => ({
+                                  ...p,
+                                  nodes: p.nodes.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              title="Remove exercise"
+                              aria-label="Remove exercise"
+                            >
+                              <X size={12} />
+                            </button>
                           </div>
                         </div>
-                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-                          {renderStepControls(node.step, (patch) =>
+                        {renderStepControls(
+                          node.step,
+                          (patch) =>
                             updateDraft((p) => {
                               const next = [...p.nodes];
                               next[idx] = {
@@ -874,37 +1022,9 @@ export function RoutineBuilder({
                                 step: updateStepFields(node.step, patch),
                               };
                               return { ...p, nodes: next };
-                            })
-                          )}
-                          <button
-                            type="button"
-                            className="rb-icon-btn"
-                            disabled={idx === 0}
-                            onClick={() => moveNode(idx, -1)}
-                          >
-                            <ArrowUp size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="rb-icon-btn"
-                            disabled={idx === draft.nodes.length - 1}
-                            onClick={() => moveNode(idx, 1)}
-                          >
-                            <ArrowDown size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="rb-icon-btn"
-                            onClick={() =>
-                              updateDraft((p) => ({
-                                ...p,
-                                nodes: p.nodes.filter((_, i) => i !== idx),
-                              }))
-                            }
-                          >
-                            <X size={12} />
-                          </button>
-                        </div>
+                            }),
+                          false
+                        )}
                       </div>
                     ) : (
                       <div
@@ -956,7 +1076,7 @@ export function RoutineBuilder({
                               </button>
                             </div>
                           </div>
-                          <div className="row" style={{ gap: 4 }}>
+                          <div className="rb-step-actions">
                             <button
                               type="button"
                               className={`btn sm ${targetBlockIdx === idx ? "primary" : ""}`}
@@ -969,12 +1089,34 @@ export function RoutineBuilder({
                             <button
                               type="button"
                               className="rb-icon-btn"
+                              disabled={idx === 0}
+                              onClick={() => moveNode(idx, -1)}
+                              title="Move circuit up"
+                              aria-label="Move circuit up"
+                            >
+                              <ArrowUp size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="rb-icon-btn"
+                              disabled={idx === draft.nodes.length - 1}
+                              onClick={() => moveNode(idx, 1)}
+                              title="Move circuit down"
+                              aria-label="Move circuit down"
+                            >
+                              <ArrowDown size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="rb-icon-btn"
                               onClick={() =>
                                 updateDraft((p) => ({
                                   ...p,
                                   nodes: p.nodes.filter((_, i) => i !== idx),
                                 }))
                               }
+                              title="Remove circuit"
+                              aria-label="Remove circuit"
                             >
                               <X size={12} />
                             </button>
@@ -988,34 +1130,73 @@ export function RoutineBuilder({
                           ) : (
                             node.steps.map((s, si) => (
                               <div key={si} className="rb-step-row">
-                                <span style={{ fontSize: 12, fontWeight: 500 }}>{s.name}</span>
-                                <div className="row" style={{ gap: 6 }}>
-                                  {renderStepControls(s, (patch) =>
+                                <div className="rb-step-header">
+                                  <div className="row" style={{ gap: 8, minWidth: 0 }}>
+                                    <span className="rb-step-num tabular">{si + 1}</span>
+                                    <div style={{ minWidth: 0 }}>
+                                      <div className="rb-truncate" style={{ fontSize: 12.5, fontWeight: 500 }}>
+                                        {s.name}
+                                      </div>
+                                      {s.bilateral && (
+                                        <span className="muted" style={{ fontSize: 11 }}>
+                                          Left / Right
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="rb-step-actions">
+                                    <button
+                                      type="button"
+                                      className="rb-icon-btn"
+                                      disabled={si === 0}
+                                      onClick={() => moveBlockStep(idx, si, -1)}
+                                      title="Move up"
+                                      aria-label="Move up"
+                                    >
+                                      <ArrowUp size={12} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="rb-icon-btn"
+                                      disabled={si === node.steps.length - 1}
+                                      onClick={() => moveBlockStep(idx, si, 1)}
+                                      title="Move down"
+                                      aria-label="Move down"
+                                    >
+                                      <ArrowDown size={12} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="rb-icon-btn"
+                                      onClick={() =>
+                                        updateDraft((p) => {
+                                          const next = [...p.nodes];
+                                          next[idx] = {
+                                            ...node,
+                                            steps: node.steps.filter((_, k) => k !== si),
+                                          };
+                                          return { ...p, nodes: next };
+                                        })
+                                      }
+                                      title="Remove exercise"
+                                      aria-label="Remove exercise"
+                                    >
+                                      <X size={12} />
+                                    </button>
+                                  </div>
+                                </div>
+                                {renderStepControls(
+                                  s,
+                                  (patch) =>
                                     updateDraft((p) => {
                                       const next = [...p.nodes];
                                       const nextSteps = [...node.steps];
                                       nextSteps[si] = updateStepFields(s, patch);
                                       next[idx] = { ...node, steps: nextSteps };
                                       return { ...p, nodes: next };
-                                    })
-                                  )}
-                                  <button
-                                    type="button"
-                                    className="rb-icon-btn"
-                                    onClick={() =>
-                                      updateDraft((p) => {
-                                        const next = [...p.nodes];
-                                        next[idx] = {
-                                          ...node,
-                                          steps: node.steps.filter((_, k) => k !== si),
-                                        };
-                                        return { ...p, nodes: next };
-                                      })
-                                    }
-                                  >
-                                    <X size={12} />
-                                  </button>
-                                </div>
+                                    }),
+                                  true
+                                )}
                               </div>
                             ))
                           )}

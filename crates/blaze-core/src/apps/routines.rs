@@ -20,6 +20,10 @@ pub struct RoutineStep {
     pub reps: Option<u32>,
     #[serde(default)]
     pub rest_s: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight_unit: Option<String>,
     #[serde(default)]
     pub bilateral: bool,
 }
@@ -256,6 +260,8 @@ mod tests {
                         sets: None,
                         reps: None,
                         rest_s: None,
+                        weight: None,
+                        weight_unit: None,
                         bilateral: true,
                     },
                 },
@@ -267,6 +273,8 @@ mod tests {
                         sets: None,
                         reps: None,
                         rest_s: None,
+                        weight: None,
+                        weight_unit: None,
                         bilateral: true,
                     },
                 },
@@ -301,6 +309,8 @@ mod tests {
                         sets: None,
                         reps: None,
                         rest_s: None,
+                        weight: None,
+                        weight_unit: None,
                         bilateral: false,
                     },
                 },
@@ -312,6 +322,8 @@ mod tests {
                         sets: None,
                         reps: None,
                         rest_s: None,
+                        weight: None,
+                        weight_unit: None,
                         bilateral: false,
                     },
                 },
@@ -358,6 +370,8 @@ mod tests {
                         sets: Some(1),
                         reps: Some(10),
                         rest_s: Some(45),
+                        weight: None,
+                        weight_unit: None,
                         bilateral: false,
                     },
                     RoutineStep {
@@ -367,6 +381,8 @@ mod tests {
                         sets: Some(1),
                         reps: Some(10),
                         rest_s: Some(45),
+                        weight: None,
+                        weight_unit: None,
                         bilateral: false,
                     },
                 ],

@@ -111,6 +111,22 @@ fn parse_rest_seconds(line: &str) -> Option<u32> {
     Some(30)
 }
 
+fn parse_weight(line: &str) -> (Option<u32>, Option<String>) {
+    if let Ok(re) = Regex::new(r"(?i)\b(\d{1,4})\s*(lb|lbs|kg|kgs)\b") {
+        if let Some(cap) = re.captures(line) {
+            if let Ok(val) = cap[1].parse::<u32>() {
+                let unit = if cap[2].to_ascii_lowercase().starts_with("kg") {
+                    "kg"
+                } else {
+                    "lb"
+                };
+                return (Some(val), Some(unit.to_string()));
+            }
+        }
+    }
+    (None, None)
+}
+
 fn clean_exercise_name(raw: &str) -> String {
     // Strip trailing inline set columns like "1. 12 lb x 12"
     if let Ok(re_tail) = Regex::new(r"\s+1\.\s+.*$") {
@@ -224,6 +240,7 @@ pub fn parse_everfit_text(raw: &str) -> Result<EverfitParsedWorkout> {
             let ex_rest = cap[2].trim();
             let ex_name = clean_exercise_name(ex_rest);
             let (reps, dur) = parse_reps_or_duration(ex_rest);
+            let (weight, weight_unit) = parse_weight(ex_rest);
             let rest_s = parse_rest_seconds(ex_rest);
             let bilateral = ex_rest.to_ascii_lowercase().contains("each side")
                 || ex_rest.to_ascii_lowercase().contains("per side");
@@ -238,6 +255,8 @@ pub fn parse_everfit_text(raw: &str) -> Result<EverfitParsedWorkout> {
                 },
                 reps: reps.or(if dur.is_none() { Some(10) } else { None }),
                 rest_s,
+                weight,
+                weight_unit,
                 bilateral,
             });
             continue;
@@ -258,6 +277,13 @@ pub fn parse_everfit_text(raw: &str) -> Result<EverfitParsedWorkout> {
                 step.duration_s = Some(d);
             } else if let Some(r) = reps {
                 step.reps = Some(r);
+            }
+            if step.weight.is_none() {
+                let (w, wu) = parse_weight(line);
+                if let Some(val) = w {
+                    step.weight = Some(val);
+                    step.weight_unit = wu;
+                }
             }
             continue;
         }
@@ -433,6 +459,8 @@ REST
                 assert_eq!(steps.len(), 5);
                 assert_eq!(steps[0].name, "Dumbbell Seated Military Press");
                 assert_eq!(steps[0].reps, Some(12));
+                assert_eq!(steps[0].weight, Some(12));
+                assert_eq!(steps[0].weight_unit.as_deref(), Some("lb"));
                 assert!(steps[0].bilateral);
                 assert_eq!(steps[0].rest_s, Some(30));
                 assert_eq!(steps[1].reps, Some(10));

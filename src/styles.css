@@ -2328,14 +2328,28 @@ button.pr-card:hover {
 
 .rb-step-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--surface-2);
   border: 1px solid var(--border);
+}
+
+.rb-step-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rb-step-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .rb-step-num {
@@ -2352,9 +2366,65 @@ button.pr-card:hover {
 }
 
 .rb-step-controls {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+}
+
+.rb-mode-toggle {
+  display: inline-flex;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.rb-mode-toggle button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.rb-mode-toggle button.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.rb-weight-input {
+  width: 40px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: center;
+  padding: 0;
+  -moz-appearance: textfield;
+}
+
+.rb-weight-input::-webkit-outer-spin-button,
+.rb-weight-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.rb-weight-input:focus {
+  outline: none;
+}
+
+.rb-unit-btn {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 2px;
+}
+
+.rb-unit-btn:hover {
+  color: var(--text);
 }
 
 .rb-stepper {

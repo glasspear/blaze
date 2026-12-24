@@ -283,6 +283,8 @@ export interface RoutineStep {
   sets?: number | null;
   reps?: number | null;
   rest_s?: number | null;
+  weight?: number | null;
+  weight_unit?: "lb" | "kg" | string | null;
   bilateral?: boolean;
 }
 
