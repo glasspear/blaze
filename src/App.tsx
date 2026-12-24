@@ -66,6 +66,8 @@ import type {
   GearItem,
   InstalledApp,
   InstallResult,
+  GpsAnomalyReport,
+  GpsRepairResponse,
   ParsedActivity,
   PersonalRecordEntry,
   PersonalRecordsSummary,
@@ -320,6 +322,8 @@ export default function App() {
   const [, setWeeklyTotals] = useState<WeeklyTotal[]>([]);
   const [selectedActivity, setSelectedActivity] = useState<ActivitySummary | null>(null);
   const [activityDetail, setActivityDetail] = useState<ParsedActivity | null>(null);
+  const [gpsReport, setGpsReport] = useState<GpsAnomalyReport | null>(null);
+  const [repairingGps, setRepairingGps] = useState(false);
   const [gear, setGear] = useState<GearItem[]>([]);
   const [zoneDaysBack] = useState<7 | 30 | 90>(30);
   const [aggregateZones, setAggregateZones] = useState<AggregateZoneDistribution | null>(null);
@@ -700,6 +704,7 @@ export default function App() {
     setActivityNameDraft("");
     if (!selectedActivity) {
       setActivityDetail(null);
+      setGpsReport(null);
       setHoverTrackIndex(null);
       setSliceRange(null);
       pendingPrSliceRef.current = null;
@@ -707,8 +712,18 @@ export default function App() {
     }
     setHoverTrackIndex(null);
     setSliceRange(null);
+    setGpsReport(null);
     let cancelled = false;
     setLoadingActivity(true);
+    if (selectedActivity.has_gps) {
+      invoke<GpsAnomalyReport>("analyze_activity_gps", { id: selectedActivity.id })
+        .then((rep) => {
+          if (!cancelled) setGpsReport(rep);
+        })
+        .catch(() => {
+          if (!cancelled) setGpsReport(null);
+        });
+    }
     invoke<ParsedActivity>("get_activity_detail", { id: selectedActivity.id })
       .then((d) => {
         if (!cancelled) {
@@ -2840,6 +2855,48 @@ export default function App() {
                                       </span>
                                     </button>
                                   )}
+                                  {selectedActivity.has_gps && (
+                                    <button
+                                      type="button"
+                                      className="action-menu-item"
+                                      disabled={repairingGps}
+                                      onClick={async () => {
+                                        close();
+                                        setRepairingGps(true);
+                                        try {
+                                          const res = await invoke<GpsRepairResponse>(
+                                            "repair_activity_gps",
+                                            { id: selectedActivity.id }
+                                          );
+                                          setActivities((prev) =>
+                                            prev.map((a) =>
+                                              a.id === selectedActivity.id ? res.summary : a
+                                            )
+                                          );
+                                          setSelectedActivity(res.summary);
+                                          setActivityDetail(res.detail);
+                                          const [rep, pr] = await Promise.all([
+                                            invoke<GpsAnomalyReport>("analyze_activity_gps", {
+                                              id: selectedActivity.id,
+                                            }),
+                                            invoke<PersonalRecordsSummary>("get_personal_records"),
+                                          ]);
+                                          setGpsReport(rep);
+                                          setPersonalRecords(pr);
+                                          showToast(
+                                            "ok",
+                                            `Fixed GPS: removed ${res.repair.points_removed} point(s), distance ${formatDistance(res.repair.old_distance_m, settings.units)} → ${formatDistance(res.repair.new_distance_m, settings.units)}.`
+                                          );
+                                        } catch (e) {
+                                          showToast("err", String(e));
+                                        } finally {
+                                          setRepairingGps(false);
+                                        }
+                                      }}
+                                    >
+                                      <span className="action-menu-item-main">Fix GPS Track</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     className="action-menu-item"
@@ -2886,6 +2943,63 @@ export default function App() {
                           ))}
                       </select>
                     </div>
+
+                    {gpsReport?.has_issues && (
+                      <div
+                        className="row between"
+                        style={{
+                          gap: 10,
+                          flexWrap: "wrap",
+                          padding: "8px 12px",
+                          borderRadius: 8,
+                          border: "1px solid rgba(245, 158, 11, 0.45)",
+                          background: "rgba(245, 158, 11, 0.1)",
+                          fontSize: 12.5,
+                        }}
+                      >
+                        <span>
+                          <strong>GPS issue:</strong> {gpsReport.summary}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          disabled={repairingGps}
+                          onClick={async () => {
+                            setRepairingGps(true);
+                            try {
+                              const res = await invoke<GpsRepairResponse>("repair_activity_gps", {
+                                id: selectedActivity.id,
+                              });
+                              setActivities((prev) =>
+                                prev.map((a) =>
+                                  a.id === selectedActivity.id ? res.summary : a
+                                )
+                              );
+                              setSelectedActivity(res.summary);
+                              setActivityDetail(res.detail);
+                              const [rep, pr] = await Promise.all([
+                                invoke<GpsAnomalyReport>("analyze_activity_gps", {
+                                  id: selectedActivity.id,
+                                }),
+                                invoke<PersonalRecordsSummary>("get_personal_records"),
+                              ]);
+                              setGpsReport(rep);
+                              setPersonalRecords(pr);
+                              showToast(
+                                "ok",
+                                `Fixed GPS: removed ${res.repair.points_removed} point(s), distance ${formatDistance(res.repair.old_distance_m, settings.units)} → ${formatDistance(res.repair.new_distance_m, settings.units)}.`
+                              );
+                            } catch (e) {
+                              showToast("err", String(e));
+                            } finally {
+                              setRepairingGps(false);
+                            }
+                          }}
+                        >
+                          {repairingGps ? "Fixing..." : "Fix GPS"}
+                        </button>
+                      </div>
+                    )}
 
                     <div className="kpi-grid tabular">
                       <div className="kpi">

@@ -1272,6 +1272,63 @@ impl ArchiveStore {
         }
     }
 
+    /// Back up the original activity file once, repair GPS anomalies, persist the repaired
+    /// activity as `streams.json`, and invalidate PR/zone caches.
+    pub fn apply_gps_repair(
+        &self,
+        id: &str,
+    ) -> Result<(ActivitySummary, ParsedActivity, crate::fit::GpsRepairResult)> {
+        let (summary, raw_bytes) = self.load_activity_raw(id)?;
+        let detail = self.load_activity_detail(id)?;
+
+        // Preserve original file once so the repair is always reversible on disk.
+        let orig_ext = if summary.raw_format == "streams" {
+            "streams.json"
+        } else {
+            summary.raw_format.as_str()
+        };
+        let backup_path = self.vault_dir.join(format!("{id}.orig.{orig_ext}"));
+        if !backup_path.exists() {
+            let _ = fs::write(&backup_path, &raw_bytes);
+        }
+
+        let (repaired, repair_res) = crate::fit::repair_activity_gps(&detail);
+        let json_bytes = serde_json::to_vec(&repaired)?;
+        let new_sha = Self::sha256_hex(&json_bytes);
+        let new_path = self.vault_path(&new_sha, "streams.json");
+        fs::write(&new_path, &json_bytes)?;
+
+        self.conn.execute(
+            "UPDATE activities
+             SET sha256 = ?1,
+                 raw_format = 'streams',
+                 distance_m = ?2,
+                 avg_speed_mps = ?3,
+                 ascent_m = ?4,
+                 descent_m = ?5
+             WHERE id = ?6",
+            params![
+                new_sha,
+                repaired.distance_m,
+                repaired.avg_speed_mps,
+                repaired.ascent_m,
+                repaired.descent_m,
+                id
+            ],
+        )?;
+        let _ = self.conn.execute(
+            "DELETE FROM activity_pr_cache WHERE activity_id = ?1",
+            params![id],
+        );
+        let _ = self.conn.execute(
+            "DELETE FROM activity_zones_cache WHERE activity_id = ?1",
+            params![id],
+        );
+
+        let updated = self.load_activity_raw(id)?.0;
+        Ok((updated, repaired, repair_res))
+    }
+
     pub fn mark_uploaded(
         &self,
         activity_id: &str,

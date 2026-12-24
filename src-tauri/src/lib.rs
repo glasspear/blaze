@@ -449,6 +449,37 @@ fn get_activity_detail(state: State<'_, AppState>, id: String) -> Result<ParsedA
     store.load_activity_detail(&id).map_err(|e| e.to_string())
 }
 
+#[derive(serde::Serialize)]
+struct GpsRepairResponse {
+    summary: ActivitySummary,
+    detail: ParsedActivity,
+    repair: blaze_core::fit::GpsRepairResult,
+}
+
+#[tauri::command]
+fn analyze_activity_gps(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<blaze_core::fit::GpsAnomalyReport, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let detail = store.load_activity_detail(&id).map_err(|e| e.to_string())?;
+    Ok(blaze_core::fit::detect_gps_anomalies(&detail))
+}
+
+#[tauri::command]
+fn repair_activity_gps(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<GpsRepairResponse, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let (summary, detail, repair) = store.apply_gps_repair(&id).map_err(|e| e.to_string())?;
+    Ok(GpsRepairResponse {
+        summary,
+        detail,
+        repair,
+    })
+}
+
 #[tauri::command]
 fn import_activity_file(
     state: State<'_, AppState>,
@@ -1810,6 +1841,8 @@ pub fn run() {
             list_activities,
             get_weekly_totals,
             get_activity_detail,
+            analyze_activity_gps,
+            repair_activity_gps,
             import_activity_file,
             export_activity_file,
             upload_activity_to_intervals,

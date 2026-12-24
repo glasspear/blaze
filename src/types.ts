@@ -422,6 +422,30 @@ export interface WatchWorkoutItem {
   program: WorkoutProgram;
 }
 
+export interface GpsAnomalyReport {
+  has_issues: boolean;
+  spike_count: number;
+  null_island_count: number;
+  dropout_gaps: number;
+  distance_mismatch_pct: number | null;
+  stored_distance_m: number;
+  gps_distance_m: number;
+  summary: string;
+}
+
+export interface GpsRepairResult {
+  points_removed: number;
+  points_interpolated: number;
+  old_distance_m: number;
+  new_distance_m: number;
+}
+
+export interface GpsRepairResponse {
+  summary: ActivitySummary;
+  detail: ParsedActivity;
+  repair: GpsRepairResult;
+}
+
 export interface ActivitySummary {
   id: string;
   sha256: string;
