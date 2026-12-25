@@ -66,3 +66,82 @@ char line[256]{};
 std::snprintf(line, sizeof(line), "{\"day\":\"%s\",\"score\":%u}", dayStr, score);
 UnaKit::BlazeBridge::appendJsonLine(mKernel.fs, "blaze_daily.jsonl", line);
 ```
+
+## Schema v2: `routine_builder` Extension
+
+Apps with `schema_version: 2` may include an optional `routine_builder` object to expose a declarative routine/workout builder in Blaze (**Plan → `<App>`**). Blaze persists user-created routines locally in SQLite (`app_routines` and per-app `app_learned_exercises`) so edits survive watch resets and firmware updates, and syncs active routines back to the watch at `output_path`.
+
+### Manifest Fields
+
+| Field | Type | Description |
+|---|---|---|
+| `output_path` | `string` | Relative path inside `/Apps/<AppDir>/` (or `../SharedData/<single_name>.json`), strictly validated against path traversal |
+| `output_format` | `string` | `"routines_v1"` (default, structured routines with optional supersets/circuits) or `"flat_items_id_sec"` (compact `{ "items": [{ "id", "sec" }] }` for timed mobility apps) |
+| `max_routines` | `int` | Maximum active routines synced to the watch simultaneously |
+| `max_items_per_routine` | `int` | Maximum steps per routine (`flat_items_id_sec` counts expanded repeat-block steps) |
+| `max_bytes` | `int` | Hard serialized JSON size cap enforced before saving/syncing |
+| `min_duration_s` / `max_duration_s` | `int?` | Optional bounds used to clamp hold durations |
+| `allow_custom_items` | `bool` | Allow adding freeform exercises beyond `catalog` (per-app learned exercises are only merged into apps where this is `true`) |
+| `allow_repeat_blocks` | `bool` | Allow supersets/circuits (`repeat_block` nodes with `rounds` and `rest_between_rounds_s`) |
+| `step_fields` | `string[]` | Editable per-step fields (any subset of `"duration_s"`, `"sets"`, `"reps"`, `"rest_s"`). Apps declaring both `"reps"` and `"duration_s"` show a per-exercise **Reps / Hold** toggle (`Reps` mode includes optional `weight` and `weight_unit`) |
+| `catalog` | `object[]` | Built-in items: `{ id, name, category?, default_duration_s?, default_sets?, default_reps?, default_rest_s?, bilateral? }` |
+
+### Output Formats
+
+**`flat_items_id_sec`** (e.g., Stretching):
+
+```json
+{ "items": [{ "id": 0, "sec": 30 }, { "id": 3, "sec": 45 }] }
+```
+
+**`routines_v1`** (e.g., Blaze Workout):
+
+```json
+{
+  "version": 1,
+  "routines": [
+    {
+      "name": "Upper Strength",
+      "nodes": [
+        {
+          "kind": "repeat_block",
+          "label": "SUPERSET",
+          "rounds": 3,
+          "rest_between_rounds_s": 60,
+          "steps": [
+            {
+              "id": "dumbbell_seated_military_press",
+              "name": "Dumbbell Seated Military Press",
+              "sets": 1,
+              "reps": 12,
+              "weight": 12,
+              "weight_unit": "lb",
+              "rest_s": 30,
+              "bilateral": false
+            }
+          ]
+        },
+        {
+          "kind": "step",
+          "step": {
+            "id": "plank",
+            "name": "Plank",
+            "duration_s": 45,
+            "sets": 2,
+            "rest_s": 30,
+            "bilateral": false
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+### Validation & Security
+
+- `output_path` uses the same path-traversal rules as v1 streams (rejects leading `/`, `\`, NUL bytes, `.`, and `..` outside exact `../SharedData/<single_name>.json`).
+- Serialization fails cleanly if `active.len() > max_routines`, `step_count > max_items_per_routine`, or serialized byte length `> max_bytes`.
+- Hold durations are clamped to `[min_duration_s, max_duration_s]`.
+- Optional `weight` and `weight_unit` (`"lb"` or `"kg"`) are omitted from JSON when unset to stay compact.
+- Catalog edits and removals are stored per app in `app_learned_exercises` (`hidden = 1` tombstone for hidden built-in items).
