@@ -438,6 +438,7 @@ pub async fn sync_all_with_smashrun(
 }
 
 /// Fetch, cache, and sync planned workouts from a single `TrainingProvider` to the watch.
+#[allow(clippy::too_many_arguments)]
 pub async fn sync_planned_workouts_for_provider(
     transport: &dyn WatchTransport,
     store: &ArchiveStore,

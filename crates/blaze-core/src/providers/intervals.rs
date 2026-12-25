@@ -247,12 +247,10 @@ pub fn parse_past_activities_json(items: &[Value]) -> PastActivitiesBatch {
             .get("average_speed")
             .and_then(|v| v.as_f64())
             .filter(|v| *v > 0.0)
-            .or_else(|| {
-                if moving_s > 0.0 && distance_m > 0.0 {
-                    Some(distance_m / moving_s)
-                } else {
-                    None
-                }
+            .or(if moving_s > 0.0 && distance_m > 0.0 {
+                Some(distance_m / moving_s)
+            } else {
+                None
             });
         let ascent_m = item.get("total_elevation_gain").and_then(|v| v.as_f64());
         let calories = item
