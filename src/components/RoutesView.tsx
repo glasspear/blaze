@@ -258,20 +258,20 @@ export function RoutesView({
           <span className="pill">{syncedCount} synced</span>
           <button
             type="button"
-            className="btn"
+            className="btn sm"
             disabled={importing}
             onClick={() => void handleImport()}
           >
-            <Upload size={14} /> {importing ? "Importing..." : "Import TCX / GPX"}
+            <Upload size={13} /> {importing ? "Importing..." : "Import TCX / GPX"}
           </button>
           <button
             type="button"
-            className="btn primary"
+            className="btn sm primary"
             disabled={!watchConnected || syncingRoutes}
             onClick={() => void handleSyncRoutesNow()}
             title={watchConnected ? "Sync enabled routes to watch" : "Connect watch first"}
           >
-            <RefreshCw size={14} className={syncingRoutes ? "spin" : ""} />{" "}
+            <RefreshCw size={13} className={syncingRoutes ? "spin" : ""} />{" "}
             {syncingRoutes ? "Syncing..." : "Sync Routes"}
           </button>
         </div>

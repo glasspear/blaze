@@ -1622,6 +1622,7 @@ export default function App() {
               : "Upcoming and completed structured workouts on your watch.";
           return (
           <>
+            {planSubTab !== "routes" && (
             <div className="page-header">
               <div>
                 <h2>{planTitle}</h2>
@@ -1631,6 +1632,20 @@ export default function App() {
                 {showEverfitHere && (
                   <button className="btn sm" onClick={() => setEverfitOpen(true)}>
                     <Upload size={13} /> Import Everfit
+                  </button>
+                )}
+                {planSubTab === "workouts" && (
+                  <button
+                    className="btn sm"
+                    disabled={!watchConnected}
+                    title={
+                      watchConnected
+                        ? "Import a .FIT workout file directly to your watch"
+                        : "Connect your watch to import a .FIT workout"
+                    }
+                    onClick={() => void handlePushLocalWorkout()}
+                  >
+                    <Upload size={13} /> Import .FIT
                   </button>
                 )}
                 {planSubTab === "workouts" && (
@@ -1663,22 +1678,6 @@ export default function App() {
                         >
                           <span>Running Workout</span>
                         </button>
-                        <button
-                          type="button"
-                          className="action-menu-item"
-                          disabled={!watchConnected}
-                          title={
-                            watchConnected
-                              ? "Import a .FIT workout file directly to your watch"
-                              : "Connect your watch to import a .FIT workout"
-                          }
-                          onClick={() => {
-                            close();
-                            void handlePushLocalWorkout();
-                          }}
-                        >
-                          <span>Import .FIT Workout...</span>
-                        </button>
                         {routineApps.map((ra) => (
                           <button
                             key={ra.summary.app_id}
@@ -1700,6 +1699,7 @@ export default function App() {
                 )}
               </div>
             </div>
+            )}
 
             {everfitOpen && everfitEnabled && (
               <EverfitImportModal

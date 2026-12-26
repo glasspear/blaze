@@ -96,17 +96,29 @@ export function EverfitImportModal({
     if (!parsed || !targetAppId) return;
     setBusy(true);
     try {
+      const targetApp = routineApps.find((r) => r.summary.app_id === targetAppId);
+      const maxSlots = targetApp?.manifest.routine_builder?.max_routines ?? 1;
+      const existing = await invoke<SavedAppRoutine[]>("list_app_routines", {
+        appId: targetAppId,
+      }).catch(() => [] as SavedAppRoutine[]);
+      const hasFreeSlot = existing.filter((r) => r.active_on_watch).length < maxSlots;
+
       const routine: SavedAppRoutine = {
         id: "",
         app_id: targetAppId,
         name: parsed.name,
         nodes: parsed.nodes,
-        active_on_watch: false,
+        active_on_watch: hasFreeSlot,
         sort_order: 0,
         updated_at: "",
       };
       await invoke("save_app_routine", { routine });
-      onToast("ok", `Saved "${parsed.name}" to App Routines library.`);
+      onToast(
+        "ok",
+        hasFreeSlot
+          ? `Saved "${parsed.name}" and queued for watch sync.`
+          : `Saved "${parsed.name}" to App Routines library.`
+      );
       onSaved?.();
       onClose();
     } catch (e) {

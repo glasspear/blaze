@@ -822,6 +822,25 @@ where
         Err(e) => report.warnings.push(format!("Route sync: {e}")),
     }
 
+    // 5. Auto-sync active App Routines (e.g. Stretching, Blaze Workout) to watch
+    if let Ok(apps) = store.list_watch_apps() {
+        for app in apps {
+            let has_builder = store
+                .get_watch_app_manifest_and_dir(&app.app_id)
+                .ok()
+                .and_then(|(m, _)| m.routine_builder)
+                .is_some();
+            if !has_builder {
+                continue;
+            }
+            if let Err(e) = crate::apps::sync_app_routines_to_watch(store, transport, &app.app_id) {
+                report
+                    .warnings
+                    .push(format!("Routine sync ({}): {e}", app.name));
+            }
+        }
+    }
+
     let _ = Local::now(); // explicit local date reference
     Ok(report)
 }

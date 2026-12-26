@@ -1241,10 +1241,10 @@ select:focus-visible {
   pointer-events: none;
   z-index: 2;
 }
-.quad-label.tl { top: 4px; left: 48px; }
-.quad-label.tr { top: 4px; right: 20px; }
-.quad-label.bl { bottom: 30px; left: 48px; }
-.quad-label.br { bottom: 30px; right: 20px; }
+.quad-label.tl { top: 22px; left: 52px; }
+.quad-label.tr { top: 22px; right: 24px; }
+.quad-label.bl { bottom: 52px; left: 52px; }
+.quad-label.br { bottom: 52px; right: 24px; }
 
 .heatmap-grid {
   display: grid;

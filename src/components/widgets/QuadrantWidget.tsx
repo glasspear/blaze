@@ -93,6 +93,8 @@ export function QuadrantWidget({
                   borderRadius: 8,
                   color: "var(--text)",
                 }}
+                itemStyle={{ color: "var(--text)", fontSize: 12 }}
+                labelStyle={{ color: "var(--muted)", fontSize: 11 }}
               />
               <Scatter name={title} data={points} fill={accentHex} />
             </ScatterChart>
