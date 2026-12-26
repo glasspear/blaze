@@ -1,0 +1,420 @@
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Plus, RefreshCw, Save, Trash2 } from "lucide-react";
+import type { RunDataScreen, RunProfile, RunProfilesConfig } from "../types";
+import {
+  METRIC_CATEGORIES,
+  METRIC_MAP,
+  quantizeAbgr2222Hex,
+  resizeScreenLayout,
+  RUN_METRICS,
+} from "../utils/runProfiles";
+
+interface RunProfileDesignerProps {
+  units: "km" | "mi";
+  watchConnected: boolean;
+  onPendingChanged?: () => void;
+  onToast: (kind: "ok" | "err", text: string) => void;
+}
+
+const MAX_PROFILES = 4;
+const MAX_SCREENS = 4;
+
+export function RunProfileDesigner({
+  units,
+  watchConnected,
+  onPendingChanged,
+  onToast,
+}: RunProfileDesignerProps) {
+  const [config, setConfig] = useState<RunProfilesConfig | null>(null);
+  const [selectedProfileIdx, setSelectedProfileIdx] = useState(0);
+  const [selectedScreenIdx, setSelectedScreenIdx] = useState(0);
+  const [selectedSlotIdx, setSelectedSlotIdx] = useState(0);
+  const [dragMetricId, setDragMetricId] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    invoke<RunProfilesConfig>("get_run_profiles")
+      .then((cfg) => {
+        setConfig(cfg);
+        setSelectedProfileIdx(Math.min(cfg.active_profile, Math.max(0, cfg.profiles.length - 1)));
+      })
+      .catch((e) => onToast("err", String(e)));
+  }, [onToast]);
+
+  if (!config) {
+    return (
+      <div className="card muted" style={{ padding: 24 }}>
+        Loading Blaze Run profiles...
+      </div>
+    );
+  }
+
+  const profile: RunProfile = config.profiles[selectedProfileIdx] ?? config.profiles[0];
+  const screen: RunDataScreen = profile.screens[selectedScreenIdx] ?? profile.screens[0];
+
+  const updateConfig = (fn: (prev: RunProfilesConfig) => RunProfilesConfig) => {
+    setConfig((prev) => (prev ? fn(prev) : prev));
+    setDirty(true);
+  };
+
+  const updateProfile = (patch: Partial<RunProfile>) => {
+    updateConfig((prev) => {
+      const profiles = prev.profiles.map((p, i) =>
+        i === selectedProfileIdx ? { ...p, ...patch } : p
+      );
+      return { ...prev, profiles };
+    });
+  };
+
+  const updateScreen = (nextScreen: RunDataScreen) => {
+    updateProfile({
+      screens: profile.screens.map((s, i) => (i === selectedScreenIdx ? nextScreen : s)),
+    });
+  };
+
+  const assignMetricToSlot = (slotIdx: number, metricId: string) => {
+    if (slotIdx < 0 || slotIdx >= screen.layout) return;
+    const fields = [...screen.fields];
+    fields[slotIdx] = metricId;
+    updateScreen({ ...screen, fields });
+    setSelectedSlotIdx(slotIdx);
+  };
+
+  const handleSave = async (): Promise<boolean> => {
+    setSaving(true);
+    try {
+      const saved = await invoke<RunProfilesConfig>("save_run_profiles", { config });
+      setConfig(saved);
+      setDirty(false);
+      onPendingChanged?.();
+      onToast("ok", "Saved Blaze Run data screens.");
+      return true;
+    } catch (e) {
+      onToast("err", String(e));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSync = async () => {
+    if (dirty) {
+      const ok = await handleSave();
+      if (!ok) return;
+    }
+    setSyncing(true);
+    try {
+      await invoke<boolean>("sync_run_profiles_now");
+      onPendingChanged?.();
+      onToast("ok", "Synced run_profiles.json to Blaze Run.");
+    } catch (e) {
+      onToast("err", String(e));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const addProfile = () => {
+    if (config.profiles.length >= MAX_PROFILES) return;
+    const id = `profile_${Date.now().toString(36)}`;
+    const next: RunProfile = {
+      id,
+      name: `Profile ${config.profiles.length + 1}`,
+      show_map: true,
+      screens: [{ layout: 3, fields: ["pace", "distance", "timer"] }],
+    };
+    updateConfig((prev) => ({ ...prev, profiles: [...prev.profiles, next] }));
+    setSelectedProfileIdx(config.profiles.length);
+    setSelectedScreenIdx(0);
+    setSelectedSlotIdx(0);
+  };
+
+  const deleteProfile = () => {
+    if (config.profiles.length <= 1) return;
+    updateConfig((prev) => {
+      const profiles = prev.profiles.filter((_, i) => i !== selectedProfileIdx);
+      const active_profile = prev.active_profile >= profiles.length ? 0 : prev.active_profile;
+      return { ...prev, profiles, active_profile };
+    });
+    setSelectedProfileIdx(0);
+    setSelectedScreenIdx(0);
+    setSelectedSlotIdx(0);
+  };
+
+  const addScreen = () => {
+    if (profile.screens.length >= MAX_SCREENS) return;
+    updateProfile({
+      screens: [...profile.screens, { layout: 3, fields: ["hr", "avg_pace", "timer"] }],
+    });
+    setSelectedScreenIdx(profile.screens.length);
+    setSelectedSlotIdx(0);
+  };
+
+  const deleteScreen = () => {
+    if (profile.screens.length <= 1) return;
+    updateProfile({
+      screens: profile.screens.filter((_, i) => i !== selectedScreenIdx),
+    });
+    setSelectedScreenIdx(0);
+    setSelectedSlotIdx(0);
+  };
+
+  const renderSlot = (slotIdx: number, size: "hero" | "lg" | "md" | "sm") => {
+    const metricId = screen.fields[slotIdx] ?? "timer";
+    const meta = METRIC_MAP.get(metricId) ?? RUN_METRICS[0];
+    const value = units === "mi" ? meta.sampleMi : meta.sampleKm;
+    const unit = units === "mi" ? meta.unitMi : meta.unitKm;
+    const color = quantizeAbgr2222Hex(meta.accentHex ?? "#C0C0C0");
+    const isSelected = selectedSlotIdx === slotIdx;
+
+    return (
+      <button
+        key={slotIdx}
+        type="button"
+        className={`watch-slot ${size} ${isSelected ? "selected" : ""}`}
+        onClick={() => setSelectedSlotIdx(slotIdx)}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          const id = e.dataTransfer.getData("text/plain") || dragMetricId;
+          if (id) assignMetricToSlot(slotIdx, id);
+          setDragMetricId(null);
+        }}
+        title={`Slot ${slotIdx + 1}: ${meta.label} — click to select or drop a metric`}
+      >
+        <span className="watch-slot-label">{meta.label}</span>
+        <span className="watch-slot-value" style={{ color }}>
+          {value}
+        </span>
+        {unit && <span className="watch-slot-unit">{unit}</span>}
+      </button>
+    );
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      {/* Profile Tabs + Save/Sync */}
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
+          <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+            {config.profiles.map((p, idx) => (
+              <button
+                key={p.id}
+                type="button"
+                className={`tab ${idx === selectedProfileIdx ? "active" : ""}`}
+                onClick={() => {
+                  setSelectedProfileIdx(idx);
+                  setSelectedScreenIdx(0);
+                  setSelectedSlotIdx(0);
+                }}
+              >
+                {p.name}
+                {idx === config.active_profile ? " ★" : ""}
+              </button>
+            ))}
+            {config.profiles.length < MAX_PROFILES && (
+              <button type="button" className="btn sm" onClick={addProfile}>
+                <Plus size={12} /> Add Profile
+              </button>
+            )}
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={saving}
+              onClick={handleSave}
+            >
+              <Save size={13} /> {saving ? "Saving..." : dirty ? "Save*" : "Save"}
+            </button>
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={!watchConnected || syncing}
+              onClick={handleSync}
+              title={
+                watchConnected
+                  ? "Write run_profiles.json to Blaze Run"
+                  : "Save changes to queue for next watch sync"
+              }
+            >
+              <RefreshCw size={13} className={syncing ? "spin" : ""} />
+              {syncing ? "Syncing..." : "Sync to Watch"}
+            </button>
+          </div>
+        </div>
+
+        <div className="row" style={{ flexWrap: "wrap", gap: 14 }}>
+          <div className="field" style={{ minWidth: 180 }}>
+            <label>Profile Name (max 20 ASCII chars)</label>
+            <input
+              className="inline-input"
+              maxLength={20}
+              value={profile.name}
+              onChange={(e) => updateProfile({ name: e.target.value })}
+            />
+          </div>
+          <label className="row" style={{ gap: 6, fontSize: 13, marginTop: 18 }}>
+            <input
+              type="checkbox"
+              checked={config.active_profile === selectedProfileIdx}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  updateConfig((prev) => ({ ...prev, active_profile: selectedProfileIdx }));
+                }
+              }}
+            />
+            Default active on watch
+          </label>
+          <label className="row" style={{ gap: 6, fontSize: 13, marginTop: 18 }}>
+            <input
+              type="checkbox"
+              checked={profile.show_map}
+              onChange={(e) => updateProfile({ show_map: e.target.checked })}
+            />
+            Include Nav Map screen when route is armed
+          </label>
+          {config.profiles.length > 1 && (
+            <button
+              type="button"
+              className="btn sm"
+              style={{ marginTop: 18, marginLeft: "auto" }}
+              onClick={deleteProfile}
+            >
+              <Trash2 size={12} /> Delete Profile
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Visual Designer Grid */}
+      <div className="run-designer-grid">
+        {/* Left: 240x240 ABGR2222 Round Watch Preview */}
+        <div className="card" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+          <div className="row between" style={{ width: "100%", flexWrap: "wrap", gap: 6 }}>
+            <div className="row" style={{ gap: 4 }}>
+              {profile.screens.map((_, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  className={`pill ${i === selectedScreenIdx ? "accent" : ""}`}
+                  style={{ border: "none", cursor: "pointer" }}
+                  onClick={() => {
+                    setSelectedScreenIdx(i);
+                    setSelectedSlotIdx(0);
+                  }}
+                >
+                  Screen {i + 1}
+                </button>
+              ))}
+              {profile.screens.length < MAX_SCREENS && (
+                <button type="button" className="btn sm" onClick={addScreen}>
+                  <Plus size={12} />
+                </button>
+              )}
+              {profile.screens.length > 1 && (
+                <button type="button" className="btn sm" onClick={deleteScreen} title="Delete screen">
+                  <Trash2 size={12} />
+                </button>
+              )}
+            </div>
+            <div className="row" style={{ gap: 4 }}>
+              {([1, 2, 3, 4] as const).map((lay) => (
+                <button
+                  key={lay}
+                  type="button"
+                  className={`pill ${screen.layout === lay ? "ok" : ""}`}
+                  style={{ border: "none", cursor: "pointer" }}
+                  onClick={() => {
+                    updateScreen(resizeScreenLayout(screen, lay));
+                    if (selectedSlotIdx >= lay) setSelectedSlotIdx(0);
+                  }}
+                >
+                  {lay}F
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="watch-bezel-240" aria-label="240x240 ABGR2222 watch preview">
+            <div className={`watch-face-240 layout-${screen.layout}`}>
+              {screen.layout === 1 && renderSlot(0, "hero")}
+              {screen.layout === 2 && (
+                <>
+                  {renderSlot(0, "lg")}
+                  <div className="watch-divider-h" />
+                  {renderSlot(1, "lg")}
+                </>
+              )}
+              {screen.layout === 3 && (
+                <>
+                  {renderSlot(0, "md")}
+                  <div className="watch-divider-h" />
+                  {renderSlot(1, "md")}
+                  <div className="watch-divider-h" />
+                  {renderSlot(2, "md")}
+                </>
+              )}
+              {screen.layout === 4 && (
+                <>
+                  {renderSlot(0, "md")}
+                  <div className="watch-divider-h" />
+                  <div className="watch-row-2">
+                    {renderSlot(1, "sm")}
+                    <div className="watch-divider-v" />
+                    {renderSlot(2, "sm")}
+                  </div>
+                  <div className="watch-divider-h" />
+                  {renderSlot(3, "md")}
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="muted" style={{ fontSize: 11, textAlign: "center" }}>
+            240×240 ABGR2222 preview · Drag a metric onto a slot or select a slot and click a metric
+          </div>
+        </div>
+
+        {/* Right: Metric Palette */}
+        <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="row between">
+            <strong style={{ fontSize: 13 }}>
+              Metrics Palette — editing Slot {selectedSlotIdx + 1}
+            </strong>
+          </div>
+          {METRIC_CATEGORIES.map((cat) => (
+            <div key={cat} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <span className="muted" style={{ fontSize: 11, fontWeight: 600 }}>
+                {cat.toUpperCase()}
+              </span>
+              <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+                {RUN_METRICS.filter((m) => m.category === cat).map((m) => {
+                  const active = screen.fields[selectedSlotIdx] === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      draggable
+                      onDragStart={(e) => {
+                        setDragMetricId(m.id);
+                        e.dataTransfer.setData("text/plain", m.id);
+                      }}
+                      onClick={() => assignMetricToSlot(selectedSlotIdx, m.id)}
+                      className={`metric-chip ${active ? "active" : ""}`}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

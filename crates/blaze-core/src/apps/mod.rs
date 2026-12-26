@@ -5,6 +5,7 @@ pub mod ingest;
 pub mod manifest;
 pub mod query;
 pub mod routines;
+pub mod run_profiles;
 
 pub use builtin_manifests::builtin_manifest_for_folder;
 
@@ -32,4 +33,9 @@ pub use query::{
 pub use routines::{
     count_routine_steps, serialize_routines_for_watch, sync_app_routines_to_watch, RoutineNode,
     RoutineStep, RoutineSyncReport, SavedAppRoutine,
+};
+pub use run_profiles::{
+    default_run_profiles, profiles_content_hash, serialize_profiles_json,
+    sync_run_profiles_to_watch, validate_and_normalize_profiles, RunDataScreen, RunProfile,
+    RunProfilesConfig, ALLOWED_METRIC_IDS, RUN_PROFILES_WATCH_PATH,
 };

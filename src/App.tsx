@@ -40,6 +40,7 @@ import { GearView } from "./components/GearView";
 import { RouteMap } from "./components/RouteMap";
 import { RoutesView } from "./components/RoutesView";
 import { RoutineBuilder } from "./components/RoutineBuilder";
+import { RunProfileDesigner } from "./components/RunProfileDesigner";
 import { WeatherWearView } from "./components/WeatherWearView";
 import { WellnessView } from "./components/WellnessView";
 import { WorkoutBuilder } from "./components/WorkoutBuilder";
@@ -166,7 +167,7 @@ export default function App() {
   const [view, setView] = useState<View>("dashboard");
   const [planSubTab, setPlanSubTab] = useState<"workouts" | "routes" | "routines" | "weather" | "create">("workouts");
   const [plugins, setPlugins] = useState<PluginState[]>([]);
-  const [watchSubTab, setWatchSubTab] = useState<"integrations" | "blaze_apps" | "devtools">("integrations");
+  const [watchSubTab, setWatchSubTab] = useState<"integrations" | "blaze_run" | "blaze_apps" | "devtools">("integrations");
   const [devMode, setDevMode] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("blaze.devMode") === "true";
@@ -1465,14 +1466,19 @@ export default function App() {
                         type="button"
                         className="pending-sync-item-main"
                         onClick={() => {
-                          setView("plan");
-                          if (item.kind === "route") {
-                            setPlanSubTab("routes");
-                          } else if (item.kind === "routine") {
-                            if (item.app_id) setSelectedRoutineAppId(item.app_id);
-                            setPlanSubTab("routines");
+                          if (item.kind === "run_profiles") {
+                            setView("watch");
+                            setWatchSubTab("blaze_run");
                           } else {
-                            setPlanSubTab("workouts");
+                            setView("plan");
+                            if (item.kind === "route") {
+                              setPlanSubTab("routes");
+                            } else if (item.kind === "routine") {
+                              if (item.app_id) setSelectedRoutineAppId(item.app_id);
+                              setPlanSubTab("routines");
+                            } else {
+                              setPlanSubTab("workouts");
+                            }
                           }
                         }}
                       >
@@ -1693,6 +1699,18 @@ export default function App() {
                   }}
                 >
                   App Integrations
+                </button>
+                <button
+                  type="button"
+                  className={`nav-btn nav-sub-btn ${
+                    view === "watch" && watchSubTab === "blaze_run" ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    setView("watch");
+                    setWatchSubTab("blaze_run");
+                  }}
+                >
+                  Blaze Run
                 </button>
                 <button
                   type="button"
@@ -3507,6 +3525,8 @@ export default function App() {
                 <h2>
                   {watchSubTab === "blaze_apps"
                     ? "Blaze Apps"
+                    : watchSubTab === "blaze_run"
+                    ? "Blaze Run"
                     : watchSubTab === "devtools"
                     ? "Dev Tools"
                     : "App Integrations"}
@@ -3514,12 +3534,23 @@ export default function App() {
                 <p>
                   {watchSubTab === "blaze_apps"
                     ? "Install and update Blaze watch apps over USB or BLE."
+                    : watchSubTab === "blaze_run"
+                    ? "Visual 240×240 data screen designer synced to Blaze Run via run_profiles.json."
                     : watchSubTab === "devtools"
                     ? "Serial console, RAM/stack monitor, and raw .uapp sideloading."
                     : "Data dashboards synced from your watch apps."}
                 </p>
               </div>
             </div>
+
+            {watchSubTab === "blaze_run" && (
+              <RunProfileDesigner
+                units={settings.units}
+                watchConnected={watchConnected}
+                onPendingChanged={refreshPendingSync}
+                onToast={showToast}
+              />
+            )}
 
             {watchSubTab === "blaze_apps" && (
               <BlazeAppsView

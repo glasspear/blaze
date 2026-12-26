@@ -2792,3 +2792,143 @@ button.pr-card:hover {
 .pending-sync-remove:hover {
   color: var(--text);
 }
+
+/* Blaze Run 240x240 ABGR2222 Data Screen Designer */
+.run-designer-grid {
+  display: grid;
+  grid-template-columns: minmax(310px, 360px) minmax(0, 1fr);
+  gap: 16px;
+}
+
+@media (max-width: 900px) {
+  .run-designer-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.watch-bezel-240 {
+  width: 264px;
+  height: 264px;
+  border-radius: 50%;
+  background: #141418;
+  border: 6px solid #2b2b36;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+}
+
+.watch-face-240 {
+  width: 240px;
+  height: 240px;
+  border-radius: 50%;
+  background: #000000;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  padding: 6px 0;
+  box-sizing: border-box;
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+.watch-row-2 {
+  display: flex;
+  flex: 1;
+  align-items: stretch;
+  min-height: 0;
+}
+
+.watch-divider-h {
+  height: 1px;
+  width: 170px;
+  margin: 0 auto;
+  background: #404040;
+  flex-shrink: 0;
+}
+
+.watch-divider-v {
+  width: 1px;
+  background: #404040;
+  flex-shrink: 0;
+}
+
+.watch-slot {
+  flex: 1;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #c0c0c0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 2px 4px;
+  min-width: 0;
+}
+
+.watch-slot:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.watch-slot.selected {
+  border-color: #8040c0;
+  background: rgba(128, 64, 192, 0.14);
+}
+
+.watch-slot-label {
+  font-size: 11px;
+  font-style: italic;
+  color: #c0c0c0;
+  line-height: 1.1;
+}
+
+.watch-slot-value {
+  font-weight: 700;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+
+.watch-slot.hero .watch-slot-value {
+  font-size: 46px;
+}
+
+.watch-slot.lg .watch-slot-value {
+  font-size: 32px;
+}
+
+.watch-slot.md .watch-slot-value {
+  font-size: 26px;
+}
+
+.watch-slot.sm .watch-slot-value {
+  font-size: 22px;
+}
+
+.watch-slot-unit {
+  font-size: 10px;
+  color: #808080;
+  line-height: 1.1;
+}
+
+.metric-chip {
+  border: 1px solid var(--border);
+  background: var(--bg-soft, var(--bg-elevated));
+  color: var(--text);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: grab;
+}
+
+.metric-chip:hover {
+  border-color: var(--accent);
+}
+
+.metric-chip.active {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}

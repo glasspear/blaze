@@ -3756,6 +3756,31 @@ impl ArchiveStore {
         Ok(row)
     }
 
+    pub fn get_run_profiles(&self) -> Result<Option<crate::apps::RunProfilesConfig>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'run_profiles_json'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(s) => Ok(serde_json::from_str(&s).ok()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn save_run_profiles(&self, cfg: &crate::apps::RunProfilesConfig) -> Result<()> {
+        let norm = crate::apps::validate_and_normalize_profiles(cfg)?;
+        let json = serde_json::to_string(&norm)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('run_profiles_json', ?1)",
+            params![json],
+        )?;
+        Ok(())
+    }
+
     pub fn set_watch_sync_checkpoint(
         &self,
         kind: &str,
@@ -4064,6 +4089,53 @@ impl ArchiveStore {
                         title,
                         subtitle: format!("{} active on watch", active.len()),
                         app_id: Some(app.app_id),
+                        scheduled_date: None,
+                        removable: false,
+                    });
+                    routines_count += 1;
+                }
+            }
+        }
+
+        // 2.5 Blaze Run Data Screen Profiles
+        if let Ok(Some(mut cfg)) = self.get_run_profiles() {
+            if cfg.weight_kg.is_none() {
+                if let Ok(Some((_, w))) = self.latest_wellness_weight_kg() {
+                    cfg.weight_kg = Some(w);
+                } else if let Ok(s) = self.get_settings() {
+                    cfg.weight_kg = s.athlete.weight_kg;
+                }
+            }
+            if let Ok(cur_hash) = crate::apps::profiles_content_hash(&cfg) {
+                let prev_hash = self
+                    .list_watch_sync_checkpoints("run_profiles")
+                    .ok()
+                    .and_then(|rows| {
+                        rows.into_iter()
+                            .find(|(id, _, _)| id == "blaze-run")
+                            .map(|(_, h, _)| h)
+                    });
+                let action = match prev_hash {
+                    None => Some("add"),
+                    Some(prev) if prev != cur_hash => Some("update"),
+                    Some(_) => None,
+                };
+                if let Some(act) = action {
+                    let active_prof = cfg
+                        .profiles
+                        .get(cfg.active_profile)
+                        .or_else(|| cfg.profiles.first());
+                    let sub = match active_prof {
+                        Some(p) => format!("{} · {} screen(s)", p.name, p.screens.len()),
+                        None => "Data screens".into(),
+                    };
+                    items.push(PendingSyncItem {
+                        id: "blaze-run".into(),
+                        kind: "run_profiles".into(),
+                        action: act.into(),
+                        title: "Blaze Run: Data Screens".into(),
+                        subtitle: sub,
+                        app_id: None,
                         scheduled_date: None,
                         removable: false,
                     });

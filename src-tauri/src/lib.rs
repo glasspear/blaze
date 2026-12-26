@@ -1861,6 +1861,43 @@ async fn fetch_weather_forecast(
 }
 
 #[tauri::command]
+fn get_run_profiles(
+    state: State<'_, AppState>,
+) -> Result<blaze_core::apps::RunProfilesConfig, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let weight = store
+        .latest_wellness_weight_kg()
+        .ok()
+        .flatten()
+        .map(|(_, w)| w)
+        .or_else(|| store.get_settings().ok().and_then(|s| s.athlete.weight_kg));
+    Ok(store
+        .get_run_profiles()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_else(|| blaze_core::apps::default_run_profiles(weight)))
+}
+
+#[tauri::command]
+fn save_run_profiles(
+    config: blaze_core::apps::RunProfilesConfig,
+    state: State<'_, AppState>,
+) -> Result<blaze_core::apps::RunProfilesConfig, String> {
+    let norm =
+        blaze_core::apps::validate_and_normalize_profiles(&config).map_err(|e| e.to_string())?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.save_run_profiles(&norm).map_err(|e| e.to_string())?;
+    Ok(norm)
+}
+
+#[tauri::command]
+fn sync_run_profiles_now(state: State<'_, AppState>) -> Result<bool, String> {
+    let transport = active_transport(&state)?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    blaze_core::apps::sync_run_profiles_to_watch(&store, transport.as_ref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_pending_watch_sync(
     state: State<'_, AppState>,
 ) -> Result<blaze_core::archive::PendingSyncSummary, String> {
@@ -2257,6 +2294,9 @@ pub fn run() {
             get_pending_watch_sync,
             queue_workout_program,
             remove_queued_watch_workout,
+            get_run_profiles,
+            save_run_profiles,
+            sync_run_profiles_now,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

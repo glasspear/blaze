@@ -864,6 +864,11 @@ where
         }
     }
 
+    // 6. Sync Blaze Run configurable data screen profiles if saved
+    if let Err(e) = crate::apps::sync_run_profiles_to_watch(store, transport) {
+        report.warnings.push(format!("Run profiles sync: {e}"));
+    }
+
     let _ = Local::now(); // explicit local date reference
     Ok(report)
 }

@@ -907,3 +907,22 @@ export interface PendingSyncSummary {
   workouts: number;
   items: PendingSyncItem[];
 }
+
+export interface RunDataScreen {
+  layout: 1 | 2 | 3 | 4;
+  fields: string[];
+}
+
+export interface RunProfile {
+  id: string;
+  name: string;
+  show_map: boolean;
+  screens: RunDataScreen[];
+}
+
+export interface RunProfilesConfig {
+  schema_version: number;
+  active_profile: number;
+  weight_kg: number | null;
+  profiles: RunProfile[];
+}
