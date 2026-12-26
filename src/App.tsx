@@ -294,6 +294,23 @@ export default function App() {
       // ignore storage errors
     }
   }, []);
+  const [weightUnit, setWeightUnit] = useState<"kg" | "lb">(() => {
+    try {
+      const saved = window.localStorage.getItem("blaze.weightUnit");
+      if (saved === "kg" || saved === "lb") return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return "kg";
+  });
+  const toggleWeightUnit = useCallback((next: "kg" | "lb") => {
+    setWeightUnit(next);
+    try {
+      window.localStorage.setItem("blaze.weightUnit", next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [wellnessDays, setWellnessDays] = useState<WellnessDay[]>([]);
   const refreshWellnessDays = useCallback(() => {
     void invoke<WellnessDay[]>("list_wellness_days", { limit: 14 })
@@ -4202,7 +4219,7 @@ export default function App() {
                   );
                   if (!latestWt || latestWt.weight_kg == null) return null;
                   const disp =
-                    settings.units === "mi"
+                    weightUnit === "lb"
                       ? `${(latestWt.weight_kg * 2.20462).toFixed(1)} lb`
                       : `${latestWt.weight_kg.toFixed(1)} kg`;
                   return (
@@ -4218,14 +4235,34 @@ export default function App() {
               </p>
               <div className="row" style={{ gap: 14, flexWrap: "wrap" }}>
                 <div className="field">
-                  <label>Bodyweight ({settings.units === "mi" ? "lb" : "kg"})</label>
+                  <div className="row between" style={{ gap: 8 }}>
+                    <label style={{ margin: 0 }}>Bodyweight ({weightUnit})</label>
+                    <div className="row" style={{ gap: 2 }}>
+                      <button
+                        type="button"
+                        className={`pill ${weightUnit === "kg" ? "accent" : ""}`}
+                        style={{ border: "none", cursor: "pointer", padding: "1px 6px", fontSize: 10 }}
+                        onClick={() => toggleWeightUnit("kg")}
+                      >
+                        kg
+                      </button>
+                      <button
+                        type="button"
+                        className={`pill ${weightUnit === "lb" ? "accent" : ""}`}
+                        style={{ border: "none", cursor: "pointer", padding: "1px 6px", fontSize: 10 }}
+                        onClick={() => toggleWeightUnit("lb")}
+                      >
+                        lb
+                      </button>
+                    </div>
+                  </div>
                   <input
                     type="number"
                     step="0.1"
                     placeholder="Optional"
                     value={
                       settings.athlete?.weight_kg != null
-                        ? settings.units === "mi"
+                        ? weightUnit === "lb"
                           ? Number((settings.athlete.weight_kg * 2.20462).toFixed(1))
                           : settings.athlete.weight_kg
                         : ""
@@ -4235,7 +4272,7 @@ export default function App() {
                       const val = raw ? Number(raw) : null;
                       const kg =
                         val != null && Number.isFinite(val)
-                          ? settings.units === "mi"
+                          ? weightUnit === "lb"
                             ? Number((val / 2.20462).toFixed(2))
                             : val
                           : null;
