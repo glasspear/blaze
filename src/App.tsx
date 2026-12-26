@@ -93,6 +93,7 @@ import type {
   WatchStatus,
   WatchWorkoutItem,
   WeeklyTotal,
+  PendingSyncSummary,
   WellnessImportReport,
   WellnessPushReport,
 } from "./types";
@@ -268,6 +269,13 @@ export default function App() {
   const [syncing, setSyncing] = useState(false);
   const syncingRef = useRef(false);
   const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
+  const [pendingSync, setPendingSync] = useState<PendingSyncSummary | null>(null);
+  const [pendingOpen, setPendingOpen] = useState(false);
+  const refreshPendingSync = useCallback(() => {
+    void invoke<PendingSyncSummary>("get_pending_watch_sync")
+      .then((res) => setPendingSync(res))
+      .catch(() => {});
+  }, []);
   const [appVersion, setAppVersion] = useState<string>("");
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -498,6 +506,7 @@ export default function App() {
   };
 
   const refreshWorkouts = async () => {
+    refreshPendingSync();
     try {
       const list = await invoke<WatchWorkoutItem[]>("list_watch_workouts_cmd");
       setWorkouts(list);
@@ -558,6 +567,7 @@ export default function App() {
       await refreshWorkouts();
       await refreshArchive();
       await refreshWatchApps();
+      refreshPendingSync();
       if (view === "watch" && watchSubTab === "integrations" && selectedAppId) {
         invoke<AppDashboardData>("get_app_dashboard", {
           appId: selectedAppId,
@@ -639,6 +649,7 @@ export default function App() {
     refreshSmashrunStatus();
     refreshArchive();
     refreshWatchApps();
+    refreshPendingSync();
     void invoke<ScheduledPlanItem[]>("list_scheduled_plan_items")
       .then((rows) => setScheduledPlanItems(rows))
       .catch(() => {});
@@ -1376,6 +1387,75 @@ export default function App() {
               ))}
             </div>
           )}
+          {pendingSync && pendingSync.total > 0 && (
+            <div className="pending-sync-box">
+              <button
+                type="button"
+                className="pending-sync-toggle"
+                onClick={() => setPendingOpen((v) => !v)}
+              >
+                <span className="row" style={{ gap: 6 }}>
+                  <span className="pending-sync-dot" aria-hidden="true" />
+                  <span>{pendingSync.total} pending sync</span>
+                </span>
+                {pendingOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              </button>
+              {pendingOpen && (
+                <div className="pending-sync-list">
+                  {!watchConnected && (
+                    <div className="pending-sync-hint muted">
+                      Plug in watch or connect BLE to sync
+                    </div>
+                  )}
+                  {pendingSync.items.map((item) => (
+                    <div key={`${item.kind}:${item.id}`} className="pending-sync-item">
+                      <button
+                        type="button"
+                        className="pending-sync-item-main"
+                        onClick={() => {
+                          setView("plan");
+                          if (item.kind === "route") {
+                            setPlanSubTab("routes");
+                          } else if (item.kind === "routine") {
+                            if (item.app_id) setSelectedRoutineAppId(item.app_id);
+                            setPlanSubTab("routines");
+                          } else {
+                            setPlanSubTab("workouts");
+                          }
+                        }}
+                      >
+                        <span className="pending-sync-item-title">{item.title}</span>
+                        <span className="pending-sync-item-sub muted">{item.subtitle}</span>
+                      </button>
+                      <span
+                        className={`pending-sync-action ${item.action === "remove" ? "remove" : ""}`}
+                      >
+                        {item.action}
+                      </span>
+                      {item.removable && (
+                        <button
+                          type="button"
+                          className="pending-sync-remove"
+                          title="Remove from queue"
+                          aria-label={`Remove ${item.title} from sync queue`}
+                          onClick={async () => {
+                            try {
+                              await invoke("remove_queued_watch_workout", { id: item.id });
+                              refreshPendingSync();
+                            } catch (e) {
+                              showToast("err", String(e));
+                            }
+                          }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <button
             className="btn primary"
             style={{ width: "100%", justifyContent: "center", marginTop: 2 }}
@@ -1383,7 +1463,11 @@ export default function App() {
             onClick={handleSync}
           >
             <RefreshCw size={14} className={syncing ? "spin" : ""} />
-            {syncing ? "Syncing..." : "Sync Now"}
+            {syncing
+              ? "Syncing..."
+              : pendingSync && pendingSync.total > 0
+              ? `Sync Now (${pendingSync.total})`
+              : "Sync Now"}
           </button>
           {syncing && (
             <div className="sync-progress" role="status" aria-live="polite">
@@ -1844,6 +1928,7 @@ export default function App() {
                     showToast("err", String(e));
                   }
                 }}
+                onPendingChanged={refreshPendingSync}
                 onToast={showToast}
               />
             )}
@@ -1891,6 +1976,7 @@ export default function App() {
                         reloadNonce={routineReloadNonce}
                         otherRoutineApps={otherRoutineApps}
                         onMovedToApp={(targetId) => setSelectedRoutineAppId(targetId)}
+                        onPendingChanged={refreshPendingSync}
                         onScheduleRoutine={async (routine: SavedAppRoutine, dateIso: string) => {
                           try {
                             await invoke("add_scheduled_plan_item", {

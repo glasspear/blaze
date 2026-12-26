@@ -33,6 +33,7 @@ interface RoutineBuilderProps {
   otherRoutineApps?: { appId: string; name: string; allowRepeatBlocks: boolean }[];
   onMovedToApp?: (targetAppId: string) => void;
   onScheduleRoutine?: (routine: SavedAppRoutine, dateIso: string) => Promise<void>;
+  onPendingChanged?: () => void;
   onToast: (kind: "ok" | "err", text: string) => void;
 }
 
@@ -140,6 +141,7 @@ export function RoutineBuilder({
   otherRoutineApps = [],
   onMovedToApp,
   onScheduleRoutine,
+  onPendingChanged,
   onToast,
 }: RoutineBuilderProps) {
   const [routines, setRoutines] = useState<SavedAppRoutine[]>([]);
@@ -468,6 +470,7 @@ export function RoutineBuilder({
     try {
       const saved = await invoke<SavedAppRoutine>("save_app_routine", { routine: draft });
       await loadRoutines(saved.id);
+      onPendingChanged?.();
       onToast("ok", `Saved "${saved.name}".`);
       return saved;
     } catch (e) {
@@ -486,6 +489,7 @@ export function RoutineBuilder({
     setSyncing(true);
     try {
       const rep = await invoke<RoutineSyncReport>("sync_app_routines", { appId });
+      onPendingChanged?.();
       if (rep.removed) {
         onToast("ok", `Cleared active routine from ${appName}.`);
       } else {
@@ -509,6 +513,7 @@ export function RoutineBuilder({
         active: !r.active_on_watch,
       });
       await loadRoutines(selectedId ?? r.id);
+      onPendingChanged?.();
       onToast(
         "ok",
         !r.active_on_watch
@@ -524,6 +529,7 @@ export function RoutineBuilder({
     try {
       await invoke("delete_app_routine", { appId, routineId: r.id });
       await loadRoutines(selectedId === r.id ? null : selectedId);
+      onPendingChanged?.();
       onToast("ok", `Deleted "${r.name}".`);
     } catch (e) {
       onToast("err", String(e));

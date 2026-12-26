@@ -35,6 +35,7 @@ interface Props {
   accentHex: string;
   watchConnected: boolean;
   onScheduleRoute?: (route: StoredRouteSummary, dateIso: string) => Promise<void>;
+  onPendingChanged?: () => void;
   onToast: (kind: "ok" | "err", text: string) => void;
 }
 
@@ -72,6 +73,7 @@ export function RoutesView({
   accentHex,
   watchConnected,
   onScheduleRoute,
+  onPendingChanged,
   onToast,
 }: Props) {
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -165,6 +167,7 @@ export function RoutesView({
       });
       await loadRoutes(created.summary.id);
       setDetail(created);
+      onPendingChanged?.();
       const osmMsg =
         created.summary.osm_status === "cached"
           ? `${created.summary.road_segment_count} OSM roads cached.`
@@ -191,6 +194,7 @@ export function RoutesView({
       setRoutes((prev) =>
         prev.map((r) => (r.id === updated.summary.id ? updated.summary : r))
       );
+      onPendingChanged?.();
       onToast(
         "ok",
         `Updated OSM corridor: ${updated.summary.road_segment_count} roads, ${updated.summary.cue_count} cues.`
@@ -213,6 +217,7 @@ export function RoutesView({
           ? { ...prev, summary: { ...prev.summary, sync_to_watch: nextVal } }
           : prev
       );
+      onPendingChanged?.();
     } catch (e) {
       onToast("err", String(e));
     }
@@ -223,6 +228,7 @@ export function RoutesView({
       await invoke("delete_route", { id });
       setConfirmDeleteId(null);
       await loadRoutes(null);
+      onPendingChanged?.();
       onToast("ok", "Route deleted.");
     } catch (e) {
       onToast("err", String(e));
@@ -233,6 +239,7 @@ export function RoutesView({
     setSyncingRoutes(true);
     try {
       const rep = await invoke<RouteSyncReport>("sync_routes_now");
+      onPendingChanged?.();
       const summary = `Routes synced: ${rep.pushed} pushed, ${rep.unchanged} unchanged, ${rep.removed} removed.`;
       onToast(rep.warnings.length > 0 ? "err" : "ok", summary);
     } catch (e) {

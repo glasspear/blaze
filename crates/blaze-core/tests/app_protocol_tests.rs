@@ -355,3 +355,202 @@ fn save_and_remove_catalog_exercises() {
     let list = store.list_learned_exercises(app_id).unwrap();
     assert!(list.iter().all(|e| e.id != "copenhagen_plank"));
 }
+
+#[tokio::test]
+async fn pending_watch_sync_tracks_routes_routines_queued_and_planned() {
+    use blaze_core::apps::{sync_app_routines_to_watch, RoutineNode, RoutineStep, SavedAppRoutine};
+    use blaze_core::fit::model::{
+        FitSport, FitSubSport, StepEnd, StepIntensity, StepTarget, WorkoutProgram, WorkoutStep,
+    };
+    use blaze_core::providers::PlannedWorkout;
+    use blaze_core::routes::{ParsedRoute, RoutePoint};
+    use blaze_core::sync_engine::{sync_all_full, sync_routes};
+    use chrono::NaiveDate;
+
+    let data = TempDir::new().unwrap();
+    let watch = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
+    let transport = UsbMassStorageTransport::new(watch.path().to_path_buf());
+    let today = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
+
+    // Initially empty
+    let p0 = store.compute_pending_watch_sync(today).unwrap();
+    assert_eq!(p0.total, 0);
+
+    // 1. Add a route -> pending "add" -> sync clears -> uncheck -> pending "remove" -> sync clears
+    let parsed_route = ParsedRoute {
+        name: "River Loop".into(),
+        source_format: "gpx".into(),
+        distance_m: 5000.0,
+        ascent_m: 30.0,
+        descent_m: 30.0,
+        points: vec![
+            RoutePoint {
+                lat: 45.0,
+                lon: -64.0,
+                ele_m: Some(10.0),
+                cum_dist_m: 0.0,
+            },
+            RoutePoint {
+                lat: 45.01,
+                lon: -64.0,
+                ele_m: Some(15.0),
+                cum_dist_m: 1111.0,
+            },
+        ],
+        cues: vec![],
+        has_course_points: false,
+    };
+    let saved_route = store.save_route(&parsed_route, &[], &[], "none").unwrap();
+    let p1 = store.compute_pending_watch_sync(today).unwrap();
+    assert_eq!(p1.routes, 1);
+    assert_eq!(p1.items[0].action, "add");
+
+    sync_routes(&transport, &store).unwrap();
+    let p2 = store.compute_pending_watch_sync(today).unwrap();
+    assert_eq!(p2.routes, 0);
+
+    store
+        .set_route_sync(&saved_route.summary.id, false)
+        .unwrap();
+    let p3 = store.compute_pending_watch_sync(today).unwrap();
+    assert_eq!(p3.routes, 1);
+    assert_eq!(p3.items[0].action, "remove");
+
+    sync_routes(&transport, &store).unwrap();
+    assert_eq!(store.compute_pending_watch_sync(today).unwrap().routes, 0);
+
+    // 2. Routine builder app: active routine -> pending add -> sync clears -> edit -> pending update
+    let app_id = "354103FD0F33AA9C";
+    let app_dir = watch.path().join("Apps/BlazeWorkout");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let manifest_path = app_dir.join("blaze_manifest.json");
+    std::fs::write(
+        &manifest_path,
+        r#"{
+            "schema_version": 1,
+            "app_id": "354103FD0F33AA9C",
+            "name": "Blaze Workout",
+            "category": "sport",
+            "streams": [],
+            "routine_builder": {
+                "output_path": "routines.json",
+                "output_format": "routines_v1",
+                "max_routines": 6,
+                "max_items_per_routine": 24,
+                "max_bytes": 8192,
+                "allow_custom_items": true,
+                "allow_repeat_blocks": true,
+                "step_fields": ["sets", "reps", "rest_s"],
+                "catalog": []
+            }
+        }"#,
+    )
+    .unwrap();
+    // Discover app via sync_watch_apps
+    blaze_core::apps::sync_watch_apps(&transport, &store).unwrap();
+    let routine = SavedAppRoutine {
+        id: "r1".into(),
+        app_id: app_id.into(),
+        name: "Strength A".into(),
+        nodes: vec![RoutineNode::Step {
+            step: RoutineStep {
+                id: "squat".into(),
+                name: "Squat".into(),
+                duration_s: None,
+                sets: Some(3),
+                reps: Some(10),
+                rest_s: Some(60),
+                weight: None,
+                weight_unit: None,
+                bilateral: false,
+            },
+        }],
+        active_on_watch: true,
+        sort_order: 0,
+        updated_at: String::new(),
+    };
+    let saved_r = store.save_app_routine(&routine, 6).unwrap();
+    let pr1 = store.compute_pending_watch_sync(today).unwrap();
+    assert_eq!(pr1.routines, 1);
+    assert_eq!(pr1.items[0].action, "add");
+
+    sync_app_routines_to_watch(&store, &transport, app_id).unwrap();
+    assert_eq!(store.compute_pending_watch_sync(today).unwrap().routines, 0);
+
+    let mut updated_r = saved_r;
+    updated_r.name = "Strength A v2".into();
+    store.save_app_routine(&updated_r, 6).unwrap();
+    let pr2 = store.compute_pending_watch_sync(today).unwrap();
+    assert_eq!(pr2.routines, 1);
+    assert_eq!(pr2.items[0].action, "update");
+
+    // 3. Offline queued custom workout + cached planned workout
+    let fit_bytes = blaze_core::fit::workout_writer::encode_workout(&WorkoutProgram {
+        name: "Tempo 20m".into(),
+        description: String::new(),
+        sport: FitSport::Running,
+        sub_sport: FitSubSport::Generic,
+        steps: vec![WorkoutStep {
+            index: 0,
+            name: "Tempo".into(),
+            intensity: StepIntensity::Active,
+            end: StepEnd::TimeMs { ms: 1_200_000 },
+            target: StepTarget::Open,
+            notes: String::new(),
+            degraded: false,
+        }],
+        degraded: false,
+    })
+    .unwrap();
+    store
+        .enqueue_watch_workout("Tempo 20m", "tempo_20m.fit", Some("2026-12-27"), &fit_bytes)
+        .unwrap();
+    let planned = vec![PlannedWorkout {
+        provider_id: "intervals_icu".into(),
+        external_event_id: "ev-1".into(),
+        date: Some(NaiveDate::from_ymd_opt(2026, 12, 28).unwrap()),
+        name: "Easy 45m".into(),
+        sport: "running".into(),
+        description: String::new(),
+        program: WorkoutProgram {
+            name: "Easy 45m".into(),
+            description: String::new(),
+            sport: FitSport::Running,
+            sub_sport: FitSubSport::Generic,
+            steps: vec![WorkoutStep {
+                index: 0,
+                name: "Easy".into(),
+                intensity: StepIntensity::Active,
+                end: StepEnd::TimeMs { ms: 2_700_000 },
+                target: StepTarget::Open,
+                notes: String::new(),
+                degraded: false,
+            }],
+            degraded: false,
+        },
+        degraded_notes: vec![],
+        raw_fit: None,
+    }];
+    store
+        .replace_planned_workouts_range("intervals_icu", "2026-12-26", "2027-01-05", &planned)
+        .unwrap();
+
+    let pw = store.compute_pending_watch_sync(today).unwrap();
+    assert_eq!(pw.workouts, 2);
+    assert!(pw
+        .items
+        .iter()
+        .any(|i| i.kind == "queued_workout" && i.removable));
+    assert!(pw
+        .items
+        .iter()
+        .any(|i| i.kind == "planned_workout" && !i.removable));
+
+    // Draining queued workout via sync_all_full pushes to watch and empties queue
+    let rep = sync_all_full(&transport, &store, None, None, &[], today, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(rep.workouts_pushed, 1);
+    assert!(store.list_queued_watch_workouts().unwrap().is_empty());
+}

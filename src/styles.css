@@ -2669,3 +2669,126 @@ button.pr-card:hover {
   font-size: 12px;
   padding: 5px 6px;
 }
+
+/* Pending Watch Sync Queue */
+.pending-sync-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-soft, var(--bg-elevated));
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.pending-sync-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pending-sync-toggle:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.05));
+}
+
+.pending-sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+
+.pending-sync-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.pending-sync-hint {
+  font-size: 11px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pending-sync-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.pending-sync-item:last-child {
+  border-bottom: none;
+}
+
+.pending-sync-item-main {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pending-sync-item-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-sync-item-sub {
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-sync-action {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+}
+
+.pending-sync-action.remove {
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+}
+
+.pending-sync-remove {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.pending-sync-remove:hover {
+  color: var(--text);
+}

@@ -203,6 +203,12 @@ pub fn sync_app_routines_to_watch(
 
     if active.is_empty() && spec.output_format == "flat_items_id_sec" {
         let _ = transport.delete_file(&abs_path);
+        let _ = store.set_watch_sync_checkpoint(
+            "routine_app",
+            &manifest.app_id,
+            "EMPTY",
+            &manifest.name,
+        );
         return Ok(RoutineSyncReport {
             app_id: manifest.app_id,
             output_path: abs_path,
@@ -214,6 +220,12 @@ pub fn sync_app_routines_to_watch(
 
     let bytes = serialize_routines_for_watch(&spec, &active)?;
     transport.write_file(&abs_path, &bytes)?;
+    {
+        use sha2::{Digest, Sha256};
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let _ =
+            store.set_watch_sync_checkpoint("routine_app", &manifest.app_id, &hash, &manifest.name);
+    }
 
     Ok(RoutineSyncReport {
         app_id: manifest.app_id,

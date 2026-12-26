@@ -107,11 +107,19 @@ export function WorkoutBuilder({
     setPushing(true);
     try {
       const program = compileBuilderToProgram(name, "", sport, subSport, nodes, units);
-      const path = await invoke<string>("push_workout_program", {
-        program,
-        scheduledDate: scheduledDate || null,
-      });
-      onToast("ok", `Pushed workout to ${path}`);
+      if (watchConnected) {
+        const path = await invoke<string>("push_workout_program", {
+          program,
+          scheduledDate: scheduledDate || null,
+        });
+        onToast("ok", `Pushed workout to ${path}`);
+      } else {
+        await invoke<string>("queue_workout_program", {
+          program,
+          scheduledDate: scheduledDate || null,
+        });
+        onToast("ok", `Queued "${program.name}" for next watch sync.`);
+      }
       onPushed();
     } catch (e) {
       onToast("err", String(e));
@@ -325,11 +333,22 @@ export function WorkoutBuilder({
             <button
               type="button"
               className="btn primary sm"
-              disabled={!watchConnected || pushing || overSteps}
+              disabled={pushing || overSteps}
               onClick={handlePush}
-              title={watchConnected ? "Encode FIT and push to watch" : "Connect watch to push"}
+              title={
+                watchConnected
+                  ? "Encode FIT and push to watch"
+                  : "Queue workout to sync automatically next time you connect your watch"
+              }
             >
-              <Upload size={13} /> {pushing ? "Pushing..." : "Push to Watch"}
+              <Upload size={13} />{" "}
+              {pushing
+                ? watchConnected
+                  ? "Pushing..."
+                  : "Queueing..."
+                : watchConnected
+                ? "Push to Watch"
+                : "Queue for Watch"}
             </button>
           </div>
         </div>

@@ -451,6 +451,22 @@ impl ArchiveStore {
                 pushed_intervals_at TEXT,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS watch_sync_checkpoints (
+                kind TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                synced_at TEXT NOT NULL,
+                PRIMARY KEY (kind, target_id)
+            );
+            CREATE TABLE IF NOT EXISTS queued_watch_workouts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                scheduled_date TEXT,
+                fit_bytes BLOB NOT NULL,
+                created_at TEXT NOT NULL
+            );
             ",
         )?;
         self.migrate_gear_column()?;
@@ -3645,6 +3661,422 @@ impl ArchiveStore {
         )?;
         Ok(())
     }
+
+    pub fn set_watch_sync_checkpoint(
+        &self,
+        kind: &str,
+        target_id: &str,
+        content_hash: &str,
+        label: &str,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO watch_sync_checkpoints (kind, target_id, content_hash, label, synced_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(kind, target_id) DO UPDATE SET
+                content_hash = excluded.content_hash,
+                label = excluded.label,
+                synced_at = excluded.synced_at",
+            params![kind, target_id, content_hash, label, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_watch_sync_checkpoint(&self, kind: &str, target_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM watch_sync_checkpoints WHERE kind = ?1 AND target_id = ?2",
+            params![kind, target_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_watch_sync_checkpoints(&self, kind: &str) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT target_id, content_hash, label FROM watch_sync_checkpoints WHERE kind = ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![kind], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn route_content_hash(
+        slug: &str,
+        name: &str,
+        track_json: &str,
+        cues_json: &str,
+        roads_json: &str,
+    ) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(slug.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(name.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(track_json.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(cues_json.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(roads_json.as_bytes());
+        format!("{:x}", hasher.finalize())
+    }
+
+    /// Record exact checkpoints for synced routes and remove stale route checkpoints.
+    pub fn record_synced_routes_checkpoints(&self, synced_ids: &[String]) -> Result<()> {
+        let active_set: std::collections::HashSet<&str> =
+            synced_ids.iter().map(|s| s.as_str()).collect();
+        for id in synced_ids {
+            let row: Option<(String, String, String, String, String)> = self
+                .conn
+                .query_row(
+                    "SELECT slug, name, track_json, cues_json, roads_json FROM routes WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?;
+            if let Some((slug, name, track_json, cues_json, roads_json)) = row {
+                let hash =
+                    Self::route_content_hash(&slug, &name, &track_json, &cues_json, &roads_json);
+                self.set_watch_sync_checkpoint("route", id, &hash, &name)?;
+            }
+        }
+        let existing = self.list_watch_sync_checkpoints("route")?;
+        for (target_id, _, _) in existing {
+            if !active_set.contains(target_id.as_str()) {
+                self.delete_watch_sync_checkpoint("route", &target_id)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn enqueue_watch_workout(
+        &self,
+        name: &str,
+        file_name: &str,
+        scheduled_date: Option<&str>,
+        fit_bytes: &[u8],
+    ) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO queued_watch_workouts (id, name, file_name, scheduled_date, fit_bytes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, name, file_name, scheduled_date, fit_bytes, now],
+        )?;
+        Ok(id)
+    }
+
+    pub fn list_queued_watch_workouts(&self) -> Result<Vec<QueuedWatchWorkout>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, file_name, scheduled_date, fit_bytes, created_at
+             FROM queued_watch_workouts
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(QueuedWatchWorkout {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    file_name: r.get(2)?,
+                    scheduled_date: r.get(3)?,
+                    fit_bytes: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_queued_watch_workout(&self, id: &str) -> Result<bool> {
+        let changed = self.conn.execute(
+            "DELETE FROM queued_watch_workouts WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn list_all_synced_workout_keys(
+        &self,
+    ) -> Result<std::collections::HashSet<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT provider_id, external_event_id FROM synced_workouts")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<std::result::Result<std::collections::HashSet<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Compute all pending routes, app routines, queued custom workouts, and unsynced planned workouts
+    /// waiting to be pushed to or removed from the watch.
+    pub fn compute_pending_watch_sync(&self, today: NaiveDate) -> Result<PendingSyncSummary> {
+        let mut items: Vec<PendingSyncItem> = Vec::new();
+        let mut routes_count = 0usize;
+        let mut routines_count = 0usize;
+        let mut workouts_count = 0usize;
+
+        // 1. Routes
+        let route_ckpts: std::collections::HashMap<String, (String, String)> = self
+            .list_watch_sync_checkpoints("route")?
+            .into_iter()
+            .map(|(id, hash, label)| (id, (hash, label)))
+            .collect();
+        let mut active_route_ids = std::collections::HashSet::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, slug, name, distance_m, sync_to_watch, track_json, cues_json, roads_json
+                 FROM routes ORDER BY created_at DESC",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, f64>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+
+            for (id, slug, name, distance_m, sync_to_watch, track_json, cues_json, roads_json) in
+                rows
+            {
+                if !sync_to_watch {
+                    continue;
+                }
+                active_route_ids.insert(id.clone());
+                let cur_hash =
+                    Self::route_content_hash(&slug, &name, &track_json, &cues_json, &roads_json);
+                let action = match route_ckpts.get(&id) {
+                    None => Some("add"),
+                    Some((prev_hash, _)) if prev_hash != &cur_hash => Some("update"),
+                    Some(_) => None,
+                };
+                if let Some(act) = action {
+                    let km = distance_m / 1000.0;
+                    items.push(PendingSyncItem {
+                        id: format!("route:{id}"),
+                        kind: "route".into(),
+                        action: act.into(),
+                        title: name,
+                        subtitle: format!("{km:.1} km · Route"),
+                        app_id: None,
+                        scheduled_date: None,
+                        removable: false,
+                    });
+                    routes_count += 1;
+                }
+            }
+        }
+        for (ckpt_id, (_hash, label)) in route_ckpts {
+            if !active_route_ids.contains(&ckpt_id) {
+                let title = if label.trim().is_empty() {
+                    "Route".into()
+                } else {
+                    label
+                };
+                items.push(PendingSyncItem {
+                    id: format!("route:{ckpt_id}"),
+                    kind: "route".into(),
+                    action: "remove".into(),
+                    title,
+                    subtitle: "Remove from watch".into(),
+                    app_id: None,
+                    scheduled_date: None,
+                    removable: false,
+                });
+                routes_count += 1;
+            }
+        }
+
+        // 2. App Routines
+        let routine_ckpts: std::collections::HashMap<String, String> = self
+            .list_watch_sync_checkpoints("routine_app")?
+            .into_iter()
+            .map(|(id, hash, _)| (id, hash))
+            .collect();
+        if let Ok(apps) = self.list_watch_apps() {
+            for app in apps {
+                let Ok((manifest, _)) = self.get_watch_app_manifest_and_dir(&app.app_id) else {
+                    continue;
+                };
+                let Some(spec) = manifest.routine_builder else {
+                    continue;
+                };
+                let active: Vec<crate::apps::SavedAppRoutine> = self
+                    .list_app_routines(&app.app_id)?
+                    .into_iter()
+                    .filter(|r| r.active_on_watch)
+                    .take(spec.max_routines)
+                    .collect();
+                let prev_hash = routine_ckpts.get(&app.app_id);
+                if active.is_empty() {
+                    if let Some(prev) = prev_hash {
+                        if prev != "EMPTY" {
+                            items.push(PendingSyncItem {
+                                id: format!("routine:{}", app.app_id),
+                                kind: "routine".into(),
+                                action: "remove".into(),
+                                title: format!("{}: Clear watch routines", app.name),
+                                subtitle: "Remove from watch".into(),
+                                app_id: Some(app.app_id),
+                                scheduled_date: None,
+                                removable: false,
+                            });
+                            routines_count += 1;
+                        }
+                    }
+                    continue;
+                }
+                let Ok(bytes) = crate::apps::serialize_routines_for_watch(&spec, &active) else {
+                    continue;
+                };
+                let cur_hash = format!("{:x}", Sha256::digest(&bytes));
+                let action = match prev_hash {
+                    None => Some("add"),
+                    Some(prev) if prev == "EMPTY" => Some("add"),
+                    Some(prev) if prev != &cur_hash => Some("update"),
+                    Some(_) => None,
+                };
+                if let Some(act) = action {
+                    let title = if active.len() == 1 {
+                        format!("{}: {}", app.name, active[0].name)
+                    } else {
+                        format!("{}: {} routines", app.name, active.len())
+                    };
+                    items.push(PendingSyncItem {
+                        id: format!("routine:{}", app.app_id),
+                        kind: "routine".into(),
+                        action: act.into(),
+                        title,
+                        subtitle: format!("{} active on watch", active.len()),
+                        app_id: Some(app.app_id),
+                        scheduled_date: None,
+                        removable: false,
+                    });
+                    routines_count += 1;
+                }
+            }
+        }
+
+        // 3. Offline Queued Custom Workouts
+        for q in self.list_queued_watch_workouts()? {
+            let subtitle = q
+                .scheduled_date
+                .clone()
+                .unwrap_or_else(|| "Watch library".into());
+            items.push(PendingSyncItem {
+                id: q.id,
+                kind: "queued_workout".into(),
+                action: "add".into(),
+                title: q.name,
+                subtitle,
+                app_id: None,
+                scheduled_date: q.scheduled_date,
+                removable: true,
+            });
+            workouts_count += 1;
+        }
+
+        // 4. Unsynced Planned Provider Workouts
+        let settings = self.get_settings()?;
+        let today_iso = today.format("%Y-%m-%d").to_string();
+        let end_iso = (today + Duration::days(settings.sync_days_ahead as i64))
+            .format("%Y-%m-%d")
+            .to_string();
+        let completed_dates = self
+            .completed_activity_dates(&today_iso, &today_iso)
+            .unwrap_or_default();
+        let synced_keys = self.list_all_synced_workout_keys().unwrap_or_default();
+        let planned = self
+            .list_planned_workouts_range(&today_iso, &end_iso)
+            .unwrap_or_default();
+        for pw in planned {
+            if pw.provider_id == "trainasone" && !settings.sync_trainasone_workouts {
+                continue;
+            }
+            if synced_keys.contains(&(pw.provider_id.clone(), pw.external_event_id.clone())) {
+                continue;
+            }
+            let date_iso = pw.date.map(|d| d.format("%Y-%m-%d").to_string());
+            if let Some(ref d_iso) = date_iso {
+                if d_iso == &today_iso && completed_dates.contains(d_iso) {
+                    continue;
+                }
+            }
+            let prov_label = match pw.provider_id.as_str() {
+                "intervals_icu" => "Intervals.icu",
+                "trainasone" => "TrainAsOne",
+                other => other,
+            };
+            let subtitle = match &date_iso {
+                Some(d) => format!("{d} · {prov_label}"),
+                None => prov_label.into(),
+            };
+            items.push(PendingSyncItem {
+                id: format!("planned:{}:{}", pw.provider_id, pw.external_event_id),
+                kind: "planned_workout".into(),
+                action: "add".into(),
+                title: pw.name,
+                subtitle,
+                app_id: None,
+                scheduled_date: date_iso,
+                removable: false,
+            });
+            workouts_count += 1;
+        }
+
+        Ok(PendingSyncSummary {
+            total: items.len(),
+            routes: routes_count,
+            routines: routines_count,
+            workouts: workouts_count,
+            items,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueuedWatchWorkout {
+    pub id: String,
+    pub name: String,
+    pub file_name: String,
+    pub scheduled_date: Option<String>,
+    pub fit_bytes: Vec<u8>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingSyncItem {
+    pub id: String,
+    pub kind: String,
+    pub action: String,
+    pub title: String,
+    pub subtitle: String,
+    #[serde(default)]
+    pub app_id: Option<String>,
+    #[serde(default)]
+    pub scheduled_date: Option<String>,
+    #[serde(default)]
+    pub removable: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PendingSyncSummary {
+    pub total: usize,
+    pub routes: usize,
+    pub routines: usize,
+    pub workouts: usize,
+    pub items: Vec<PendingSyncItem>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

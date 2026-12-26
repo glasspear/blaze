@@ -789,6 +789,26 @@ where
         }
     }
 
+    // 2.5 Drain offline-queued custom workouts before pruning
+    for q in store.list_queued_watch_workouts().unwrap_or_default() {
+        let sched_date = q
+            .scheduled_date
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+        match push_local_workout_fit(transport, &q.fit_bytes, &q.file_name, sched_date) {
+            Ok(_) => {
+                let _ = store.delete_queued_watch_workout(&q.id);
+                report.workouts_pushed += 1;
+            }
+            Err(e) => {
+                report
+                    .errors
+                    .push(format!("Queued workout '{}': {e}", q.name));
+            }
+        }
+    }
+
     // 3. Prune completed or expired scheduled workouts from `/Workouts/Schedule`
     emit(
         5,
@@ -918,6 +938,9 @@ pub fn sync_routes(
     manifest_list.sort();
     let manifest_bytes = serde_json::to_vec(&manifest_list)?;
     transport.write_file(MANAGED_ROUTES_MANIFEST, &manifest_bytes)?;
+
+    let synced_ids: Vec<String> = synced.iter().map(|r| r.summary.id.clone()).collect();
+    store.record_synced_routes_checkpoints(&synced_ids)?;
 
     Ok(report)
 }

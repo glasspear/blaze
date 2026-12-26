@@ -1850,6 +1850,62 @@ async fn fetch_weather_forecast(
 }
 
 #[tauri::command]
+fn get_pending_watch_sync(
+    state: State<'_, AppState>,
+) -> Result<blaze_core::archive::PendingSyncSummary, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .compute_pending_watch_sync(chrono::Local::now().date_naive())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn queue_workout_program(
+    state: State<'_, AppState>,
+    program: WorkoutProgram,
+    scheduled_date: Option<String>,
+) -> Result<String, String> {
+    validate_program(&program).map_err(|e| e.to_string())?;
+    let bytes = encode_workout(&program).map_err(|e| e.to_string())?;
+    let slug: String = program
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .chars()
+        .take(40)
+        .collect();
+    let fname = if slug.is_empty() {
+        "workout.fit".to_string()
+    } else {
+        format!("{slug}.fit")
+    };
+    let date_opt = scheduled_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .enqueue_watch_workout(&program.name, &fname, date_opt, &bytes)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_queued_watch_workout(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .delete_queued_watch_workout(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn list_wellness_days(
     limit: Option<usize>,
     state: State<'_, AppState>,
@@ -2176,6 +2232,9 @@ pub fn run() {
             scan_wellness_watched_folder,
             push_wellness_to_provider,
             pull_intervals_wellness,
+            get_pending_watch_sync,
+            queue_workout_program,
+            remove_queued_watch_workout,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

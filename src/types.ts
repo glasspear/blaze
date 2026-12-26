@@ -878,3 +878,22 @@ export interface WellnessPushReport {
   days_skipped: number;
   errors: string[];
 }
+
+export interface PendingSyncItem {
+  id: string;
+  kind: "route" | "routine" | "queued_workout" | "planned_workout" | string;
+  action: "add" | "update" | "remove" | string;
+  title: string;
+  subtitle: string;
+  app_id: string | null;
+  scheduled_date: string | null;
+  removable: boolean;
+}
+
+export interface PendingSyncSummary {
+  total: number;
+  routes: number;
+  routines: number;
+  workouts: number;
+  items: PendingSyncItem[];
+}
