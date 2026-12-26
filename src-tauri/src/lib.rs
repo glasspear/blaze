@@ -1787,6 +1787,68 @@ async fn install_app_update(app: AppHandle, channel: String) -> Result<(), Strin
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[tauri::command]
+fn list_plugins(
+    state: State<'_, AppState>,
+) -> Result<Vec<blaze_core::plugins::PluginState>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    Ok(blaze_core::plugins::list_plugins(store.data_dir(), &store))
+}
+
+#[tauri::command]
+fn save_plugin_config(
+    plugin_id: String,
+    enabled: bool,
+    config: serde_json::Value,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .set_plugin_config(&plugin_id, enabled, &config)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn detect_home_coordinates(state: State<'_, AppState>) -> Result<Option<(f64, f64)>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.latest_gps_origin().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn fetch_weather_forecast(
+    config_override: Option<serde_json::Value>,
+    state: State<'_, AppState>,
+) -> Result<blaze_core::plugins::weather_wear::WeatherForecastPayload, String> {
+    use blaze_core::plugins::weather_wear::{
+        fetch_weather_forecast as core_fetch_weather, WeatherPluginConfig, WEATHER_WEAR_PLUGIN_ID,
+    };
+    let (mut cfg, fallback_coords) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let raw_cfg = match config_override {
+            Some(v) => v,
+            None => store
+                .get_plugin_config(WEATHER_WEAR_PLUGIN_ID)
+                .map_err(|e| e.to_string())?
+                .map(|(_, c)| c)
+                .unwrap_or_else(|| serde_json::json!({})),
+        };
+        let parsed: WeatherPluginConfig = serde_json::from_value(raw_cfg).unwrap_or_default();
+        let fallback = store.latest_gps_origin().ok().flatten();
+        (parsed, fallback)
+    };
+    // For Open-Meteo or Hybrid when user hasn't set explicit coords, seed from latest GPS run.
+    let needs_fallback = (cfg.source == "open_meteo"
+        || (cfg.source == "hybrid" && cfg.frostline_url.trim().is_empty()))
+        && (cfg.lat.is_none() || cfg.lon.is_none());
+    if needs_fallback {
+        if let Some((la, lo)) = fallback_coords {
+            cfg.lat = Some(la);
+            cfg.lon = Some(lo);
+        }
+    }
+    core_fetch_weather(&cfg).await.map_err(|e| e.to_string())
+}
+
 pub fn run() {
     let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
     let ble_slot: Arc<Mutex<Option<Arc<BleFtsTransport>>>> = Arc::new(Mutex::new(None));
@@ -1927,6 +1989,10 @@ pub fn run() {
             get_app_version,
             check_app_update,
             install_app_update,
+            list_plugins,
+            save_plugin_config,
+            detect_home_coordinates,
+            fetch_weather_forecast,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

@@ -426,6 +426,12 @@ impl ArchiveStore {
                 roads_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS plugin_configs (
+                plugin_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                config_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL
+            );
             ",
         )?;
         self.migrate_gear_column()?;
@@ -3396,4 +3402,76 @@ pub struct ScheduledPlanItem {
     pub subtitle: String,
     #[serde(default)]
     pub created_at: String,
+}
+
+impl ArchiveStore {
+    pub fn get_plugin_config(&self, plugin_id: &str) -> Result<Option<(bool, serde_json::Value)>> {
+        let row: Option<(i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT enabled, config_json FROM plugin_configs WHERE plugin_id = ?1",
+                params![plugin_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match row {
+            Some((en, raw)) => {
+                let cfg = serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
+                Ok(Some((en != 0, cfg)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn set_plugin_config(
+        &self,
+        plugin_id: &str,
+        enabled: bool,
+        config: &serde_json::Value,
+    ) -> Result<()> {
+        let raw = serde_json::to_string(config)?;
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO plugin_configs (plugin_id, enabled, config_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(plugin_id) DO UPDATE SET
+                enabled = excluded.enabled,
+                config_json = excluded.config_json,
+                updated_at = excluded.updated_at",
+            params![plugin_id, if enabled { 1 } else { 0 }, raw, now],
+        )?;
+        Ok(())
+    }
+
+    /// Return the first valid GPS `(lat, lon)` from the most recent GPS activity.
+    pub fn latest_gps_origin(&self) -> Result<Option<(f64, f64)>> {
+        let id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM activities
+                 WHERE has_gps = 1
+                 ORDER BY started_at DESC
+                 LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(act_id) = id else {
+            return Ok(None);
+        };
+        let detail = self.load_activity_detail(&act_id)?;
+        for tp in &detail.trackpoints {
+            if let (Some(lat), Some(lon)) = (tp.lat, tp.lon) {
+                if lat.is_finite()
+                    && lon.is_finite()
+                    && lat.abs() <= 90.0
+                    && lon.abs() <= 180.0
+                    && (lat.abs() >= 0.01 || lon.abs() >= 0.01)
+                {
+                    return Ok(Some((lat, lon)));
+                }
+            }
+        }
+        Ok(None)
+    }
 }

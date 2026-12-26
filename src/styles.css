@@ -2454,6 +2454,85 @@ button.pr-card:hover {
   background: var(--surface);
 }
 
+/* Weather & What to Wear Plugin (#52) */
+.ww-config-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ww-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.ww-hourly-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.ww-hour-pill {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 58px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ww-hour-pill:hover {
+  border-color: var(--border-hover);
+}
+
+.ww-hour-pill.selected {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.ww-hour-time {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.ww-kit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.ww-kit-card {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.ww-kit-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
 .rb-stepper {
   display: inline-flex;
   align-items: center;

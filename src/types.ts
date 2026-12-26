@@ -324,6 +324,77 @@ export interface EverfitParsedWorkout {
   warnings: string[];
 }
 
+export interface PluginSettingField {
+  id: string;
+  label: string;
+  type: string;
+  default?: unknown;
+  secret?: boolean;
+}
+
+export interface PluginManifest {
+  schema_version: number;
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  runtime: string;
+  entrypoint: string[];
+  capabilities: string[];
+  file_extensions: string[];
+  settings: PluginSettingField[];
+}
+
+export interface PluginState {
+  manifest: PluginManifest;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  is_builtin: boolean;
+}
+
+export interface WeatherSlot {
+  time_iso: string;
+  label: string;
+  temp_c: number;
+  feels_c: number;
+  wind_kmh: number;
+  gust_kmh: number | null;
+  humidity_pct: number | null;
+  precip_mm: number | null;
+  precip_prob_pct: number | null;
+  uv_index: number | null;
+  weather_code: number | null;
+  condition: string;
+  is_day: boolean;
+  is_sunny: boolean;
+  is_raining: boolean;
+  is_snowing: boolean;
+  source: string;
+}
+
+export interface OutfitItem {
+  kind: "head" | "torso" | "bottoms" | "hands" | "footwear" | string;
+  slot: string;
+  item: string;
+  note: string;
+}
+
+export interface RunningOutfit {
+  run_feel_c: number;
+  items: OutfitItem[];
+}
+
+export interface WeatherForecastPayload {
+  source_label: string;
+  location_label: string;
+  lat: number | null;
+  lon: number | null;
+  fetched_at: string;
+  current: WeatherSlot;
+  hourly: WeatherSlot[];
+  warnings: string[];
+}
+
 export interface BlazeAppManifest {
   schema_version: number;
   app_id: string;

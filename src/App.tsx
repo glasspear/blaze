@@ -39,6 +39,7 @@ import { GearView } from "./components/GearView";
 import { RouteMap } from "./components/RouteMap";
 import { RoutesView } from "./components/RoutesView";
 import { RoutineBuilder } from "./components/RoutineBuilder";
+import { WeatherWearView } from "./components/WeatherWearView";
 import { WorkoutBuilder } from "./components/WorkoutBuilder";
 import { TrainingCalendar } from "./components/TrainingCalendar";
 import { TrainingZonesCard } from "./components/TrainingZonesCard";
@@ -72,6 +73,7 @@ import type {
   PersonalRecordEntry,
   PersonalRecordsSummary,
   PlannedWorkout,
+  PluginState,
   ProviderAccount,
   PullRemoteReport,
   RoutineBuilderSpec,
@@ -149,7 +151,8 @@ function useSystemTheme(): "dark" | "light" {
 export default function App() {
   const systemTheme = useSystemTheme();
   const [view, setView] = useState<View>("dashboard");
-  const [planSubTab, setPlanSubTab] = useState<"workouts" | "routes" | "routines" | "create">("workouts");
+  const [planSubTab, setPlanSubTab] = useState<"workouts" | "routes" | "routines" | "weather" | "create">("workouts");
+  const [plugins, setPlugins] = useState<PluginState[]>([]);
   const [watchSubTab, setWatchSubTab] = useState<"integrations" | "blaze_apps" | "devtools">("integrations");
   const [devMode, setDevMode] = useState<boolean>(() => {
     try {
@@ -603,6 +606,9 @@ export default function App() {
     refreshWatchApps();
     void invoke<ScheduledPlanItem[]>("list_scheduled_plan_items")
       .then((rows) => setScheduledPlanItems(rows))
+      .catch(() => {});
+    void invoke<PluginState[]>("list_plugins")
+      .then((rows) => setPlugins(rows))
       .catch(() => {});
 
     const updateTimer = window.setTimeout(() => {
@@ -1425,6 +1431,20 @@ export default function App() {
                 >
                   Routes
                 </button>
+                {plugins.some((p) => p.manifest.id === "weather-wear" && p.enabled) && (
+                  <button
+                    type="button"
+                    className={`nav-btn nav-sub-btn ${
+                      view === "plan" && planSubTab === "weather" ? "active" : ""
+                    }`}
+                    onClick={() => {
+                      setView("plan");
+                      setPlanSubTab("weather");
+                    }}
+                  >
+                    Run Weather
+                  </button>
+                )}
                 {routineApps.length === 0 ? (
                   <button
                     type="button"
@@ -1622,7 +1642,7 @@ export default function App() {
               : "Upcoming and completed structured workouts on your watch.";
           return (
           <>
-            {planSubTab !== "routes" && (
+            {planSubTab !== "routes" && planSubTab !== "weather" && (
             <div className="page-header">
               <div>
                 <h2>{planTitle}</h2>
@@ -1717,6 +1737,23 @@ export default function App() {
                 onToast={showToast}
               />
             )}
+
+            {planSubTab === "weather" && (() => {
+              const wwPlugin = plugins.find((p) => p.manifest.id === "weather-wear");
+              if (!wwPlugin) return null;
+              return (
+                <WeatherWearView
+                  units={settings.units}
+                  plugin={wwPlugin}
+                  onPluginUpdated={() => {
+                    void invoke<PluginState[]>("list_plugins")
+                      .then(setPlugins)
+                      .catch(() => {});
+                  }}
+                  onToast={showToast}
+                />
+              );
+            })()}
 
             {planSubTab === "routes" && (
               <RoutesView
@@ -3558,6 +3595,58 @@ export default function App() {
                   <span>{everfitEnabled ? "Enabled" : "Off"}</span>
                 </label>
               </div>
+              {plugins.length > 0 && (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    paddingTop: 8,
+                    borderTop: "1px solid var(--border)",
+                  }}
+                >
+                  <h3 style={{ margin: 0 }}>Plugins</h3>
+                  {plugins.map((p) => (
+                    <div key={p.manifest.id} className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                          {p.manifest.name}{" "}
+                          <span className="muted" style={{ fontWeight: 400, fontSize: 11 }}>
+                            v{p.manifest.version} · {p.is_builtin ? "Built-in" : p.manifest.runtime}
+                          </span>
+                        </div>
+                        <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                          {p.manifest.description}
+                        </p>
+                      </div>
+                      <label className="dash-check-label" style={{ fontSize: 13 }}>
+                        <input
+                          type="checkbox"
+                          checked={p.enabled}
+                          onChange={async (e) => {
+                            const next = e.target.checked;
+                            try {
+                              await invoke("save_plugin_config", {
+                                pluginId: p.manifest.id,
+                                enabled: next,
+                                config: p.config,
+                              });
+                              const updated = await invoke<PluginState[]>("list_plugins");
+                              setPlugins(updated);
+                              if (!next && p.manifest.id === "weather-wear" && planSubTab === "weather") {
+                                setPlanSubTab("workouts");
+                              }
+                            } catch (err) {
+                              showToast("err", String(err));
+                            }
+                          }}
+                        />
+                        <span>{p.enabled ? "Enabled" : "Off"}</span>
+                      </label>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
