@@ -1647,6 +1647,7 @@ impl ArchiveStore {
                 "theme_mode" => s.theme_mode = v,
                 "accent_color" => s.accent_color = v,
                 "auto_sync_on_connect" => s.auto_sync_on_connect = v == "true",
+                "sync_trainasone_workouts" => s.sync_trainasone_workouts = v == "true",
                 "week_starts_on" if v == "monday" || v == "sunday" => {
                     s.week_starts_on = v;
                 }
@@ -1697,6 +1698,15 @@ impl ArchiveStore {
             (
                 "auto_sync_on_connect",
                 if s.auto_sync_on_connect {
+                    "true"
+                } else {
+                    "false"
+                }
+                .to_string(),
+            ),
+            (
+                "sync_trainasone_workouts",
+                if s.sync_trainasone_workouts {
                     "true"
                 } else {
                     "false"
@@ -3899,6 +3909,16 @@ impl ArchiveStore {
     /// Compute all pending routes, app routines, queued custom workouts, and unsynced planned workouts
     /// waiting to be pushed to or removed from the watch.
     pub fn compute_pending_watch_sync(&self, today: NaiveDate) -> Result<PendingSyncSummary> {
+        self.compute_pending_watch_sync_for_providers(today, None)
+    }
+
+    /// Same as `compute_pending_watch_sync`, but when `active_providers` is `Some`,
+    /// only counts cached planned workouts from providers currently connected and enabled.
+    pub fn compute_pending_watch_sync_for_providers(
+        &self,
+        today: NaiveDate,
+        active_providers: Option<&std::collections::HashSet<&str>>,
+    ) -> Result<PendingSyncSummary> {
         let mut items: Vec<PendingSyncItem> = Vec::new();
         let mut routes_count = 0usize;
         let mut routines_count = 0usize;
@@ -4090,6 +4110,11 @@ impl ArchiveStore {
             .list_planned_workouts_range(&today_iso, &end_iso)
             .unwrap_or_default();
         for pw in planned {
+            if let Some(active) = active_providers {
+                if !active.contains(pw.provider_id.as_str()) {
+                    continue;
+                }
+            }
             if pw.provider_id == "trainasone" && !settings.sync_trainasone_workouts {
                 continue;
             }

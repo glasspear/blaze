@@ -1081,6 +1081,9 @@ fn clear_intervals_key(
     secret_store()?
         .clear_intervals_api_key()
         .map_err(|e| e.to_string())?;
+    if let Ok(store) = state.store.lock() {
+        let _ = store.clear_provider_planned_workouts("intervals_icu");
+    }
     if remove_workouts.unwrap_or(false) {
         remove_provider_workouts(&state, "intervals_icu")
     } else {
@@ -1109,6 +1112,9 @@ fn clear_trainasone_url(
     secret_store()?
         .clear_trainasone_ics_url()
         .map_err(|e| e.to_string())?;
+    if let Ok(store) = state.store.lock() {
+        let _ = store.clear_provider_planned_workouts("trainasone");
+    }
     if remove_workouts.unwrap_or(false) {
         remove_provider_workouts(&state, "trainasone")
     } else {
@@ -1862,8 +1868,16 @@ fn get_pending_watch_sync(
     let today = chrono::Local::now().date_naive();
     let today_iso = today.format("%Y-%m-%d").to_string();
     let _ = store.prune_past_queued_watch_workouts(&today_iso);
+    let settings = store.get_settings().map_err(|e| e.to_string())?;
+    let mut active_providers = std::collections::HashSet::new();
+    if load_intervals_key().is_some() {
+        active_providers.insert("intervals_icu");
+    }
+    if settings.sync_trainasone_workouts && load_trainasone_url().is_some() {
+        active_providers.insert("trainasone");
+    }
     store
-        .compute_pending_watch_sync(today)
+        .compute_pending_watch_sync_for_providers(today, Some(&active_providers))
         .map_err(|e| e.to_string())
 }
 

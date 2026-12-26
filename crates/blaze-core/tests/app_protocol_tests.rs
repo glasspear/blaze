@@ -547,6 +547,18 @@ async fn pending_watch_sync_tracks_routes_routines_queued_and_planned() {
         .iter()
         .any(|i| i.kind == "planned_workout" && !i.removable));
 
+    // Filtering to an empty active provider set hides disconnected planned workouts
+    // while still showing queued custom workouts.
+    let no_providers = std::collections::HashSet::new();
+    let pw_filtered = store
+        .compute_pending_watch_sync_for_providers(today, Some(&no_providers))
+        .unwrap();
+    assert_eq!(pw_filtered.workouts, 1);
+    assert!(pw_filtered
+        .items
+        .iter()
+        .all(|i| i.kind != "planned_workout"));
+
     // Draining queued workout via sync_all_full pushes to watch and empties queue
     let rep = sync_all_full(&transport, &store, None, None, &[], today, |_| {})
         .await
