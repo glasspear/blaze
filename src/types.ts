@@ -843,3 +843,38 @@ export interface PersonalRecordsSummary {
   current_year: PersonalRecordBoard;
   activity_badges: Record<string, PrBadge[]>;
 }
+
+export interface WellnessDay {
+  day_iso: string;
+  weight_kg: number | null;
+  body_fat_pct: number | null;
+  resting_hr: number | null;
+  hrv_rmssd: number | null;
+  sleep_secs: number | null;
+  steps: number | null;
+  spo2_pct: number | null;
+  respiratory_rate: number | null;
+  kcal_consumed: number | null;
+  protein_g: number | null;
+  carbs_g: number | null;
+  fat_g: number | null;
+  hydration_ml: number | null;
+  source: string;
+  pushed_intervals_at: string | null;
+  updated_at: string;
+}
+
+export interface WellnessImportReport {
+  format: string;
+  days_imported: number;
+  days_updated: number;
+  metrics_summary: string;
+  warnings: string[];
+}
+
+export interface WellnessPushReport {
+  provider: string;
+  days_pushed: number;
+  days_skipped: number;
+  errors: string[];
+}

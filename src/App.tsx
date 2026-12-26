@@ -13,6 +13,7 @@ import {
   Download,
   ExternalLink,
   Footprints,
+  HeartPulse,
   LayoutDashboard,
   LayoutGrid,
   MoreHorizontal,
@@ -40,6 +41,7 @@ import { RouteMap } from "./components/RouteMap";
 import { RoutesView } from "./components/RoutesView";
 import { RoutineBuilder } from "./components/RoutineBuilder";
 import { WeatherWearView } from "./components/WeatherWearView";
+import { WellnessView } from "./components/WellnessView";
 import { WorkoutBuilder } from "./components/WorkoutBuilder";
 import { TrainingCalendar } from "./components/TrainingCalendar";
 import { TrainingZonesCard } from "./components/TrainingZonesCard";
@@ -91,6 +93,8 @@ import type {
   WatchStatus,
   WatchWorkoutItem,
   WeeklyTotal,
+  WellnessImportReport,
+  WellnessPushReport,
 } from "./types";
 import {
   formatBytes,
@@ -103,7 +107,7 @@ import {
   localTodayIso,
 } from "./utils/format";
 
-type View = "dashboard" | "activities" | "calendar" | "plan" | "gear" | "watch" | "settings";
+type View = "dashboard" | "activities" | "calendar" | "wellness" | "plan" | "gear" | "watch" | "settings";
 
 const DEFAULT_SETTINGS: AppSettings = {
   units: "km",
@@ -568,9 +572,40 @@ export default function App() {
         rep.routes_pushed > 0 || rep.routes_removed > 0
           ? ` · Routes +${rep.routes_pushed}/-${rep.routes_removed}`
           : "";
+      let wellnessMsg = "";
+      const hcPlugin = plugins.find((p) => p.manifest.id === "health-connect" && p.enabled);
+      const hcCfg = hcPlugin?.config ?? {};
+      if (
+        hcPlugin &&
+        hcCfg.auto_scan_on_sync === true &&
+        typeof hcCfg.watched_folder === "string" &&
+        hcCfg.watched_folder.trim().length > 0
+      ) {
+        try {
+          const wRep = await invoke<WellnessImportReport | null>("scan_wellness_watched_folder");
+          if (wRep) {
+            wellnessMsg = ` · Wellness +${wRep.days_imported}/${wRep.days_updated}`;
+            if (
+              hcCfg.push_provider === "intervals_icu" &&
+              hcCfg.auto_push_on_import === true &&
+              hasKey
+            ) {
+              const pRep = await invoke<WellnessPushReport>("push_wellness_to_provider", {
+                daysBack: 90,
+                force: false,
+              });
+              if (pRep.days_pushed > 0) {
+                wellnessMsg += ` (pushed ${pRep.days_pushed})`;
+              }
+            }
+          }
+        } catch {
+          wellnessMsg = " · Wellness scan failed";
+        }
+      }
       showToast(
         rep.errors.length ? "err" : "ok",
-        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}${appMsg}${routeMsg}`
+        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}${appMsg}${routeMsg}${wellnessMsg}`
       );
     } catch (e) {
       showToast("err", String(e));
@@ -1392,6 +1427,14 @@ export default function App() {
           >
             <Calendar size={16} /> Calendar
           </button>
+          {plugins.some((p) => p.manifest.id === "health-connect" && p.enabled) && (
+            <button
+              className={`nav-btn ${view === "wellness" ? "active" : ""}`}
+              onClick={() => setView("wellness")}
+            >
+              <HeartPulse size={16} /> Wellness
+            </button>
+          )}
           <div className="nav-group">
             <button
               type="button"
@@ -1612,6 +1655,25 @@ export default function App() {
             onToast={showToast}
           />
         )}
+
+        {view === "wellness" && (() => {
+          const hcPlugin = plugins.find((p) => p.manifest.id === "health-connect");
+          if (!hcPlugin) return null;
+          return (
+            <WellnessView
+              units={settings.units}
+              accentHex={accentHex}
+              hasIntervalsKey={hasKey}
+              plugin={hcPlugin}
+              onPluginUpdated={() => {
+                invoke<PluginState[]>("list_plugins")
+                  .then(setPlugins)
+                  .catch(() => {});
+              }}
+              onToast={showToast}
+            />
+          );
+        })()}
 
         {view === "plan" && (() => {
           const activeRoutineApp =

@@ -1849,6 +1849,184 @@ async fn fetch_weather_forecast(
     core_fetch_weather(&cfg).await.map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn list_wellness_days(
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<blaze_core::archive::WellnessDay>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .list_wellness_days(limit.unwrap_or(365))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_wellness_source(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<blaze_core::archive::WellnessImportReport, String> {
+    let p = PathBuf::from(&path);
+    let (days, mut report) = tokio::task::spawn_blocking(move || {
+        blaze_core::plugins::health_connect::import_wellness_path(&p)
+    })
+    .await
+    .map_err(|e| format!("Wellness import task failed: {e}"))?
+    .map_err(|e| e.to_string())?;
+
+    let (inserted, updated) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .upsert_wellness_days(&days)
+            .map_err(|e| e.to_string())?
+    };
+    report.days_imported = inserted;
+    report.days_updated = updated;
+    Ok(report)
+}
+
+#[tauri::command]
+async fn scan_wellness_watched_folder(
+    state: State<'_, AppState>,
+) -> Result<Option<blaze_core::archive::WellnessImportReport>, String> {
+    use blaze_core::plugins::health_connect::{
+        import_wellness_path, scan_watched_folder, WellnessSyncConfig, HEALTH_CONNECT_PLUGIN_ID,
+    };
+    let (enabled, cfg_val, cfg) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let (en, raw) = store
+            .get_plugin_config(HEALTH_CONNECT_PLUGIN_ID)
+            .map_err(|e| e.to_string())?
+            .unwrap_or((true, serde_json::json!({})));
+        let parsed: WellnessSyncConfig = serde_json::from_value(raw.clone()).unwrap_or_default();
+        (en, raw, parsed)
+    };
+    if !enabled || cfg.watched_folder.trim().is_empty() {
+        return Ok(None);
+    }
+    let folder = PathBuf::from(cfg.watched_folder.trim());
+    let Some((candidate, marker)) = scan_watched_folder(&folder, &cfg.last_imported_marker) else {
+        return Ok(None);
+    };
+    let (days, mut report) = tokio::task::spawn_blocking(move || import_wellness_path(&candidate))
+        .await
+        .map_err(|e| format!("Watched folder import task failed: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+    let (inserted, updated) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let res = store
+            .upsert_wellness_days(&days)
+            .map_err(|e| e.to_string())?;
+        let mut next_cfg = cfg_val;
+        if let Some(obj) = next_cfg.as_object_mut() {
+            obj.insert("last_imported_marker".into(), serde_json::json!(marker));
+        }
+        let _ = store.set_plugin_config(HEALTH_CONNECT_PLUGIN_ID, enabled, &next_cfg);
+        res
+    };
+    report.days_imported = inserted;
+    report.days_updated = updated;
+    Ok(Some(report))
+}
+
+#[tauri::command]
+async fn push_wellness_to_provider(
+    days_back: Option<u32>,
+    force: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<blaze_core::plugins::health_connect::WellnessPushReport, String> {
+    use blaze_core::plugins::health_connect::{
+        IntervalsWellnessPusher, WellnessPushReport, WellnessPushTarget, WellnessSyncConfig,
+        HEALTH_CONNECT_PLUGIN_ID,
+    };
+    let (cfg, athlete_id, days) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let raw = store
+            .get_plugin_config(HEALTH_CONNECT_PLUGIN_ID)
+            .map_err(|e| e.to_string())?
+            .map(|(_, c)| c)
+            .unwrap_or_else(|| serde_json::json!({}));
+        let cfg: WellnessSyncConfig = serde_json::from_value(raw).unwrap_or_default();
+        let settings = store.get_settings().map_err(|e| e.to_string())?;
+        let limit = days_back.unwrap_or(90).clamp(1, 365) as usize;
+        let days = store.list_wellness_days(limit).map_err(|e| e.to_string())?;
+        (cfg, settings.intervals_athlete_id, days)
+    };
+    if cfg.push_provider != "intervals_icu" {
+        return Err(
+            "Select Intervals.icu as the outbound wellness provider in Setup & Sync first.".into(),
+        );
+    }
+    let api_key = SecretStore::open_default()
+        .map_err(|e| e.to_string())?
+        .get_intervals_api_key()
+        .ok_or_else(|| "Intervals.icu API key is not configured in Settings.".to_string())?;
+    let pusher = IntervalsWellnessPusher::new(athlete_id, api_key);
+    let force_all = force.unwrap_or(false);
+    let mut report = WellnessPushReport {
+        provider: pusher.provider_id().into(),
+        ..WellnessPushReport::default()
+    };
+    for d in &days {
+        if !force_all && d.pushed_intervals_at.is_some() {
+            report.days_skipped += 1;
+            continue;
+        }
+        match pusher.push_day(d, &cfg).await {
+            Ok(true) => {
+                let store = state.store.lock().map_err(|e| e.to_string())?;
+                let _ = store.mark_wellness_pushed_intervals(&d.day_iso);
+                report.days_pushed += 1;
+            }
+            Ok(false) => {
+                report.days_skipped += 1;
+            }
+            Err(e) => {
+                report.errors.push(format!("{}: {e}", d.day_iso));
+            }
+        }
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+async fn pull_intervals_wellness(
+    days_back: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<blaze_core::archive::WellnessImportReport, String> {
+    let athlete_id = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .get_settings()
+            .map_err(|e| e.to_string())?
+            .intervals_athlete_id
+    };
+    let api_key = SecretStore::open_default()
+        .map_err(|e| e.to_string())?
+        .get_intervals_api_key()
+        .ok_or_else(|| "Intervals.icu API key is not configured in Settings.".to_string())?;
+    let days = blaze_core::plugins::health_connect::pull_intervals_wellness(
+        &athlete_id,
+        &api_key,
+        days_back.unwrap_or(90),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let (inserted, updated) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .upsert_wellness_days(&days)
+            .map_err(|e| e.to_string())?
+    };
+    Ok(blaze_core::archive::WellnessImportReport {
+        format: "intervals_icu".into(),
+        days_imported: inserted,
+        days_updated: updated,
+        metrics_summary: format!("{} days fetched from Intervals.icu", days.len()),
+        warnings: vec![],
+    })
+}
+
 pub fn run() {
     let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
     let ble_slot: Arc<Mutex<Option<Arc<BleFtsTransport>>>> = Arc::new(Mutex::new(None));
@@ -1993,6 +2171,11 @@ pub fn run() {
             save_plugin_config,
             detect_home_coordinates,
             fetch_weather_forecast,
+            list_wellness_days,
+            import_wellness_source,
+            scan_wellness_watched_folder,
+            push_wellness_to_provider,
+            pull_intervals_wellness,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");

@@ -432,6 +432,25 @@ impl ArchiveStore {
                 config_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS wellness_daily (
+                day_iso TEXT PRIMARY KEY,
+                weight_kg REAL,
+                body_fat_pct REAL,
+                resting_hr REAL,
+                hrv_rmssd REAL,
+                sleep_secs INTEGER,
+                steps INTEGER,
+                spo2_pct REAL,
+                respiratory_rate REAL,
+                kcal_consumed REAL,
+                protein_g REAL,
+                carbs_g REAL,
+                fat_g REAL,
+                hydration_ml REAL,
+                source TEXT NOT NULL DEFAULT '',
+                pushed_intervals_at TEXT,
+                updated_at TEXT NOT NULL
+            );
             ",
         )?;
         self.migrate_gear_column()?;
@@ -3474,4 +3493,246 @@ impl ArchiveStore {
         }
         Ok(None)
     }
+
+    /// Upsert daily wellness rows using COALESCE so partial imports never wipe existing metrics.
+    /// Returns `(days_inserted, days_updated)`.
+    pub fn upsert_wellness_days(&self, days: &[WellnessDay]) -> Result<(usize, usize)> {
+        let mut inserted = 0usize;
+        let mut updated = 0usize;
+        let now = Utc::now().to_rfc3339();
+        for d in days {
+            if d.day_iso.trim().is_empty() {
+                continue;
+            }
+            let existing: Option<WellnessDay> = self
+                .conn
+                .query_row(
+                    "SELECT day_iso, weight_kg, body_fat_pct, resting_hr, hrv_rmssd, sleep_secs,
+                            steps, spo2_pct, respiratory_rate, kcal_consumed, protein_g, carbs_g,
+                            fat_g, hydration_ml, source, pushed_intervals_at, updated_at
+                     FROM wellness_daily WHERE day_iso = ?1",
+                    params![d.day_iso],
+                    row_to_wellness_day,
+                )
+                .optional()?;
+
+            if let Some(prev) = existing {
+                let weight_kg = d.weight_kg.or(prev.weight_kg);
+                let body_fat_pct = d.body_fat_pct.or(prev.body_fat_pct);
+                let resting_hr = d.resting_hr.or(prev.resting_hr);
+                let hrv_rmssd = d.hrv_rmssd.or(prev.hrv_rmssd);
+                let sleep_secs = d.sleep_secs.or(prev.sleep_secs);
+                let steps = match (d.steps, prev.steps) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                let spo2_pct = d.spo2_pct.or(prev.spo2_pct);
+                let respiratory_rate = d.respiratory_rate.or(prev.respiratory_rate);
+                let kcal_consumed = d.kcal_consumed.or(prev.kcal_consumed);
+                let protein_g = d.protein_g.or(prev.protein_g);
+                let carbs_g = d.carbs_g.or(prev.carbs_g);
+                let fat_g = d.fat_g.or(prev.fat_g);
+                let hydration_ml = d.hydration_ml.or(prev.hydration_ml);
+
+                let changed = !opt_f64_eq(weight_kg, prev.weight_kg)
+                    || !opt_f64_eq(body_fat_pct, prev.body_fat_pct)
+                    || !opt_f64_eq(resting_hr, prev.resting_hr)
+                    || !opt_f64_eq(hrv_rmssd, prev.hrv_rmssd)
+                    || sleep_secs != prev.sleep_secs
+                    || steps != prev.steps
+                    || !opt_f64_eq(spo2_pct, prev.spo2_pct)
+                    || !opt_f64_eq(respiratory_rate, prev.respiratory_rate)
+                    || !opt_f64_eq(kcal_consumed, prev.kcal_consumed)
+                    || !opt_f64_eq(protein_g, prev.protein_g)
+                    || !opt_f64_eq(carbs_g, prev.carbs_g)
+                    || !opt_f64_eq(fat_g, prev.fat_g)
+                    || !opt_f64_eq(hydration_ml, prev.hydration_ml);
+
+                let source = merge_sources(&prev.source, &d.source);
+                let pushed_at = if changed {
+                    None
+                } else {
+                    prev.pushed_intervals_at
+                };
+
+                if changed || source != prev.source {
+                    self.conn.execute(
+                        "UPDATE wellness_daily SET
+                            weight_kg = ?2, body_fat_pct = ?3, resting_hr = ?4, hrv_rmssd = ?5,
+                            sleep_secs = ?6, steps = ?7, spo2_pct = ?8, respiratory_rate = ?9,
+                            kcal_consumed = ?10, protein_g = ?11, carbs_g = ?12, fat_g = ?13,
+                            hydration_ml = ?14, source = ?15, pushed_intervals_at = ?16,
+                            updated_at = ?17
+                         WHERE day_iso = ?1",
+                        params![
+                            d.day_iso,
+                            weight_kg,
+                            body_fat_pct,
+                            resting_hr,
+                            hrv_rmssd,
+                            sleep_secs,
+                            steps,
+                            spo2_pct,
+                            respiratory_rate,
+                            kcal_consumed,
+                            protein_g,
+                            carbs_g,
+                            fat_g,
+                            hydration_ml,
+                            source,
+                            pushed_at,
+                            now,
+                        ],
+                    )?;
+                    updated += 1;
+                }
+            } else {
+                self.conn.execute(
+                    "INSERT INTO wellness_daily (
+                        day_iso, weight_kg, body_fat_pct, resting_hr, hrv_rmssd, sleep_secs,
+                        steps, spo2_pct, respiratory_rate, kcal_consumed, protein_g, carbs_g,
+                        fat_g, hydration_ml, source, pushed_intervals_at, updated_at
+                    ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL, ?16
+                    )",
+                    params![
+                        d.day_iso,
+                        d.weight_kg,
+                        d.body_fat_pct,
+                        d.resting_hr,
+                        d.hrv_rmssd,
+                        d.sleep_secs,
+                        d.steps,
+                        d.spo2_pct,
+                        d.respiratory_rate,
+                        d.kcal_consumed,
+                        d.protein_g,
+                        d.carbs_g,
+                        d.fat_g,
+                        d.hydration_ml,
+                        d.source,
+                        now,
+                    ],
+                )?;
+                inserted += 1;
+            }
+        }
+        Ok((inserted, updated))
+    }
+
+    /// List daily wellness records ordered newest-first.
+    pub fn list_wellness_days(&self, limit: usize) -> Result<Vec<WellnessDay>> {
+        let cap = limit.clamp(1, 5000) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT day_iso, weight_kg, body_fat_pct, resting_hr, hrv_rmssd, sleep_secs,
+                    steps, spo2_pct, respiratory_rate, kcal_consumed, protein_g, carbs_g,
+                    fat_g, hydration_ml, source, pushed_intervals_at, updated_at
+             FROM wellness_daily
+             ORDER BY day_iso DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![cap], row_to_wellness_day)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn mark_wellness_pushed_intervals(&self, day_iso: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE wellness_daily SET pushed_intervals_at = ?2 WHERE day_iso = ?1",
+            params![day_iso, now],
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WellnessDay {
+    pub day_iso: String,
+    #[serde(default)]
+    pub weight_kg: Option<f64>,
+    #[serde(default)]
+    pub body_fat_pct: Option<f64>,
+    #[serde(default)]
+    pub resting_hr: Option<f64>,
+    #[serde(default)]
+    pub hrv_rmssd: Option<f64>,
+    #[serde(default)]
+    pub sleep_secs: Option<i64>,
+    #[serde(default)]
+    pub steps: Option<i64>,
+    #[serde(default)]
+    pub spo2_pct: Option<f64>,
+    #[serde(default)]
+    pub respiratory_rate: Option<f64>,
+    #[serde(default)]
+    pub kcal_consumed: Option<f64>,
+    #[serde(default)]
+    pub protein_g: Option<f64>,
+    #[serde(default)]
+    pub carbs_g: Option<f64>,
+    #[serde(default)]
+    pub fat_g: Option<f64>,
+    #[serde(default)]
+    pub hydration_ml: Option<f64>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub pushed_intervals_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WellnessImportReport {
+    pub format: String,
+    pub days_imported: usize,
+    pub days_updated: usize,
+    pub metrics_summary: String,
+    pub warnings: Vec<String>,
+}
+
+fn row_to_wellness_day(r: &rusqlite::Row<'_>) -> rusqlite::Result<WellnessDay> {
+    Ok(WellnessDay {
+        day_iso: r.get(0)?,
+        weight_kg: r.get(1)?,
+        body_fat_pct: r.get(2)?,
+        resting_hr: r.get(3)?,
+        hrv_rmssd: r.get(4)?,
+        sleep_secs: r.get(5)?,
+        steps: r.get(6)?,
+        spo2_pct: r.get(7)?,
+        respiratory_rate: r.get(8)?,
+        kcal_consumed: r.get(9)?,
+        protein_g: r.get(10)?,
+        carbs_g: r.get(11)?,
+        fat_g: r.get(12)?,
+        hydration_ml: r.get(13)?,
+        source: r.get(14)?,
+        pushed_intervals_at: r.get(15)?,
+        updated_at: r.get(16)?,
+    })
+}
+
+fn opt_f64_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-4,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn merge_sources(existing: &str, incoming: &str) -> String {
+    let mut parts: Vec<String> = existing
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for s in incoming.split(',').map(|s| s.trim()) {
+        if !s.is_empty() && !parts.iter().any(|p| p == s) {
+            parts.push(s.to_string());
+        }
+    }
+    parts.join(", ")
 }

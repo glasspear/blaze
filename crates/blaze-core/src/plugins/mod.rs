@@ -3,6 +3,7 @@
 //! See `docs/PLUGINS.md` for the full contract. Built-in plugins share the same
 //! `PluginManifest` / `PluginState` model as external `<data_dir>/plugins/<id>/` plugins.
 
+pub mod health_connect;
 pub mod weather_wear;
 
 use std::fs;
@@ -180,6 +181,20 @@ pub fn list_plugins(data_dir: &Path, store: &ArchiveStore) -> Vec<PluginState> {
         manifest: ww,
         enabled: ww_enabled,
         config: ww_cfg,
+        is_builtin: true,
+    });
+
+    // Built-in: Wellness & Health Connect (#53 + #54)
+    let hc = health_connect::health_connect_manifest();
+    let (hc_enabled, hc_cfg) = store
+        .get_plugin_config(&hc.id)
+        .ok()
+        .flatten()
+        .unwrap_or((true, serde_json::json!({})));
+    out.push(PluginState {
+        manifest: hc,
+        enabled: hc_enabled,
+        config: hc_cfg,
         is_builtin: true,
     });
 
