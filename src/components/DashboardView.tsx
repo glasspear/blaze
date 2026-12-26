@@ -23,7 +23,9 @@ import type {
   StoredRouteSummary,
   WatchAppSummary,
   WatchWorkoutItem,
+  WellnessDay,
 } from "../types";
+import { computeDailyEnergySummary } from "../utils/calories";
 import {
   formatDate,
   formatDistance,
@@ -54,6 +56,7 @@ interface DashboardViewProps {
   watchWorkouts: WatchWorkoutItem[];
   watchApps: WatchAppSummary[];
   scheduledPlanItems?: ScheduledPlanItem[];
+  wellnessDays?: WellnessDay[];
   gear: GearItem[];
   aggregateZones: AggregateZoneDistribution | null;
   personalRecords: PersonalRecordsSummary | null;
@@ -76,6 +79,7 @@ export function DashboardView({
   watchWorkouts,
   watchApps,
   scheduledPlanItems = [],
+  wellnessDays = [],
   gear,
   aggregateZones,
   personalRecords,
@@ -113,6 +117,17 @@ export function DashboardView({
   const loadRamp = useMemo(
     () => computeTrainingLoadRamp(activities, todayIso),
     [activities, todayIso]
+  );
+
+  const energySummary = useMemo(
+    () =>
+      computeDailyEnergySummary({
+        todayIso,
+        activities,
+        wellnessDays,
+        athlete: settings.athlete,
+      }),
+    [todayIso, activities, wellnessDays, settings.athlete]
   );
 
   // Load cached planned workouts covering this week + next 3 weeks (offline-first).
@@ -287,6 +302,7 @@ export function DashboardView({
                   ["showZones", "Training Zones (30d)"],
                   ["showGear", "Active Gear Mileage"],
                   ["showRoutes", "Synced Routes"],
+                  ["showEnergyBalance", "Daily Energy & TDEE"],
                 ] as const
               ).map(([key, label]) => (
                 <label key={key} className="dash-check-label">
@@ -340,6 +356,60 @@ export function DashboardView({
         </div>
       ) : (
         <div className="dash-grid">
+          {prefs.showEnergyBalance && energySummary && (
+            <section className="card dash-card">
+              <div className="dash-card-head">
+                <div className="row" style={{ gap: 8 }}>
+                  <h3 style={{ margin: 0 }}>Daily Energy &amp; TDEE</h3>
+                  <span className="pill">
+                    {energySummary.weightSource === "wellness" ? "Wellness wt" : "Profile wt"}
+                  </span>
+                </div>
+                <span className="muted tabular" style={{ fontSize: 12 }}>
+                  7d avg {energySummary.avg7dTdeeKcal.toLocaleString()} kcal
+                </span>
+              </div>
+              <div className="kpi-grid tabular" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+                <div className="kpi">
+                  <label>Today&apos;s TDEE</label>
+                  <strong>{energySummary.tdeeKcal.toLocaleString()} kcal</strong>
+                </div>
+                <div className="kpi">
+                  <label>Baseline</label>
+                  <strong>{energySummary.baselineKcal.toLocaleString()} kcal</strong>
+                </div>
+                <div className="kpi">
+                  <label>Activity Burn</label>
+                  <strong>
+                    {energySummary.activityEstimated && energySummary.activityKcal > 0 ? "~" : ""}
+                    {energySummary.activityKcal.toLocaleString()} kcal
+                  </strong>
+                </div>
+              </div>
+              <div className="row between" style={{ fontSize: 12 }}>
+                {energySummary.intakeKcal !== null ? (
+                  <>
+                    <span className="muted tabular">
+                      Intake: <strong>{energySummary.intakeKcal.toLocaleString()} kcal</strong>
+                    </span>
+                    <span
+                      className={`pill tabular ${
+                        (energySummary.netBalanceKcal ?? 0) >= 0 ? "ok" : "warn"
+                      }`}
+                    >
+                      {(energySummary.netBalanceKcal ?? 0) >= 0 ? "+" : ""}
+                      {(energySummary.netBalanceKcal ?? 0).toLocaleString()} kcal net
+                    </span>
+                  </>
+                ) : (
+                  <span className="muted">
+                    Log nutrition in Wellness to see daily energy balance.
+                  </span>
+                )}
+              </div>
+            </section>
+          )}
+
           {prefs.showThisWeek && (
             <section className="card dash-card dash-card-wide">
               <div className="dash-card-head">

@@ -449,8 +449,8 @@ pub async fn sync_planned_workouts_for_provider(
     completed_dates: &HashSet<String>,
     report: &mut SyncReport,
 ) -> Result<()> {
-    let (prune_after_days, sync_days_ahead) = window_days;
-    let oldest = today - Duration::days(prune_after_days as i64);
+    let (_prune_after_days, sync_days_ahead) = window_days;
+    let oldest = today;
     let newest = today + Duration::days(sync_days_ahead as i64);
     match prov.fetch_planned_workouts(oldest, newest).await {
         Ok(planned) => {
@@ -472,10 +472,10 @@ pub async fn sync_planned_workouts_for_provider(
                     report.warnings.push(format!("{}: {note}", w.name));
                 }
 
-                // Skip pushing workouts for days where a completed activity is already synced.
+                // Skip past dates and days where a completed activity is already synced.
                 if let Some(d) = w.date {
                     let d_iso = d.format("%Y-%m-%d").to_string();
-                    if d <= today && completed_dates.contains(&d_iso) {
+                    if d < today || (d == today && completed_dates.contains(&d_iso)) {
                         continue;
                     }
                 }
@@ -789,7 +789,9 @@ where
         }
     }
 
-    // 2.5 Drain offline-queued custom workouts before pruning
+    // 2.5 Prune past queued workouts & drain active offline-queued custom workouts
+    let today_iso = today.format("%Y-%m-%d").to_string();
+    let _ = store.prune_past_queued_watch_workouts(&today_iso);
     for q in store.list_queued_watch_workouts().unwrap_or_default() {
         let sched_date = q
             .scheduled_date
@@ -809,21 +811,22 @@ where
         }
     }
 
-    // 3. Prune completed or expired scheduled workouts from `/Workouts/Schedule`
+    // 3. Prune past (d < today) or completed-today scheduled workouts from `/Workouts/Schedule`
     emit(
         5,
         "Workouts",
-        "Pruning completed and expired scheduled workouts...".into(),
+        "Pruning past and completed scheduled workouts...".into(),
     );
-    let cutoff = today - Duration::days(settings.prune_after_days as i64);
+    let _ = store.prune_past_scheduled_plan_items(&today_iso);
     for entry in transport.list_dir("/Workouts/Schedule").unwrap_or_default() {
         if entry.is_dir {
             continue;
         }
         if let Some(d) = parse_schedule_date_from_filename(&entry.name) {
             let d_iso = d.format("%Y-%m-%d").to_string();
-            let completed = d <= today && completed_dates.contains(&d_iso);
-            if (d < cutoff || completed) && transport.delete_file(&entry.path).is_ok() {
+            let is_past = d < today;
+            let completed_today = d == today && completed_dates.contains(&d_iso);
+            if (is_past || completed_today) && transport.delete_file(&entry.path).is_ok() {
                 let _ = store.delete_synced_workout(&entry.path);
                 report.workouts_removed += 1;
             }

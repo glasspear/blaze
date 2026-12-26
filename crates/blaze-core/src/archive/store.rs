@@ -39,6 +39,49 @@ pub struct AppSettings {
     pub sync_trainasone_workouts: bool,
     #[serde(default)]
     pub zones: crate::archive::zones::TrainingZones,
+    #[serde(default)]
+    pub athlete: AthleteProfile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AthleteProfile {
+    #[serde(default)]
+    pub weight_kg: Option<f64>,
+    #[serde(default)]
+    pub height_cm: Option<f64>,
+    #[serde(default)]
+    pub birth_year: Option<u16>,
+    #[serde(default = "default_sex")]
+    pub sex: String,
+    #[serde(default = "default_activity_level")]
+    pub activity_level: String,
+    #[serde(default = "default_true_flag")]
+    pub sync_weight_from_wellness: bool,
+}
+
+fn default_sex() -> String {
+    "unspecified".into()
+}
+
+fn default_activity_level() -> String {
+    "lightly_active".into()
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+impl Default for AthleteProfile {
+    fn default() -> Self {
+        Self {
+            weight_kg: None,
+            height_cm: None,
+            birth_year: None,
+            sex: default_sex(),
+            activity_level: default_activity_level(),
+            sync_weight_from_wellness: true,
+        }
+    }
 }
 
 fn default_theme_mode() -> String {
@@ -83,6 +126,7 @@ impl Default for AppSettings {
             update_channel: default_update_channel(),
             sync_trainasone_workouts: default_sync_trainasone(),
             zones: crate::archive::zones::TrainingZones::default(),
+            athlete: AthleteProfile::default(),
         }
     }
 }
@@ -1612,6 +1656,11 @@ impl ArchiveStore {
                         s.zones = z.normalized();
                     }
                 }
+                "athlete_profile_json" => {
+                    if let Ok(a) = serde_json::from_str::<AthleteProfile>(&v) {
+                        s.athlete = a;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1666,6 +1715,10 @@ impl ArchiveStore {
             (
                 "training_zones_json",
                 serde_json::to_string(&s.zones.normalized()).unwrap_or_default(),
+            ),
+            (
+                "athlete_profile_json",
+                serde_json::to_string(&s.athlete).unwrap_or_else(|_| "{}".into()),
             ),
         ];
         for (k, v) in pairs {
@@ -3210,6 +3263,22 @@ impl ArchiveStore {
         Ok(())
     }
 
+    pub fn prune_past_scheduled_plan_items(&self, today_iso: &str) -> Result<usize> {
+        let deleted = self.conn.execute(
+            "DELETE FROM scheduled_plan_items WHERE scheduled_date < ?1",
+            params![today_iso],
+        )?;
+        Ok(deleted)
+    }
+
+    pub fn prune_past_queued_watch_workouts(&self, today_iso: &str) -> Result<usize> {
+        let deleted = self.conn.execute(
+            "DELETE FROM queued_watch_workouts WHERE scheduled_date IS NOT NULL AND scheduled_date < ?1",
+            params![today_iso],
+        )?;
+        Ok(deleted)
+    }
+
     pub fn list_scheduled_plan_items(&self) -> Result<Vec<ScheduledPlanItem>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, scheduled_date, kind, ref_id, app_id, title, subtitle, created_at
@@ -3662,6 +3731,21 @@ impl ArchiveStore {
         Ok(())
     }
 
+    pub fn latest_wellness_weight_kg(&self) -> Result<Option<(String, f64)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT day_iso, weight_kg FROM wellness_daily
+                 WHERE weight_kg IS NOT NULL AND weight_kg > 20.0
+                 ORDER BY day_iso DESC
+                 LIMIT 1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn set_watch_sync_checkpoint(
         &self,
         kind: &str,
@@ -3969,7 +4053,13 @@ impl ArchiveStore {
         }
 
         // 3. Offline Queued Custom Workouts
+        let today_iso = today.format("%Y-%m-%d").to_string();
         for q in self.list_queued_watch_workouts()? {
+            if let Some(ref d_iso) = q.scheduled_date {
+                if d_iso < &today_iso {
+                    continue;
+                }
+            }
             let subtitle = q
                 .scheduled_date
                 .clone()
@@ -3989,7 +4079,6 @@ impl ArchiveStore {
 
         // 4. Unsynced Planned Provider Workouts
         let settings = self.get_settings()?;
-        let today_iso = today.format("%Y-%m-%d").to_string();
         let end_iso = (today + Duration::days(settings.sync_days_ahead as i64))
             .format("%Y-%m-%d")
             .to_string();

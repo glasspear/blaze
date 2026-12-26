@@ -17,6 +17,7 @@ export interface DashboardPrefs {
   showZones: boolean;
   showGear: boolean;
   showRoutes: boolean;
+  showEnergyBalance: boolean;
   enabledWatchAppIds: string[];
 }
 
@@ -30,6 +31,7 @@ export const DEFAULT_DASHBOARD_PREFS: DashboardPrefs = {
   showZones: true,
   showGear: false,
   showRoutes: false,
+  showEnergyBalance: true,
   enabledWatchAppIds: [],
 };
 
@@ -49,6 +51,8 @@ export function loadDashboardPrefs(): DashboardPrefs {
       showZones: parsed.showZones ?? DEFAULT_DASHBOARD_PREFS.showZones,
       showGear: parsed.showGear ?? DEFAULT_DASHBOARD_PREFS.showGear,
       showRoutes: parsed.showRoutes ?? DEFAULT_DASHBOARD_PREFS.showRoutes,
+      showEnergyBalance:
+        parsed.showEnergyBalance ?? DEFAULT_DASHBOARD_PREFS.showEnergyBalance,
       enabledWatchAppIds: Array.isArray(parsed.enabledWatchAppIds)
         ? parsed.enabledWatchAppIds.filter((id): id is string => typeof id === "string")
         : [],

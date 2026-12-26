@@ -1431,3 +1431,60 @@ fn pending_uploads_filters_to_watch_originated_fit_files() {
         );
     }
 }
+
+#[tokio::test]
+async fn sync_prunes_uncompleted_yesterday_workout_and_past_plan_items() {
+    let watch_dir = TempDir::new().unwrap();
+    let data_dir = TempDir::new().unwrap();
+    fs::create_dir_all(watch_dir.path().join("Workouts/Schedule")).unwrap();
+
+    let transport = UsbMassStorageTransport::new(watch_dir.path().to_path_buf());
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
+    let bytes = encode_workout(&sample_interval_workout()).unwrap();
+
+    // Seed yesterday's uncompleted workout (2026-12-25) and today's workout (2026-12-26)
+    transport
+        .write_file("/Workouts/Schedule/2026-12-25.fit", &bytes)
+        .unwrap();
+    transport
+        .write_file("/Workouts/Schedule/2026-12-26.fit", &bytes)
+        .unwrap();
+
+    // Seed yesterday and today scheduled_plan_items
+    store
+        .add_scheduled_plan_item(&blaze_core::archive::ScheduledPlanItem {
+            id: String::new(),
+            scheduled_date: "2026-12-25".into(),
+            kind: "route".into(),
+            ref_id: "r1".into(),
+            app_id: None,
+            title: "Yesterday Route".into(),
+            subtitle: String::new(),
+            created_at: String::new(),
+        })
+        .unwrap();
+    store
+        .add_scheduled_plan_item(&blaze_core::archive::ScheduledPlanItem {
+            id: String::new(),
+            scheduled_date: "2026-12-26".into(),
+            kind: "route".into(),
+            ref_id: "r2".into(),
+            app_id: None,
+            title: "Today Route".into(),
+            subtitle: String::new(),
+            created_at: String::new(),
+        })
+        .unwrap();
+
+    let rep = sync_all(&transport, &store, None, today).await.unwrap();
+    assert_eq!(rep.workouts_removed, 1);
+
+    let remaining = list_watch_workouts(&transport).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].scheduled_date.as_deref(), Some("2026-12-26"));
+
+    let plan_items = store.list_scheduled_plan_items().unwrap();
+    assert_eq!(plan_items.len(), 1);
+    assert_eq!(plan_items[0].title, "Today Route");
+}

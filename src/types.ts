@@ -45,6 +45,15 @@ export interface AggregateZoneDistribution {
   pace_activity_count: number;
 }
 
+export interface AthleteProfile {
+  weight_kg: number | null;
+  height_cm: number | null;
+  birth_year: number | null;
+  sex: "unspecified" | "male" | "female";
+  activity_level: "sedentary" | "lightly_active" | "active" | "very_active";
+  sync_weight_from_wellness: boolean;
+}
+
 export interface AppSettings {
   units: "km" | "mi";
   sync_days_ahead: number;
@@ -61,6 +70,7 @@ export interface AppSettings {
   update_channel: "beta" | "stable";
   sync_trainasone_workouts?: boolean;
   zones: TrainingZones;
+  athlete?: AthleteProfile;
 }
 
 export interface SyncProgress {

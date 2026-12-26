@@ -1462,6 +1462,11 @@ fn list_scheduled_plan_items(
     state: State<'_, AppState>,
 ) -> Result<Vec<blaze_core::archive::ScheduledPlanItem>, String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
+    let today_iso = chrono::Local::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+    let _ = store.prune_past_scheduled_plan_items(&today_iso);
     store.list_scheduled_plan_items().map_err(|e| e.to_string())
 }
 
@@ -1854,8 +1859,11 @@ fn get_pending_watch_sync(
     state: State<'_, AppState>,
 ) -> Result<blaze_core::archive::PendingSyncSummary, String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
+    let today = chrono::Local::now().date_naive();
+    let today_iso = today.format("%Y-%m-%d").to_string();
+    let _ = store.prune_past_queued_watch_workouts(&today_iso);
     store
-        .compute_pending_watch_sync(chrono::Local::now().date_naive())
+        .compute_pending_watch_sync(today)
         .map_err(|e| e.to_string())
 }
 

@@ -94,9 +94,15 @@ import type {
   WatchWorkoutItem,
   WeeklyTotal,
   PendingSyncSummary,
+  WellnessDay,
   WellnessImportReport,
   WellnessPushReport,
 } from "./types";
+import {
+  DEFAULT_ATHLETE_PROFILE,
+  estimateActivityCalories,
+  resolveEffectiveWeightKg,
+} from "./utils/calories";
 import {
   formatBytes,
   formatDate,
@@ -271,6 +277,17 @@ export default function App() {
   const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
   const [pendingSync, setPendingSync] = useState<PendingSyncSummary | null>(null);
   const [pendingOpen, setPendingOpen] = useState(false);
+  const [wellnessDays, setWellnessDays] = useState<WellnessDay[]>([]);
+  const refreshWellnessDays = useCallback(() => {
+    void invoke<WellnessDay[]>("list_wellness_days", { limit: 14 })
+      .then((rows) => setWellnessDays(rows))
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (view === "dashboard" || view === "activities" || view === "settings") {
+      refreshWellnessDays();
+    }
+  }, [view, refreshWellnessDays]);
   const refreshPendingSync = useCallback(() => {
     void invoke<PendingSyncSummary>("get_pending_watch_sync")
       .then((res) => setPendingSync(res))
@@ -650,6 +667,7 @@ export default function App() {
     refreshArchive();
     refreshWatchApps();
     refreshPendingSync();
+    refreshWellnessDays();
     void invoke<ScheduledPlanItem[]>("list_scheduled_plan_items")
       .then((rows) => setScheduledPlanItems(rows))
       .catch(() => {});
@@ -1692,6 +1710,7 @@ export default function App() {
             watchWorkouts={workouts}
             watchApps={watchApps}
             scheduledPlanItems={scheduledPlanItems}
+            wellnessDays={wellnessDays}
             gear={gear}
             aggregateZones={aggregateZones}
             personalRecords={personalRecords}
@@ -3242,12 +3261,35 @@ export default function App() {
                               </strong>
                             </div>
                           )}
-                          {activityExtras.calories !== null && (
-                            <div className="activity-extra-chip">
-                              <span>Calories</span>
-                              <strong>{activityExtras.calories} kcal</strong>
-                            </div>
-                          )}
+                          {(() => {
+                            const latestWt = wellnessDays.find(
+                              (d) => d.weight_kg != null && d.weight_kg > 20
+                            );
+                            const { weightKg } = resolveEffectiveWeightKg(
+                              settings.athlete,
+                              latestWt?.weight_kg ?? null
+                            );
+                            const est = estimateActivityCalories({
+                              recorded: activityExtras.calories,
+                              sport: activityDetail.sport,
+                              durationMs: activityDetail.duration_ms,
+                              distanceM: activityDetail.distance_m,
+                              avgHr: activityDetail.avg_hr,
+                              weightKg,
+                              birthYear: settings.athlete?.birth_year ?? null,
+                              sex: settings.athlete?.sex,
+                            });
+                            if (!est) return null;
+                            return (
+                              <div className="activity-extra-chip" title={est.label}>
+                                <span>Calories</span>
+                                <strong>
+                                  {est.estimated ? "~" : ""}
+                                  {est.kcal} kcal
+                                </strong>
+                              </div>
+                            );
+                          })()}
                           {activityExtras.decouplingPct !== null && (
                             <div className="activity-extra-chip" title="Aerobic HR/pace drift between 1st and 2nd half">
                               <span>Aerobic Drift</span>
@@ -4131,6 +4173,180 @@ export default function App() {
                   <span className="pill warn">Unsaved changes</span>
                 )}
                 {savedFeedback && <span className="pill ok">Saved ✓</span>}
+              </div>
+            </div>
+
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <h3 style={{ margin: 0 }}>Athlete Profile</h3>
+                {(() => {
+                  const latestWt = wellnessDays.find(
+                    (d) => d.weight_kg != null && d.weight_kg > 20
+                  );
+                  if (!latestWt || latestWt.weight_kg == null) return null;
+                  const disp =
+                    settings.units === "mi"
+                      ? `${(latestWt.weight_kg * 2.20462).toFixed(1)} lb`
+                      : `${latestWt.weight_kg.toFixed(1)} kg`;
+                  return (
+                    <span className="pill ok tabular">
+                      Wellness wt: {disp} ({latestWt.day_iso})
+                    </span>
+                  );
+                })()}
+              </div>
+              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                Used to estimate calories burned on activities missing watch calories and to
+                calculate daily BMR / TDEE on the Dashboard.
+              </p>
+              <div className="row" style={{ gap: 14, flexWrap: "wrap" }}>
+                <div className="field">
+                  <label>Bodyweight ({settings.units === "mi" ? "lb" : "kg"})</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    placeholder="Optional"
+                    value={
+                      settings.athlete?.weight_kg != null
+                        ? settings.units === "mi"
+                          ? Number((settings.athlete.weight_kg * 2.20462).toFixed(1))
+                          : settings.athlete.weight_kg
+                        : ""
+                    }
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      const val = raw ? Number(raw) : null;
+                      const kg =
+                        val != null && Number.isFinite(val)
+                          ? settings.units === "mi"
+                            ? Number((val / 2.20462).toFixed(2))
+                            : val
+                          : null;
+                      setSettings({
+                        ...settings,
+                        athlete: {
+                          ...DEFAULT_ATHLETE_PROFILE,
+                          ...(settings.athlete ?? {}),
+                          weight_kg: kg,
+                        },
+                      });
+                    }}
+                  />
+                </div>
+                <div className="field">
+                  <label>Height (cm)</label>
+                  <input
+                    type="number"
+                    min={100}
+                    max={250}
+                    placeholder="e.g. 175"
+                    value={settings.athlete?.height_cm ?? ""}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      setSettings({
+                        ...settings,
+                        athlete: {
+                          ...DEFAULT_ATHLETE_PROFILE,
+                          ...(settings.athlete ?? {}),
+                          height_cm: raw ? Number(raw) : null,
+                        },
+                      });
+                    }}
+                  />
+                </div>
+                <div className="field">
+                  <label>Birth Year</label>
+                  <input
+                    type="number"
+                    min={1920}
+                    max={2020}
+                    placeholder="e.g. 1990"
+                    value={settings.athlete?.birth_year ?? ""}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      setSettings({
+                        ...settings,
+                        athlete: {
+                          ...DEFAULT_ATHLETE_PROFILE,
+                          ...(settings.athlete ?? {}),
+                          birth_year: raw ? Number(raw) : null,
+                        },
+                      });
+                    }}
+                  />
+                </div>
+                <div className="field">
+                  <label>Sex</label>
+                  <select
+                    value={settings.athlete?.sex ?? "unspecified"}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        athlete: {
+                          ...DEFAULT_ATHLETE_PROFILE,
+                          ...(settings.athlete ?? {}),
+                          sex: e.target.value as "unspecified" | "male" | "female",
+                        },
+                      })
+                    }
+                  >
+                    <option value="unspecified">Unspecified</option>
+                    <option value="male">Male</option>
+                    <option value="female">Female</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Baseline Activity Level</label>
+                  <select
+                    value={settings.athlete?.activity_level ?? "lightly_active"}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        athlete: {
+                          ...DEFAULT_ATHLETE_PROFILE,
+                          ...(settings.athlete ?? {}),
+                          activity_level: e.target.value as
+                            | "sedentary"
+                            | "lightly_active"
+                            | "active"
+                            | "very_active",
+                        },
+                      })
+                    }
+                  >
+                    <option value="sedentary">Sedentary (1.2×)</option>
+                    <option value="lightly_active">Lightly active (1.3×)</option>
+                    <option value="active">Active (1.4×)</option>
+                    <option value="very_active">Very active (1.5×)</option>
+                  </select>
+                </div>
+              </div>
+              <label className="row" style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.athlete?.sync_weight_from_wellness ?? true}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      athlete: {
+                        ...DEFAULT_ATHLETE_PROFILE,
+                        ...(settings.athlete ?? {}),
+                        sync_weight_from_wellness: e.target.checked,
+                      },
+                    })
+                  }
+                />
+                Auto-use latest bodyweight from Wellness / Intervals.icu when available
+              </label>
+              <div className="row">
+                <button
+                  className="btn primary"
+                  onClick={async () => {
+                    await persistSettings(settings, "Athlete profile saved.");
+                  }}
+                >
+                  Save Profile
+                </button>
               </div>
             </div>
 
