@@ -31,7 +31,7 @@ interface WeatherWearViewProps {
   onToast: (kind: "ok" | "err", text: string) => void;
 }
 
-type WeatherSource = "open_meteo" | "frostline" | "hybrid";
+type WeatherSource = "open_meteo" | "local_station" | "hybrid";
 
 function slotIcon(kind: string) {
   switch (kind) {
@@ -56,12 +56,18 @@ export function WeatherWearView({
 }: WeatherWearViewProps) {
   const initialCfg = plugin.config ?? {};
   const [source, setSource] = useState<WeatherSource>(
-    initialCfg.source === "frostline" || initialCfg.source === "hybrid"
-      ? initialCfg.source
+    initialCfg.source === "local_station" || initialCfg.source === "frostline"
+      ? "local_station"
+      : initialCfg.source === "hybrid"
+      ? "hybrid"
       : "open_meteo"
   );
-  const [frostlineUrl, setFrostlineUrl] = useState<string>(
-    typeof initialCfg.frostline_url === "string" ? initialCfg.frostline_url : ""
+  const [stationUrl, setStationUrl] = useState<string>(
+    typeof initialCfg.station_url === "string"
+      ? initialCfg.station_url
+      : typeof initialCfg.frostline_url === "string"
+      ? initialCfg.frostline_url
+      : ""
   );
   const [latStr, setLatStr] = useState<string>(
     typeof initialCfg.lat === "number" ? String(initialCfg.lat) : ""
@@ -88,7 +94,7 @@ export function WeatherWearView({
     const lo = lonStr.trim() ? Number(lonStr.trim()) : null;
     return {
       source,
-      frostline_url: frostlineUrl.trim(),
+      station_url: stationUrl.trim(),
       lat: la !== null && Number.isFinite(la) ? la : null,
       lon: lo !== null && Number.isFinite(lo) ? lo : null,
       thermal_offset_c: thermalOffsetC,
@@ -181,7 +187,7 @@ export function WeatherWearView({
         <div>
           <h2>Run Weather</h2>
           <p>
-            Live conditions, hourly forecast, and Frostline-style clothing picks for your run.
+            Live conditions, hourly forecast, and clothing picks for your run.
           </p>
         </div>
         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -215,20 +221,20 @@ export function WeatherWearView({
                 onChange={(e) => setSource(e.target.value as WeatherSource)}
               >
                 <option value="open_meteo">Open-Meteo (Free 7-day forecast)</option>
-                <option value="frostline">Local WeeWX / Frostline (Now only)</option>
+                <option value="local_station">Local Weather Station JSON (Now only)</option>
                 <option value="hybrid">Hybrid (Local Now + Open-Meteo Hourly)</option>
               </select>
             </label>
 
-            {(source === "frostline" || source === "hybrid") && (
+            {(source === "local_station" || source === "hybrid") && (
               <label className="field">
-                <span>Local Frostline current.json URL</span>
+                <span>Local Station JSON URL</span>
                 <input
                   type="text"
                   className="inline-input"
-                  placeholder="http://weewx.local/frostline/data/current.json"
-                  value={frostlineUrl}
-                  onChange={(e) => setFrostlineUrl(e.target.value)}
+                  placeholder="http://weather.local/data/current.json"
+                  value={stationUrl}
+                  onChange={(e) => setStationUrl(e.target.value)}
                 />
               </label>
             )}
@@ -373,7 +379,7 @@ export function WeatherWearView({
                   </strong>
                   <div className="muted" style={{ fontSize: 12 }}>
                     {selectedDayIdx === "now"
-                      ? `Live (${activeSlot.source === "frostline" ? "Local station" : "Open-Meteo"})`
+                      ? `Live (${activeSlot.source === "local_station" || activeSlot.source === "frostline" ? "Local station" : "Open-Meteo"})`
                       : activeSlot.time_iso.replace("T", " ")}
                   </div>
                 </div>

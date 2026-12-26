@@ -24,7 +24,7 @@ pub fn weather_wear_manifest() -> PluginManifest {
         name: "Weather & Run Kit".into(),
         version: "0.1.0".into(),
         description:
-            "Live conditions, 7-day hourly forecast, and Frostline-style 'What to Wear on My Run' guidance (Open-Meteo or local WeeWX/Frostline)."
+            "Live conditions, 7-day hourly forecast, and 'What to Wear on My Run' guidance (Open-Meteo or local weather station JSON)."
                 .into(),
         runtime: "builtin".into(),
         entrypoint: vec![],
@@ -39,8 +39,8 @@ pub fn weather_wear_manifest() -> PluginManifest {
                 secret: false,
             },
             PluginSettingField {
-                id: "frostline_url".into(),
-                label: "Local Frostline current.json URL".into(),
+                id: "station_url".into(),
+                label: "Local Weather Station JSON URL".into(),
                 field_type: "string".into(),
                 default: Some(Value::String(String::new())),
                 secret: false,
@@ -53,8 +53,8 @@ pub fn weather_wear_manifest() -> PluginManifest {
 pub struct WeatherPluginConfig {
     #[serde(default = "default_source")]
     pub source: String,
-    #[serde(default)]
-    pub frostline_url: String,
+    #[serde(default, alias = "frostline_url")]
+    pub station_url: String,
     #[serde(default)]
     pub lat: Option<f64>,
     #[serde(default)]
@@ -73,7 +73,7 @@ impl Default for WeatherPluginConfig {
     fn default() -> Self {
         Self {
             source: default_source(),
-            frostline_url: String::new(),
+            station_url: String::new(),
             lat: None,
             lon: None,
             thermal_offset_c: 0.0,
@@ -189,7 +189,7 @@ pub fn parse_frostline_current_json(bytes: &[u8]) -> Result<FrostlineReading> {
     let v: Value = serde_json::from_slice(bytes)?;
     let cur = v
         .get("current")
-        .ok_or_else(|| BlazeError::InvalidPath("Frostline JSON missing 'current' object".into()))?;
+        .ok_or_else(|| BlazeError::InvalidPath("Station JSON missing 'current' object".into()))?;
     let units = v.get("units");
 
     let temp_unit = units
@@ -208,9 +208,10 @@ pub fn parse_frostline_current_json(bytes: &[u8]) -> Result<FrostlineReading> {
         .and_then(Value::as_str)
         .unwrap_or("mm_per_hour");
 
-    let raw_temp = cur.get("outTemp").and_then(Value::as_f64).ok_or_else(|| {
-        BlazeError::InvalidPath("Frostline JSON missing 'current.outTemp'".into())
-    })?;
+    let raw_temp = cur
+        .get("outTemp")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| BlazeError::InvalidPath("Station JSON missing 'current.outTemp'".into()))?;
     let raw_feels = cur
         .get("feelsLike")
         .and_then(Value::as_f64)
@@ -274,7 +275,7 @@ pub fn parse_frostline_current_json(bytes: &[u8]) -> Result<FrostlineReading> {
         is_sunny: is_day && !is_precip,
         is_raining,
         is_snowing,
-        source: "frostline".into(),
+        source: "local_station".into(),
     };
 
     Ok((slot, coords, loc_name))
@@ -409,7 +410,7 @@ fn validate_http_url(raw: &str) -> Result<String> {
         Ok(trimmed.to_string())
     } else {
         Err(BlazeError::InvalidPath(
-            "Frostline URL must start with http:// or https://".into(),
+            "Station URL must start with http:// or https://".into(),
         ))
     }
 }
@@ -431,18 +432,18 @@ pub async fn fetch_weather_forecast(
         _ => "Unknown location".into(),
     };
 
-    let want_frostline = config.source == "frostline" || config.source == "hybrid";
+    let is_local_only = config.source == "local_station" || config.source == "frostline";
+    let want_local = is_local_only || config.source == "hybrid";
     let want_open_meteo = config.source == "open_meteo" || config.source == "hybrid";
 
     let mut local_slot: Option<WeatherSlot> = None;
-    if want_frostline && !config.frostline_url.trim().is_empty() {
-        let url = validate_http_url(&config.frostline_url)?;
+    if want_local && !config.station_url.trim().is_empty() {
+        let url = validate_http_url(&config.station_url)?;
         match client.get(&url).send().await {
             Ok(resp) if resp.status().is_success() => {
-                let bytes = resp
-                    .bytes()
-                    .await
-                    .map_err(|e| BlazeError::InvalidPath(format!("Frostline read error: {e}")))?;
+                let bytes = resp.bytes().await.map_err(|e| {
+                    BlazeError::InvalidPath(format!("Local station read error: {e}"))
+                })?;
                 match parse_frostline_current_json(&bytes) {
                     Ok((slot, coords, loc_name)) => {
                         if lat.is_none() || lon.is_none() {
@@ -456,25 +457,25 @@ pub async fn fetch_weather_forecast(
                         }
                         local_slot = Some(slot);
                     }
-                    Err(e) => warnings.push(format!("Frostline parse warning: {e}")),
+                    Err(e) => warnings.push(format!("Local station parse warning: {e}")),
                 }
             }
-            Ok(resp) => warnings.push(format!("Frostline HTTP {}", resp.status())),
-            Err(e) => warnings.push(format!("Frostline unreachable: {e}")),
+            Ok(resp) => warnings.push(format!("Local station HTTP {}", resp.status())),
+            Err(e) => warnings.push(format!("Local station unreachable: {e}")),
         }
     }
 
-    if config.source == "frostline" {
+    if is_local_only {
         let cur = local_slot.ok_or_else(|| {
             BlazeError::InvalidPath(
                 warnings
                     .first()
                     .cloned()
-                    .unwrap_or_else(|| "Set a local Frostline current.json URL first.".into()),
+                    .unwrap_or_else(|| "Set a local weather station JSON URL first.".into()),
             )
         })?;
         return Ok(WeatherForecastPayload {
-            source_label: "Local WeeWX / Frostline".into(),
+            source_label: "Local Weather Station".into(),
             location_label,
             lat,
             lon,

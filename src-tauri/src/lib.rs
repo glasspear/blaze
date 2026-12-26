@@ -1838,7 +1838,7 @@ async fn fetch_weather_forecast(
     };
     // For Open-Meteo or Hybrid when user hasn't set explicit coords, seed from latest GPS run.
     let needs_fallback = (cfg.source == "open_meteo"
-        || (cfg.source == "hybrid" && cfg.frostline_url.trim().is_empty()))
+        || (cfg.source == "hybrid" && cfg.station_url.trim().is_empty()))
         && (cfg.lat.is_none() || cfg.lon.is_none());
     if needs_fallback {
         if let Some((la, lo)) = fallback_coords {
