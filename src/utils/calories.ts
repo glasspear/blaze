@@ -17,6 +17,15 @@ export interface CalorieEstimate {
   label: string;
 }
 
+export function cmToFeetInches(cm: number): { feet: number; inches: number } {
+  const totalIn = Math.round(cm / 2.54);
+  return { feet: Math.floor(totalIn / 12), inches: totalIn % 12 };
+}
+
+export function feetInchesToCm(feet: number, inches: number): number {
+  return Number(((feet * 12 + inches) * 2.54).toFixed(1));
+}
+
 export function resolveEffectiveWeightKg(
   athlete: AthleteProfile | undefined,
   latestWellnessWeightKg: number | null | undefined

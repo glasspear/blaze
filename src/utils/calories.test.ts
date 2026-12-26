@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { computeBmrKcal, computeDailyEnergySummary, estimateActivityCalories } from "./calories";
+import {
+  cmToFeetInches,
+  computeBmrKcal,
+  computeDailyEnergySummary,
+  estimateActivityCalories,
+  feetInchesToCm,
+} from "./calories";
 import type { ActivitySummary } from "../types";
 
 describe("calories", () => {
@@ -117,5 +123,12 @@ describe("calories", () => {
     expect(summary!.baselineKcal).toBe(Math.round(1618.75 * 1.3));
     expect(summary!.tdeeKcal).toBe(summary!.baselineKcal + 350);
     expect(summary!.netBalanceKcal).toBe(2300 - summary!.tdeeKcal);
+  });
+
+  it("converts height between cm and ft/in cleanly", () => {
+    expect(cmToFeetInches(177.8)).toEqual({ feet: 5, inches: 10 });
+    expect(feetInchesToCm(5, 10)).toBeCloseTo(177.8, 1);
+    expect(cmToFeetInches(182.9)).toEqual({ feet: 6, inches: 0 });
+    expect(feetInchesToCm(6, 0)).toBeCloseTo(182.9, 1);
   });
 });

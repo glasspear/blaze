@@ -99,8 +99,10 @@ import type {
   WellnessPushReport,
 } from "./types";
 import {
+  cmToFeetInches,
   DEFAULT_ATHLETE_PROFILE,
   estimateActivityCalories,
+  feetInchesToCm,
   resolveEffectiveWeightKg,
 } from "./utils/calories";
 import {
@@ -277,6 +279,21 @@ export default function App() {
   const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
   const [pendingSync, setPendingSync] = useState<PendingSyncSummary | null>(null);
   const [pendingOpen, setPendingOpen] = useState(false);
+  const [heightUnit, setHeightUnit] = useState<"cm" | "ft">(() => {
+    try {
+      return window.localStorage.getItem("blaze.heightUnit") === "ft" ? "ft" : "cm";
+    } catch {
+      return "cm";
+    }
+  });
+  const toggleHeightUnit = useCallback((next: "cm" | "ft") => {
+    setHeightUnit(next);
+    try {
+      window.localStorage.setItem("blaze.heightUnit", next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [wellnessDays, setWellnessDays] = useState<WellnessDay[]>([]);
   const refreshWellnessDays = useCallback(() => {
     void invoke<WellnessDay[]>("list_wellness_days", { limit: 14 })
@@ -4234,25 +4251,104 @@ export default function App() {
                   />
                 </div>
                 <div className="field">
-                  <label>Height (cm)</label>
-                  <input
-                    type="number"
-                    min={100}
-                    max={250}
-                    placeholder="e.g. 175"
-                    value={settings.athlete?.height_cm ?? ""}
-                    onChange={(e) => {
-                      const raw = e.target.value.trim();
-                      setSettings({
-                        ...settings,
-                        athlete: {
-                          ...DEFAULT_ATHLETE_PROFILE,
-                          ...(settings.athlete ?? {}),
-                          height_cm: raw ? Number(raw) : null,
-                        },
-                      });
-                    }}
-                  />
+                  <div className="row between" style={{ gap: 8 }}>
+                    <label style={{ margin: 0 }}>
+                      Height ({heightUnit === "ft" ? "ft / in" : "cm"})
+                    </label>
+                    <div className="row" style={{ gap: 2 }}>
+                      <button
+                        type="button"
+                        className={`pill ${heightUnit === "cm" ? "accent" : ""}`}
+                        style={{ border: "none", cursor: "pointer", padding: "1px 6px", fontSize: 10 }}
+                        onClick={() => toggleHeightUnit("cm")}
+                      >
+                        cm
+                      </button>
+                      <button
+                        type="button"
+                        className={`pill ${heightUnit === "ft" ? "accent" : ""}`}
+                        style={{ border: "none", cursor: "pointer", padding: "1px 6px", fontSize: 10 }}
+                        onClick={() => toggleHeightUnit("ft")}
+                      >
+                        ft
+                      </button>
+                    </div>
+                  </div>
+                  {heightUnit === "cm" ? (
+                    <input
+                      type="number"
+                      min={100}
+                      max={250}
+                      placeholder="e.g. 175"
+                      value={settings.athlete?.height_cm ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        setSettings({
+                          ...settings,
+                          athlete: {
+                            ...DEFAULT_ATHLETE_PROFILE,
+                            ...(settings.athlete ?? {}),
+                            height_cm: raw ? Number(raw) : null,
+                          },
+                        });
+                      }}
+                    />
+                  ) : (() => {
+                    const fi =
+                      settings.athlete?.height_cm != null
+                        ? cmToFeetInches(settings.athlete.height_cm)
+                        : null;
+                    return (
+                      <div className="row" style={{ gap: 6 }}>
+                        <input
+                          type="number"
+                          min={3}
+                          max={8}
+                          placeholder="5"
+                          style={{ width: 62 }}
+                          aria-label="Height feet"
+                          value={fi ? fi.feet : ""}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            const f = raw ? Number(raw) : null;
+                            const inc = fi ? fi.inches : 0;
+                            setSettings({
+                              ...settings,
+                              athlete: {
+                                ...DEFAULT_ATHLETE_PROFILE,
+                                ...(settings.athlete ?? {}),
+                                height_cm: f != null && Number.isFinite(f) ? feetInchesToCm(f, inc) : null,
+                              },
+                            });
+                          }}
+                        />
+                        <span className="muted" style={{ fontSize: 12 }}>ft</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={11}
+                          placeholder="10"
+                          style={{ width: 62 }}
+                          aria-label="Height inches"
+                          value={fi ? fi.inches : ""}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            const inc = raw ? Math.max(0, Math.min(11, Number(raw))) : 0;
+                            const f = fi ? fi.feet : 5;
+                            setSettings({
+                              ...settings,
+                              athlete: {
+                                ...DEFAULT_ATHLETE_PROFILE,
+                                ...(settings.athlete ?? {}),
+                                height_cm: raw === "" && !fi ? null : feetInchesToCm(f, inc),
+                              },
+                            });
+                          }}
+                        />
+                        <span className="muted" style={{ fontSize: 12 }}>in</span>
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="field">
                   <label>Birth Year</label>
