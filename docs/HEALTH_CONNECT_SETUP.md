@@ -12,20 +12,29 @@ Android Health Connect stores data strictly on-device with no cloud OAuth API. B
 
 ---
 
-## 1. Automate Daily Android Health Connect Exports
+## 1. Automate Daily Android Health Connect Exports (Android 14+)
 
-1. On your Android phone, open **Settings → Security & privacy → Privacy controls → Health Connect → Manage data → Backup & restore → Schedule export**.
-2. Turn on **Scheduled export** and set the frequency to **Daily**.
-3. Choose a folder that syncs to your computer:
-   - **Google Drive** (with Google Drive for Desktop mirroring that folder locally), **or**
-   - **Syncthing** (peer-to-peer, no cloud required), **or**
-   - **OneDrive / Dropbox / iCloud-synced folder**.
-4. In Blaze, open **Wellness → Setup & Sync**:
+1. Open your phone's **Settings** app and search for **Health Connect** (the fastest route across brands). Alternatively, go to:
+   - **Pixel / standard Android:** **Settings → Security and privacy → Privacy controls → Health Connect**
+   - **Samsung Galaxy (One UI):** **Settings → Google services → All services → Health Connect** (or search within **Security and privacy**)
+2. Tap **Manage data → Backup and restore → Scheduled export**.
+3. Turn **Scheduled export** on, choose a frequency (**Daily**, **Weekly**, or **Monthly**), and tap **Next**.
+4. Choose a compatible cloud storage app installed on your device (such as **Google Drive**). If none are listed, Android will prompt you to install one from Google Play.
+5. Select the folder inside that cloud app, optionally rename the file (by default it is `Health Connect.zip`), and tap **Save**.
+6. On your Mac or PC, sync/mirror that cloud storage folder locally (for example, with **Google Drive for Desktop**).
+7. In Blaze, open **Wellness → Setup & Sync**:
    - Click **Browse** next to **Watched Export Folder** and select the mirrored folder on your computer.
    - Check **Auto-scan watched folder when syncing** (or click **Scan Folder** anytime).
    - Click **Save Settings**.
 
 Health Connect creates a `.zip` containing `health_connect_export.db` (SQLite). Blaze reads it safely into a temporary file, merges metrics into `wellness_daily` without overwriting unrelated fields on the same day, and cleans up the temp file immediately.
+
+### Practical Notes
+
+- **No manual trigger & variable timing:** Health Connect has no on-demand "Export now" button. The daily job runs via Android's WorkManager, so it triggers at varying times each day rather than a fixed hour.
+- **Unencrypted database:** The exported `Health Connect.zip` contains an unencrypted SQLite database, so only point it at cloud storage you trust.
+- **Health records excluded:** Export and import of clinical health records isn't supported, and turning off **Scheduled export** does not delete previously saved `.zip` files from your cloud storage.
+- **Syncthing or local-only files:** Skip Health Connect's built-in backup and use a third-party app that reads Health Connect and writes to a folder you pick via Android's Storage Access Framework (for example, **Health.md** or **Health Data Export**). Note that those apps output formats like CSV/JSON/Markdown rather than the native `Health Connect.zip`.
 
 ---
 
@@ -33,8 +42,8 @@ Health Connect creates a `.zip` containing `health_connect_export.db` (SQLite). 
 
 To bring in years of past Google Health / Fit data:
 
-1. Request a **Google Takeout** export containing **Google Health** (or **Fit**).
-2. Extract the archive (or keep the `.zip` file).
+1. Request a **Google Takeout** export containing **Google Health** (which replaced Fitbit in May 2026). If you have older Google Fit history, select legacy **Fit** as well since they are separate Takeout products.
+2. Download and extract the archive within about **7 days** before the link expires (or keep the `.zip` file).
 3. In Blaze, open **Wellness**:
    - Click **Import Folder** and select the extracted `Takeout` or `Google Health` folder, **or**
    - Click **Import File** and select the `.zip`.
@@ -54,7 +63,7 @@ Recognized Takeout CSVs:
 
 Cronometer has no native Intervals.icu integration, so Blaze imports its CSV exports directly:
 
-1. In Cronometer (web or app), go to **Settings → Account → Export Data**.
+1. On the **Cronometer website** (not the mobile app), go to **Account settings → Export Data**.
 2. Download **Daily Summary** (`dailysummary.csv`) and optionally **Biometrics** (`biometrics.csv`).
 3. In Blaze, open **Wellness → Import File** and select the CSV.
 

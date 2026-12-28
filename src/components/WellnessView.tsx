@@ -497,23 +497,23 @@ export function WellnessView({
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <strong style={{ fontSize: 14 }}>4-Step Android Automation Guide</strong>
+              <strong style={{ fontSize: 14 }}>4-Step Android Automation Guide (Android 14+)</strong>
               <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.6 }} className="muted">
                 <li>
-                  On Android, open <strong>Settings → Security &amp; privacy → Privacy controls → Health Connect → Manage data → Backup &amp; restore → Schedule export</strong>.
+                  Search <strong>Health Connect</strong> in Settings (Pixel: <em>Security &amp; privacy → Privacy controls → Health Connect</em>; Samsung: <em>Google services → All services → Health Connect</em>), then tap <strong>Manage data → Backup and restore → Scheduled export</strong>.
                 </li>
                 <li>
-                  Enable <strong>Daily</strong> export and choose a cloud-synced folder (Google Drive, Syncthing, or OneDrive).
+                  Turn it on, choose <strong>Daily</strong> (Weekly/Monthly), tap <strong>Next</strong>, pick a compatible cloud storage app (such as <strong>Google Drive</strong>), select a folder (default <code>Health Connect.zip</code>), and tap <strong>Save</strong>.
                 </li>
                 <li>
-                  Mirror that folder to your Mac/PC and pick it under <strong>Watched Export Folder</strong> on the left.
+                  Mirror that cloud folder locally on your Mac/PC (e.g. Google Drive for Desktop) and select it under <strong>Watched Export Folder</strong> on the left.
                 </li>
                 <li>
-                  For historical data or nutrition, use <strong>Import Folder</strong> (Google Takeout <code>Google Health</code>) or <strong>Import File</strong> (Cronometer <code>dailysummary.csv</code> / <code>biometrics.csv</code>).
+                  For history or nutrition, use <strong>Import Folder</strong> (Google Takeout <strong>Google Health</strong> — also include <strong>Fit</strong> for older history; download within ~7 days) or <strong>Import File</strong> (Cronometer <strong>website</strong> → <em>Account settings → Export Data</em> → <code>dailysummary.csv</code> / <code>biometrics.csv</code>).
                 </li>
               </ol>
-              <span className="muted" style={{ fontSize: 11 }}>
-                Full guide saved in <code>docs/HEALTH_CONNECT_SETUP.md</code>.
+              <span className="muted" style={{ fontSize: 11, lineHeight: 1.45 }}>
+                Note: Scheduled export has no manual &ldquo;Export now&rdquo; button (timing varies via Android WorkManager) and saves an unencrypted SQLite <code>.zip</code>. Full guide and Syncthing/local-only options are in <code>docs/HEALTH_CONNECT_SETUP.md</code>.
               </span>
             </div>
           </div>
