@@ -144,6 +144,24 @@ pub fn serialize_face_json(cfg: &WatchFaceConfig) -> Result<String> {
     Ok(json)
 }
 
+pub fn serialize_app_config_json(cfg: &WatchFaceConfig) -> Result<String> {
+    let norm = normalize_watch_face_config(cfg);
+    let envelope = serde_json::json!({
+        "schema": 1,
+        "values": {
+            "faceStyle": norm.style,
+            "lightTheme": norm.light_theme,
+            "solarPalette": norm.solar_palette,
+            "autoTheme": norm.auto_theme,
+            "peakIcons": norm.peak_icons,
+            "cuckooChime": norm.cuckoo_chime,
+            "cuckooStartHour": norm.cuckoo_start_hour,
+            "cuckooEndHour": norm.cuckoo_end_hour,
+        }
+    });
+    Ok(serde_json::to_string_pretty(&envelope)?)
+}
+
 pub fn watch_face_config_hash(cfg: &WatchFaceConfig) -> String {
     let norm = normalize_watch_face_config(cfg);
     let payload = serde_json::to_string(&norm).unwrap_or_default();
@@ -162,6 +180,24 @@ pub fn sync_watch_face_to_watch(
     let json = serialize_face_json(&cfg)?;
     let hash = watch_face_config_hash(&cfg);
     transport.write_file(WATCH_FACE_WATCH_PATH, json.as_bytes())?;
+
+    // Mirror shared keys into app_config.json inside Sundial's sandbox folder so
+    // phone preferences and desktop syncs stay in sync without timestamp guessing.
+    if let Ok(entries) = transport.list_dir("/Apps") {
+        let app_cfg_json = serialize_app_config_json(&cfg)?;
+        for entry in entries {
+            if !entry.is_dir {
+                continue;
+            }
+            if entry.name.eq_ignore_ascii_case("496A28ADB1C8A978")
+                || entry.name.eq_ignore_ascii_case("BlazeSundial")
+            {
+                let target = format!("/Apps/{}/app_config.json", entry.name);
+                let _ = transport.write_file(&target, app_cfg_json.as_bytes());
+            }
+        }
+    }
+
     let label = format!("Blaze Sundial ({})", cfg.style);
     store.set_watch_sync_checkpoint("watch_face", "face.json", &hash, &label)?;
     Ok(true)
@@ -241,5 +277,28 @@ mod tests {
         assert!(norm.solar_palette);
         assert!(norm.auto_theme);
         assert!(!norm.peak_icons);
+    }
+
+    #[test]
+    fn serializes_app_config_envelope_with_all_shared_keys() {
+        let mut cfg = default_watch_face_config();
+        cfg.style = "peak".into();
+        cfg.solar_palette = true;
+        let Ok(json) = serialize_app_config_json(&cfg) else {
+            panic!("app_config.json failed to serialize");
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&json) else {
+            panic!("app_config.json failed to parse");
+        };
+        assert_eq!(val["schema"], 1);
+        let values = &val["values"];
+        assert_eq!(values["faceStyle"], "peak");
+        assert_eq!(values["lightTheme"], false);
+        assert_eq!(values["solarPalette"], true);
+        assert_eq!(values["autoTheme"], false);
+        assert_eq!(values["peakIcons"], true);
+        assert_eq!(values["cuckooChime"], false);
+        assert_eq!(values["cuckooStartHour"], 8);
+        assert_eq!(values["cuckooEndHour"], 21);
     }
 }
