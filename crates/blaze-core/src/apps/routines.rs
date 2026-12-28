@@ -24,6 +24,8 @@ pub struct RoutineStep {
     pub weight: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight_unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hr_zone: Option<u8>,
     #[serde(default)]
     pub bilateral: bool,
 }
@@ -274,6 +276,7 @@ mod tests {
                         rest_s: None,
                         weight: None,
                         weight_unit: None,
+                        hr_zone: None,
                         bilateral: true,
                     },
                 },
@@ -287,6 +290,7 @@ mod tests {
                         rest_s: None,
                         weight: None,
                         weight_unit: None,
+                        hr_zone: None,
                         bilateral: true,
                     },
                 },
@@ -323,6 +327,7 @@ mod tests {
                         rest_s: None,
                         weight: None,
                         weight_unit: None,
+                        hr_zone: None,
                         bilateral: false,
                     },
                 },
@@ -336,6 +341,7 @@ mod tests {
                         rest_s: None,
                         weight: None,
                         weight_unit: None,
+                        hr_zone: None,
                         bilateral: false,
                     },
                 },
@@ -384,6 +390,7 @@ mod tests {
                         rest_s: Some(45),
                         weight: None,
                         weight_unit: None,
+                        hr_zone: None,
                         bilateral: false,
                     },
                     RoutineStep {
@@ -395,6 +402,7 @@ mod tests {
                         rest_s: Some(45),
                         weight: None,
                         weight_unit: None,
+                        hr_zone: None,
                         bilateral: false,
                     },
                 ],
@@ -409,5 +417,86 @@ mod tests {
         assert_eq!(val["version"], 1);
         assert_eq!(val["routines"][0]["nodes"][0]["kind"], "repeat_block");
         assert_eq!(val["routines"][0]["nodes"][0]["rounds"], 3);
+        assert!(val["routines"][0]["nodes"][0]["steps"][0].get("hr_zone").is_none());
+    }
+
+    #[test]
+    fn serializes_indoor_ride_routines_v1_with_hr_zones() {
+        let spec = RoutineBuilderSpec {
+            output_path: "routines.json".into(),
+            output_format: "routines_v1".into(),
+            max_routines: 8,
+            max_items_per_routine: 32,
+            max_bytes: 8192,
+            min_duration_s: Some(10),
+            max_duration_s: Some(3600),
+            allow_custom_items: true,
+            allow_repeat_blocks: true,
+            step_fields: vec!["duration_s".into(), "hr_zone".into()],
+            catalog: vec![],
+        };
+        let active = vec![SavedAppRoutine {
+            id: "ride1".into(),
+            app_id: "9E24947B7C5CF7D7".into(),
+            name: "4x4 VO2".into(),
+            nodes: vec![
+                RoutineNode::Step {
+                    step: RoutineStep {
+                        id: "warmup".into(),
+                        name: "Warmup".into(),
+                        duration_s: Some(300),
+                        sets: None,
+                        reps: None,
+                        rest_s: None,
+                        weight: None,
+                        weight_unit: None,
+                        hr_zone: Some(1),
+                        bilateral: false,
+                    },
+                },
+                RoutineNode::RepeatBlock {
+                    label: Some("VO2 Block".into()),
+                    rounds: 4,
+                    rest_between_rounds_s: Some(0),
+                    steps: vec![
+                        RoutineStep {
+                            id: "vo2_max".into(),
+                            name: "VO2 Max".into(),
+                            duration_s: Some(240),
+                            sets: None,
+                            reps: None,
+                            rest_s: None,
+                            weight: None,
+                            weight_unit: None,
+                            hr_zone: Some(5),
+                            bilateral: false,
+                        },
+                        RoutineStep {
+                            id: "recovery_spin".into(),
+                            name: "Recovery Spin".into(),
+                            duration_s: Some(180),
+                            sets: None,
+                            reps: None,
+                            rest_s: None,
+                            weight: None,
+                            weight_unit: None,
+                            hr_zone: Some(1),
+                            bilateral: false,
+                        },
+                    ],
+                },
+            ],
+            active_on_watch: true,
+            sort_order: 0,
+            updated_at: String::new(),
+        }];
+
+        let bytes = serialize_routines_for_watch(&spec, &active).expect("serialize indoor ride");
+        let val: serde_json::Value = serde_json::from_slice(&bytes).expect("parse json");
+        assert_eq!(val["version"], 1);
+        assert_eq!(val["routines"][0]["nodes"][0]["step"]["hr_zone"], 1);
+        assert_eq!(val["routines"][0]["nodes"][1]["kind"], "repeat_block");
+        assert_eq!(val["routines"][0]["nodes"][1]["steps"][0]["hr_zone"], 5);
+        assert_eq!(val["routines"][0]["nodes"][1]["steps"][1]["hr_zone"], 1);
     }
 }

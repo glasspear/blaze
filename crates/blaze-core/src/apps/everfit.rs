@@ -257,6 +257,7 @@ pub fn parse_everfit_text(raw: &str) -> Result<EverfitParsedWorkout> {
                 rest_s,
                 weight,
                 weight_unit,
+                hr_zone: None,
                 bilateral,
             });
             continue;

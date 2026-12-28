@@ -1,5 +1,7 @@
 import {
   Activity,
+  Bike,
+  Dumbbell,
   Flame,
   Gauge,
   HeartPulse,
@@ -13,6 +15,8 @@ import {
 const ICON_MAP: Record<string, LucideIcon> = {
   "heart-pulse": HeartPulse,
   activity: Activity,
+  bike: Bike,
+  dumbbell: Dumbbell,
   flame: Flame,
   target: Target,
   moon: Moon,

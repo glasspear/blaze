@@ -269,6 +269,7 @@ export interface RoutineCatalogItem {
   default_sets?: number | null;
   default_reps?: number | null;
   default_rest_s?: number | null;
+  default_hr_zone?: number | null;
   bilateral?: boolean;
   hidden?: boolean;
 }
@@ -296,6 +297,7 @@ export interface RoutineStep {
   rest_s?: number | null;
   weight?: number | null;
   weight_unit?: "lb" | "kg" | string | null;
+  hr_zone?: number | null;
   bilateral?: boolean;
 }
 

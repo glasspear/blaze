@@ -177,6 +177,8 @@ pub struct RoutineCatalogItem {
     pub default_reps: Option<u32>,
     #[serde(default)]
     pub default_rest_s: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_hr_zone: Option<u8>,
     #[serde(default)]
     pub bilateral: bool,
     #[serde(default, skip_serializing_if = "is_false")]

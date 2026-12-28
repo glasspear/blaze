@@ -32,7 +32,9 @@ export function EverfitImportModal({
   const [parsed, setParsed] = useState<EverfitParsedWorkout | null>(null);
   const [scheduledDate, setScheduledDate] = useState("");
   const strengthApps = routineApps.filter(
-    (ra) => ra.manifest.routine_builder?.allow_repeat_blocks
+    (ra) =>
+      ra.manifest.routine_builder?.allow_repeat_blocks &&
+      ra.manifest.routine_builder?.step_fields.includes("reps")
   );
   const [targetAppId, setTargetAppId] = useState(
     strengthApps[0]?.summary.app_id ?? ""

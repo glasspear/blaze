@@ -48,10 +48,45 @@ const BLAZE_WORKOUT_MANIFEST_JSON: &str = r#"{
   }
 }"#;
 
+const INDOOR_RIDE_MANIFEST_JSON: &str = r#"{
+  "schema_version": 2,
+  "app_id": "9E24947B7C5CF7D7",
+  "name": "Indoor Ride",
+  "category": "sport",
+  "icon": "bike",
+  "accent": "teal",
+  "streams": [],
+  "widgets": [],
+  "routine_builder": {
+    "output_path": "routines.json",
+    "output_format": "routines_v1",
+    "max_routines": 8,
+    "max_items_per_routine": 32,
+    "max_bytes": 8192,
+    "min_duration_s": 10,
+    "max_duration_s": 3600,
+    "allow_custom_items": true,
+    "allow_repeat_blocks": true,
+    "step_fields": ["duration_s", "hr_zone"],
+    "catalog": [
+      { "id": "warmup", "name": "Warmup", "category": "Warmup & Cool", "default_duration_s": 300, "default_hr_zone": 1, "bilateral": false },
+      { "id": "zone_2_endurance", "name": "Zone 2 Endurance", "category": "Aerobic", "default_duration_s": 600, "default_hr_zone": 2, "bilateral": false },
+      { "id": "sweet_spot", "name": "Sweet Spot", "category": "Threshold", "default_duration_s": 600, "default_hr_zone": 3, "bilateral": false },
+      { "id": "threshold", "name": "Threshold", "category": "Threshold", "default_duration_s": 480, "default_hr_zone": 4, "bilateral": false },
+      { "id": "vo2_max", "name": "VO2 Max", "category": "Intervals", "default_duration_s": 240, "default_hr_zone": 5, "bilateral": false },
+      { "id": "sprint", "name": "Sprint", "category": "Intervals", "default_duration_s": 30, "default_hr_zone": 5, "bilateral": false },
+      { "id": "recovery_spin", "name": "Recovery Spin", "category": "Recovery", "default_duration_s": 180, "default_hr_zone": 1, "bilateral": false },
+      { "id": "cooldown", "name": "Cooldown", "category": "Warmup & Cool", "default_duration_s": 300, "default_hr_zone": 1, "bilateral": false }
+    ]
+  }
+}"#;
+
 /// Returns a built-in `blaze_manifest.json` payload for known first-party watch folders.
 pub fn builtin_manifest_for_folder(folder: &str) -> Option<&'static str> {
     if folder.eq_ignore_ascii_case("BlazeWorkout") {
         Some(BLAZE_WORKOUT_MANIFEST_JSON)
+    } else if folder.eq_ignore_ascii_case("IndoorRide") {
+        Some(INDOOR_RIDE_MANIFEST_JSON)
     } else {
         None
     }

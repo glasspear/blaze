@@ -40,19 +40,23 @@ interface RoutineBuilderProps {
 function makeStepFromCatalog(spec: RoutineBuilderSpec, item: RoutineCatalogItem): RoutineStep {
   const fields = new Set(spec.step_fields);
   const supportsBoth = fields.has("reps") && fields.has("duration_s");
+  const isIntervalZones = fields.has("hr_zone") && !fields.has("reps");
   const isHoldDefault = supportsBoth
     ? item.default_duration_s != null && item.default_reps == null
     : fields.has("duration_s");
   return {
     id: item.id,
     name: item.name,
-    duration_s: isHoldDefault ? item.default_duration_s ?? spec.min_duration_s ?? 30 : null,
+    duration_s: isHoldDefault
+      ? item.default_duration_s ?? (isIntervalZones ? 300 : spec.min_duration_s ?? 30)
+      : null,
     sets: fields.has("sets") ? item.default_sets ?? 3 : null,
     reps: !isHoldDefault && fields.has("reps") ? item.default_reps ?? 10 : null,
     rest_s: fields.has("rest_s") ? item.default_rest_s ?? 60 : null,
     weight: null,
     weight_unit: "lb",
-    bilateral: !!item.bilateral,
+    hr_zone: fields.has("hr_zone") ? item.default_hr_zone ?? null : null,
+    bilateral: isIntervalZones ? false : !!item.bilateral,
   };
 }
 
@@ -67,7 +71,8 @@ function countExpandedSteps(nodes: RoutineNode[]): number {
   );
 }
 
-function estimateDurationSec(_spec: RoutineBuilderSpec, nodes: RoutineNode[]): number {
+function estimateDurationSec(spec: RoutineBuilderSpec, nodes: RoutineNode[]): number {
+  const hasRestField = spec.step_fields.includes("rest_s");
   let total = 0;
   for (const n of nodes) {
     if (n.kind === "step") {
@@ -80,7 +85,8 @@ function estimateDurationSec(_spec: RoutineBuilderSpec, nodes: RoutineNode[]): n
       const rounds = Math.max(1, n.rounds);
       let roundSec = 0;
       for (const s of n.steps) {
-        roundSec += (s.duration_s != null ? s.duration_s : 35) + (s.rest_s ?? 45);
+        const rest = s.rest_s ?? (hasRestField ? 45 : 0);
+        roundSec += (s.duration_s != null ? s.duration_s : 35) + rest;
       }
       total += rounds * roundSec + Math.max(0, rounds - 1) * (n.rest_between_rounds_s ?? 0);
     }
@@ -171,6 +177,7 @@ export function RoutineBuilder({
     reps: number;
     duration_s: number;
     rest_s: number;
+    hr_zone: number | null;
   } | null>(null);
 
   const loadRoutines = async (preferId?: string | null) => {
@@ -270,6 +277,7 @@ export function RoutineBuilder({
           default_sets: ov.default_sets ?? item.default_sets,
           default_reps: ov.default_reps ?? item.default_reps,
           default_rest_s: ov.default_rest_s ?? item.default_rest_s,
+          default_hr_zone: ov.default_hr_zone ?? item.default_hr_zone,
           bilateral: ov.bilateral,
           isBuiltin: true,
         });
@@ -300,8 +308,9 @@ export function RoutineBuilder({
       bilateral: !!item.bilateral,
       mode: isHold ? "hold" : "reps",
       reps: item.default_reps ?? 10,
-      duration_s: item.default_duration_s ?? 30,
+      duration_s: item.default_duration_s ?? (isIntervalZones ? 300 : 30),
       rest_s: item.default_rest_s ?? 45,
+      hr_zone: item.default_hr_zone ?? null,
     });
   };
 
@@ -321,7 +330,8 @@ export function RoutineBuilder({
           default_sets: item.default_sets ?? null,
           default_reps: editDraft.mode === "reps" ? editDraft.reps : null,
           default_rest_s: fields.has("rest_s") ? editDraft.rest_s : null,
-          bilateral: editDraft.bilateral,
+          default_hr_zone: fields.has("hr_zone") ? editDraft.hr_zone : null,
+          bilateral: isIntervalZones ? false : editDraft.bilateral,
           hidden: false,
         },
       });
@@ -411,6 +421,7 @@ export function RoutineBuilder({
   const atLimit = stepCount >= spec.max_items_per_routine;
   const overBytes = estBytes > spec.max_bytes;
   const fields = new Set(spec.step_fields);
+  const isIntervalZones = fields.has("hr_zone") && !fields.has("reps");
 
   const updateDraft = (fn: (prev: SavedAppRoutine) => SavedAppRoutine) => {
     setDraft((prev) => (prev ? fn(prev) : prev));
@@ -443,13 +454,21 @@ export function RoutineBuilder({
     updateDraft((prev) => {
       const nextNodes: RoutineNode[] = [
         ...prev.nodes,
-        {
-          kind: "repeat_block",
-          label: "Circuit / Superset",
-          rounds: 3,
-          rest_between_rounds_s: 60,
-          steps: [],
-        },
+        isIntervalZones
+          ? {
+              kind: "repeat_block",
+              label: "Interval Block",
+              rounds: 4,
+              rest_between_rounds_s: 0,
+              steps: [],
+            }
+          : {
+              kind: "repeat_block",
+              label: "Circuit / Superset",
+              rounds: 3,
+              rest_between_rounds_s: 60,
+              steps: [],
+            },
       ];
       setTargetBlockIdx(nextNodes.length - 1);
       return { ...prev, nodes: nextNodes };
@@ -618,14 +637,47 @@ export function RoutineBuilder({
         )}
         {isHold && (
           <div className="rb-stepper">
-            <span className="muted">Hold</span>
-            <button type="button" onClick={() => onPatch({ duration_s: (step.duration_s ?? 30) - 5 })}>
+            <span className="muted">{isIntervalZones ? "Duration" : "Hold"}</span>
+            <button
+              type="button"
+              onClick={() => {
+                const cur = step.duration_s ?? (isIntervalZones ? 300 : 30);
+                const delta = isIntervalZones ? (cur <= 60 ? 10 : 30) : 5;
+                onPatch({ duration_s: cur - delta });
+              }}
+            >
               -
             </button>
-            <span className="tabular">{step.duration_s ?? 30}s</span>
-            <button type="button" onClick={() => onPatch({ duration_s: (step.duration_s ?? 30) + 5 })}>
+            <span className="tabular">
+              {isIntervalZones ? formatMMSS(step.duration_s ?? 300) : `${step.duration_s ?? 30}s`}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const cur = step.duration_s ?? (isIntervalZones ? 300 : 30);
+                const delta = isIntervalZones ? (cur < 60 ? 10 : 30) : 5;
+                onPatch({ duration_s: cur + delta });
+              }}
+            >
               +
             </button>
+          </div>
+        )}
+        {fields.has("hr_zone") && (
+          <div className="rb-mode-toggle" role="group" aria-label="Target HR Zone">
+            {([null, 1, 2, 3, 4, 5] as const).map((z) => {
+              const active = (step.hr_zone ?? null) === z;
+              return (
+                <button
+                  key={z === null ? "off" : `z${z}`}
+                  type="button"
+                  className={active ? "active" : ""}
+                  onClick={() => onPatch({ hr_zone: z })}
+                >
+                  {z === null ? "Off" : `Z${z}`}
+                </button>
+              );
+            })}
           </div>
         )}
         {!isHold && fields.has("reps") && (
@@ -717,14 +769,16 @@ export function RoutineBuilder({
             </button>
           </div>
         )}
-        <button
-          type="button"
-          className={`rb-toggle-pill ${step.bilateral ? "active" : ""}`}
-          title="Toggle Left / Right (each side)"
-          onClick={() => onPatch({ bilateral: !step.bilateral })}
-        >
-          L/R
-        </button>
+        {!isIntervalZones && (
+          <button
+            type="button"
+            className={`rb-toggle-pill ${step.bilateral ? "active" : ""}`}
+            title="Toggle Left / Right (each side)"
+            onClick={() => onPatch({ bilateral: !step.bilateral })}
+          >
+            L/R
+          </button>
+        )}
       </div>
     );
   };
@@ -737,7 +791,11 @@ export function RoutineBuilder({
           <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
             <strong style={{ fontSize: 13 }}>{appName} Library</strong>
             <span className="pill accent">
-              {spec.allow_repeat_blocks ? "Supersets & Reps" : "Timed Mobility"}
+              {isIntervalZones
+                ? "Intervals & HR Zones"
+                : spec.allow_repeat_blocks
+                ? "Supersets & Reps"
+                : "Timed Mobility"}
             </span>
             <span className="pill tabular">
               <Watch size={11} /> {activeCount} / {spec.max_routines} on watch
@@ -933,7 +991,7 @@ export function RoutineBuilder({
               <input
                 type="text"
                 className="rb-input"
-                placeholder="Add custom exercise..."
+                placeholder={isIntervalZones ? "Add custom interval..." : "Add custom exercise..."}
                 value={customName}
                 onChange={(e) => setCustomName(e.target.value)}
               />
@@ -948,10 +1006,11 @@ export function RoutineBuilder({
                     makeStepFromCatalog(spec, {
                       id,
                       name: nm,
-                      default_duration_s: 30,
+                      default_duration_s: isIntervalZones ? 180 : 30,
                       default_sets: 3,
                       default_reps: 10,
                       default_rest_s: 60,
+                      default_hr_zone: null,
                     })
                   );
                   setCustomName("");
@@ -974,9 +1033,12 @@ export function RoutineBuilder({
                       </div>
                       <div className="muted" style={{ fontSize: 11 }}>
                         {item.category ?? "General"}
-                        {item.default_duration_s ? ` · ${item.default_duration_s}s` : ""}
+                        {item.default_duration_s
+                          ? ` · ${isIntervalZones ? formatMMSS(item.default_duration_s) : `${item.default_duration_s}s`}`
+                          : ""}
                         {item.default_reps ? ` · ${item.default_reps} reps` : ""}
-                        {item.bilateral ? " · L/R" : ""}
+                        {fields.has("hr_zone") && item.default_hr_zone ? ` · Z${item.default_hr_zone}` : ""}
+                        {!isIntervalZones && item.bilateral ? " · L/R" : ""}
                       </div>
                     </div>
                     <div className="rb-step-actions">
@@ -1023,16 +1085,18 @@ export function RoutineBuilder({
                         aria-label="Exercise name"
                       />
                       <div className="row" style={{ gap: 6, flexWrap: "wrap", fontSize: 11.5 }}>
-                        <label className="dash-check-label" style={{ gap: 4 }}>
-                          <input
-                            type="checkbox"
-                            checked={editDraft.bilateral}
-                            onChange={(e) =>
-                              setEditDraft({ ...editDraft, bilateral: e.target.checked })
-                            }
-                          />
-                          <span>L/R (each side)</span>
-                        </label>
+                        {!isIntervalZones && (
+                          <label className="dash-check-label" style={{ gap: 4 }}>
+                            <input
+                              type="checkbox"
+                              checked={editDraft.bilateral}
+                              onChange={(e) =>
+                                setEditDraft({ ...editDraft, bilateral: e.target.checked })
+                              }
+                            />
+                            <span>L/R (each side)</span>
+                          </label>
+                        )}
                         {fields.has("reps") && fields.has("duration_s") && (
                           <div className="rb-mode-toggle">
                             <button
@@ -1056,15 +1120,18 @@ export function RoutineBuilder({
                             <span className="muted">Sec</span>
                             <input
                               type="number"
-                              min={5}
-                              max={600}
+                              min={spec.min_duration_s ?? 5}
+                              max={spec.max_duration_s ?? 600}
                               className="rb-input"
-                              style={{ width: 52, padding: "2px 4px", fontSize: 12 }}
+                              style={{ width: 58, padding: "2px 4px", fontSize: 12 }}
                               value={editDraft.duration_s}
                               onChange={(e) =>
                                 setEditDraft({
                                   ...editDraft,
-                                  duration_s: Math.max(5, Number(e.target.value) || 30),
+                                  duration_s: Math.min(
+                                    spec.max_duration_s ?? 600,
+                                    Math.max(spec.min_duration_s ?? 5, Number(e.target.value) || 30)
+                                  ),
                                 })
                               }
                             />
@@ -1087,6 +1154,20 @@ export function RoutineBuilder({
                               }
                             />
                           </label>
+                        )}
+                        {fields.has("hr_zone") && (
+                          <div className="rb-mode-toggle" role="group" aria-label="Default HR Zone">
+                            {([null, 1, 2, 3, 4, 5] as const).map((z) => (
+                              <button
+                                key={z === null ? "off" : `z${z}`}
+                                type="button"
+                                className={(editDraft.hr_zone ?? null) === z ? "active" : ""}
+                                onClick={() => setEditDraft({ ...editDraft, hr_zone: z })}
+                              >
+                                {z === null ? "Off" : `Z${z}`}
+                              </button>
+                            ))}
+                          </div>
                         )}
                         {fields.has("rest_s") && (
                           <label className="row" style={{ gap: 4 }}>
@@ -1151,7 +1232,7 @@ export function RoutineBuilder({
                 <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                   {spec.allow_repeat_blocks && (
                     <button type="button" className="btn sm" onClick={handleAddRepeatBlock}>
-                      <Repeat size={12} /> Add Circuit
+                      <Repeat size={12} /> {isIntervalZones ? "Add Repeat Block" : "Add Circuit"}
                     </button>
                   )}
                   <label className="dash-check-label" style={{ fontSize: 12 }}>

@@ -213,6 +213,104 @@ fn auto_discovers_builtin_blaze_workout_manifest_before_first_launch() {
 }
 
 #[test]
+fn auto_discovers_builtin_indoor_ride_manifest_and_syncs_routines() {
+    use blaze_core::apps::{sync_app_routines_to_watch, RoutineNode, RoutineStep, SavedAppRoutine};
+
+    let watch = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let ir_dir = watch.path().join("Apps").join("IndoorRide");
+    fs::create_dir_all(&ir_dir).unwrap();
+    fs::write(ir_dir.join("IndoorRide_1.1.2.uapp"), b"stub").unwrap();
+
+    let transport = UsbMassStorageTransport::new(watch.path().to_path_buf());
+    let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
+    let report = sync_watch_apps(&transport, &store).unwrap();
+    assert_eq!(report.apps_synced, 1);
+
+    let apps = list_watch_apps(&store).unwrap();
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].app_id, "9E24947B7C5CF7D7");
+    assert_eq!(apps[0].name, "Indoor Ride");
+
+    let dash = get_app_dashboard(&store, "9E24947B7C5CF7D7", None).unwrap();
+    let rb = dash
+        .manifest
+        .routine_builder
+        .expect("indoor ride routine_builder present");
+    assert_eq!(rb.max_routines, 8);
+    assert!(rb.allow_repeat_blocks);
+    assert_eq!(rb.output_format, "routines_v1");
+    assert_eq!(rb.step_fields, vec!["duration_s".to_string(), "hr_zone".to_string()]);
+    assert!(ir_dir.join("blaze_manifest.json").exists());
+
+    let routine = SavedAppRoutine {
+        id: String::new(),
+        app_id: "9E24947B7C5CF7D7".into(),
+        name: "VO2 Pyramid".into(),
+        nodes: vec![
+            RoutineNode::Step {
+                step: RoutineStep {
+                    id: "warmup".into(),
+                    name: "Warmup".into(),
+                    duration_s: Some(300),
+                    sets: None,
+                    reps: None,
+                    rest_s: None,
+                    weight: None,
+                    weight_unit: None,
+                    hr_zone: Some(1),
+                    bilateral: false,
+                },
+            },
+            RoutineNode::RepeatBlock {
+                label: Some("Main".into()),
+                rounds: 3,
+                rest_between_rounds_s: Some(0),
+                steps: vec![
+                    RoutineStep {
+                        id: "vo2_max".into(),
+                        name: "VO2 Max".into(),
+                        duration_s: Some(240),
+                        sets: None,
+                        reps: None,
+                        rest_s: None,
+                        weight: None,
+                        weight_unit: None,
+                        hr_zone: Some(5),
+                        bilateral: false,
+                    },
+                    RoutineStep {
+                        id: "recovery_spin".into(),
+                        name: "Recovery Spin".into(),
+                        duration_s: Some(180),
+                        sets: None,
+                        reps: None,
+                        rest_s: None,
+                        weight: None,
+                        weight_unit: None,
+                        hr_zone: Some(1),
+                        bilateral: false,
+                    },
+                ],
+            },
+        ],
+        active_on_watch: true,
+        sort_order: 0,
+        updated_at: String::new(),
+    };
+    store.save_app_routine(&routine, 8).unwrap();
+
+    let sync_rep = sync_app_routines_to_watch(&store, &transport, "9E24947B7C5CF7D7").unwrap();
+    assert_eq!(sync_rep.routines_synced, 1);
+    let raw = fs::read_to_string(ir_dir.join("routines.json")).unwrap();
+    let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(val["version"], 1);
+    assert_eq!(val["routines"][0]["nodes"][0]["step"]["hr_zone"], 1);
+    assert_eq!(val["routines"][0]["nodes"][1]["kind"], "repeat_block");
+    assert_eq!(val["routines"][0]["nodes"][1]["steps"][0]["hr_zone"], 5);
+}
+
+#[test]
 fn learned_exercises_persist_after_routine_deletion() {
     let data = TempDir::new().unwrap();
     let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
@@ -233,6 +331,7 @@ fn learned_exercises_persist_after_routine_deletion() {
                 rest_s: Some(30),
                 weight: None,
                 weight_unit: None,
+                hr_zone: None,
                 bilateral: false,
             }],
         }],
@@ -331,6 +430,7 @@ fn save_and_remove_catalog_exercises() {
         default_sets: None,
         default_reps: None,
         default_rest_s: Some(30),
+        default_hr_zone: None,
         bilateral: true,
         hidden: false,
     };
@@ -463,6 +563,7 @@ async fn pending_watch_sync_tracks_routes_routines_queued_and_planned() {
                 rest_s: Some(60),
                 weight: None,
                 weight_unit: None,
+                hr_zone: None,
                 bilateral: false,
             },
         }],

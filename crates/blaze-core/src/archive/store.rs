@@ -519,6 +519,10 @@ impl ArchiveStore {
             "ALTER TABLE app_learned_exercises ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let _ = self.conn.execute(
+            "ALTER TABLE app_learned_exercises ADD COLUMN default_hr_zone INTEGER",
+            [],
+        );
         Ok(())
     }
 
@@ -3071,14 +3075,15 @@ impl ArchiveStore {
             self.conn.execute(
                 "INSERT INTO app_learned_exercises (
                     app_id, exercise_id, name, default_duration_s, default_sets,
-                    default_reps, default_rest_s, bilateral, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    default_reps, default_rest_s, default_hr_zone, bilateral, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(app_id, exercise_id) DO UPDATE SET
                     name = excluded.name,
                     default_duration_s = COALESCE(excluded.default_duration_s, app_learned_exercises.default_duration_s),
                     default_sets = COALESCE(excluded.default_sets, app_learned_exercises.default_sets),
                     default_reps = COALESCE(excluded.default_reps, app_learned_exercises.default_reps),
                     default_rest_s = COALESCE(excluded.default_rest_s, app_learned_exercises.default_rest_s),
+                    default_hr_zone = COALESCE(excluded.default_hr_zone, app_learned_exercises.default_hr_zone),
                     bilateral = excluded.bilateral,
                     updated_at = excluded.updated_at",
                 params![
@@ -3089,6 +3094,7 @@ impl ArchiveStore {
                     step.sets.map(|v| v as i64),
                     step.reps.map(|v| v as i64),
                     step.rest_s.map(|v| v as i64),
+                    step.hr_zone.map(|v| v as i64),
                     if step.bilateral { 1 } else { 0 },
                     now,
                 ],
@@ -3129,7 +3135,7 @@ impl ArchiveStore {
         }
 
         let mut stmt = self.conn.prepare(
-            "SELECT exercise_id, name, default_duration_s, default_sets, default_reps, default_rest_s, bilateral, hidden
+            "SELECT exercise_id, name, default_duration_s, default_sets, default_reps, default_rest_s, default_hr_zone, bilateral, hidden
              FROM app_learned_exercises
              WHERE app_id = ?1
              ORDER BY name COLLATE NOCASE ASC",
@@ -3144,8 +3150,9 @@ impl ArchiveStore {
                     default_sets: r.get::<_, Option<i64>>(3)?.map(|v| v as u32),
                     default_reps: r.get::<_, Option<i64>>(4)?.map(|v| v as u32),
                     default_rest_s: r.get::<_, Option<i64>>(5)?.map(|v| v as u32),
-                    bilateral: r.get::<_, i64>(6)? != 0,
-                    hidden: r.get::<_, i64>(7)? != 0,
+                    default_hr_zone: r.get::<_, Option<i64>>(6)?.map(|v| v as u8),
+                    bilateral: r.get::<_, i64>(7)? != 0,
+                    hidden: r.get::<_, i64>(8)? != 0,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -3176,14 +3183,15 @@ impl ArchiveStore {
         self.conn.execute(
             "INSERT INTO app_learned_exercises (
                 app_id, exercise_id, name, default_duration_s, default_sets,
-                default_reps, default_rest_s, bilateral, hidden, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)
+                default_reps, default_rest_s, default_hr_zone, bilateral, hidden, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)
              ON CONFLICT(app_id, exercise_id) DO UPDATE SET
                 name = excluded.name,
                 default_duration_s = excluded.default_duration_s,
                 default_sets = excluded.default_sets,
                 default_reps = excluded.default_reps,
                 default_rest_s = excluded.default_rest_s,
+                default_hr_zone = excluded.default_hr_zone,
                 bilateral = excluded.bilateral,
                 hidden = 0,
                 updated_at = excluded.updated_at",
@@ -3195,6 +3203,7 @@ impl ArchiveStore {
                 item.default_sets.map(|v| v as i64),
                 item.default_reps.map(|v| v as i64),
                 item.default_rest_s.map(|v| v as i64),
+                item.default_hr_zone.map(|v| v as i64),
                 if item.bilateral { 1 } else { 0 },
                 now,
             ],

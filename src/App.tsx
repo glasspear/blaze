@@ -1872,7 +1872,8 @@ export default function App() {
           const showEverfitHere =
             everfitEnabled &&
             planSubTab === "routines" &&
-            !!activeRoutineApp?.manifest.routine_builder?.allow_repeat_blocks;
+            !!activeRoutineApp?.manifest.routine_builder?.allow_repeat_blocks &&
+            !!activeRoutineApp?.manifest.routine_builder?.step_fields.includes("reps");
           const planTitle =
             planSubTab === "routes"
               ? "Routes"
@@ -1887,7 +1888,9 @@ export default function App() {
               : planSubTab === "create"
               ? "Build structured intervals and push directly to your watch."
               : planSubTab === "routines"
-              ? activeRoutineApp?.manifest.routine_builder?.allow_repeat_blocks
+              ? activeRoutineApp?.manifest.routine_builder?.step_fields.includes("hr_zone")
+                ? "Build structured cycling interval workouts synced to your watch."
+                : activeRoutineApp?.manifest.routine_builder?.allow_repeat_blocks
                 ? "Build strength routines and supersets synced to your watch."
                 : "Build timed mobility routines synced to your watch."
               : "Upcoming and completed structured workouts on your watch.";
