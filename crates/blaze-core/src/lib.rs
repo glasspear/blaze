@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod archive;
+pub mod diagnostics;
 pub mod error;
 pub mod fit;
 pub mod plugins;

@@ -6,16 +6,20 @@ import {
   Activity,
   Award,
   Bluetooth,
+  Bug,
   Calendar,
   CalendarDays,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   ExternalLink,
   Footprints,
   HeartPulse,
   LayoutDashboard,
   LayoutGrid,
+  MessageSquarePlus,
   MoreHorizontal,
   Pencil,
   RefreshCw,
@@ -336,6 +340,9 @@ export default function App() {
   const [updateMessage, setUpdateMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null
   );
+  const [diagnosticsPreview, setDiagnosticsPreview] = useState<string | null>(null);
+  const [copiedDiag, setCopiedDiag] = useState(false);
+  const [loadingDiag, setLoadingDiag] = useState(false);
   const [ejecting, setEjecting] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [connStatus, setConnStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -3990,6 +3997,114 @@ export default function App() {
                   {availableUpdate.body}
                 </div>
               )}
+            </div>
+
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <h3 style={{ margin: 0 }}>Feedback &amp; Support</h3>
+              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                Opens a pre-filled GitHub issue with Blaze version, OS, and watch status. API keys,
+                tokens, and personal paths are never included.
+              </p>
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button
+                  className="btn"
+                  onClick={async () => {
+                    try {
+                      await invoke("open_feedback_issue", { kind: "bug" });
+                    } catch (err) {
+                      showToast("err", String(err));
+                    }
+                  }}
+                >
+                  <Bug size={14} />
+                  Report Bug
+                </button>
+                <button
+                  className="btn"
+                  onClick={async () => {
+                    try {
+                      await invoke("open_feedback_issue", { kind: "feature" });
+                    } catch (err) {
+                      showToast("err", String(err));
+                    }
+                  }}
+                >
+                  <MessageSquarePlus size={14} />
+                  Suggest Feature
+                </button>
+                <button
+                  className="btn"
+                  disabled={loadingDiag}
+                  onClick={async () => {
+                    setLoadingDiag(true);
+                    try {
+                      const md = await invoke<string>("get_sanitized_diagnostics");
+                      setDiagnosticsPreview(md);
+                      let copied = false;
+                      if (navigator.clipboard?.writeText) {
+                        try {
+                          await navigator.clipboard.writeText(md);
+                          copied = true;
+                        } catch {
+                          copied = false;
+                        }
+                      }
+                      if (!copied) {
+                        const ta = document.createElement("textarea");
+                        ta.value = md;
+                        ta.style.position = "fixed";
+                        ta.style.opacity = "0";
+                        document.body.appendChild(ta);
+                        ta.select();
+                        copied = document.execCommand("copy");
+                        document.body.removeChild(ta);
+                      }
+                      if (copied) {
+                        setCopiedDiag(true);
+                        window.setTimeout(() => setCopiedDiag(false), 2500);
+                        showToast("ok", "Copied sanitized diagnostics to clipboard.");
+                      } else {
+                        showToast("err", "Could not access clipboard; view preview below.");
+                      }
+                    } catch (err) {
+                      showToast("err", String(err));
+                    } finally {
+                      setLoadingDiag(false);
+                    }
+                  }}
+                >
+                  {copiedDiag ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedDiag ? "Copied!" : "Copy Diagnostics"}
+                </button>
+              </div>
+              <details
+                style={{ fontSize: 12 }}
+                onToggle={(e) => {
+                  if ((e.currentTarget as HTMLDetailsElement).open && !diagnosticsPreview) {
+                    void invoke<string>("get_sanitized_diagnostics")
+                      .then((md) => setDiagnosticsPreview(md))
+                      .catch((err) => showToast("err", String(err)));
+                  }
+                }}
+              >
+                <summary className="muted" style={{ cursor: "pointer" }}>
+                  Preview sanitized diagnostics
+                </summary>
+                <pre
+                  style={{
+                    marginTop: 8,
+                    padding: 10,
+                    borderRadius: 6,
+                    background: "var(--surface-2, rgba(0,0,0,0.2))",
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                    fontSize: 11,
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {diagnosticsPreview ?? "Loading..."}
+                </pre>
+              </details>
             </div>
 
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>

@@ -71,6 +71,7 @@ cargo run -p blaze-cli -- archive pull-intervals --days 90
 
 - **Missing past activities from Intervals.icu (Strava restriction):** Strava's API Terms of Service prohibit third-party apps like Intervals.icu from redistributing Strava-sourced activities over the API. Those appear as `_note: "STRAVA activities are not available via the API"` stubs — Blaze detects and reports them instead of creating blank entries. Sync your watch directly over USB (or connect your watch ecosystem directly to Intervals.icu) to archive original `.fit` files.
 - **macOS Gatekeeper note:** Community GitHub releases built without an Apple Developer certificate are unsigned. On first launch, right-click `Blaze.app` → **Open**, or run `xattr -cr /Applications/Blaze.app`.
+- **Linux notes:** Prebuilt `.deb`, `.rpm`, and `.AppImage` packages are attached to every release (Ubuntu 22.04+ requires `libfuse2` to run `.AppImage`). USB mass-storage drives are auto-detected under `/media`, `/run/media`, `/mnt`, and `/proc/mounts` (with `gio` / `udisksctl` / `umount` safe eject). For USB serial dev-console access, ensure your user belongs to the `dialout` (Debian/Ubuntu/Fedora) or `uucp` (Arch) group.
 
 ## Downloads & Release Channels
 

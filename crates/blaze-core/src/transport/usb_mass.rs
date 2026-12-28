@@ -8,6 +8,98 @@ use std::time::UNIX_EPOCH;
 use crate::error::{BlazeError, Result};
 use crate::transport::{TransportKind, WatchEntry, WatchTransport};
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn find_watch_volume_in_bases(bases: &[PathBuf]) -> Option<PathBuf> {
+    for base in bases {
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() && p.join("Apps").is_dir() {
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if name.to_lowercase().contains("una") {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn unescape_proc_mount_path(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let oct = &raw[i + 1..i + 4];
+            if oct.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+                if let Ok(val) = u8::from_str_radix(oct, 8) {
+                    out.push(val as char);
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+        if let Some(ch) = raw[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_mounts_entries(content: &str) -> Vec<(String, PathBuf, String)> {
+    content
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let device = parts.next()?.to_string();
+            let mount_point = PathBuf::from(unescape_proc_mount_path(parts.next()?));
+            let fs_type = parts.next()?.to_string();
+            Some((device, mount_point, fs_type))
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn find_watch_volume_in_proc_mounts(content: &str) -> Option<PathBuf> {
+    let entries = parse_proc_mounts_entries(content);
+    // First pass: mount point whose basename contains "una" and has Apps/
+    for (_, p, _) in &entries {
+        if p.is_dir() && p.join("Apps").is_dir() {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.to_lowercase().contains("una") {
+                return Some(p.clone());
+            }
+        }
+    }
+    // Second pass: removable FAT/exFAT mount containing Apps/ + (Activity/ or Workouts/)
+    for (_, p, fs_type) in &entries {
+        let is_fat = matches!(fs_type.as_str(), "exfat" | "vfat" | "fuseblk");
+        if is_fat
+            && p.is_dir()
+            && p.join("Apps").is_dir()
+            && (p.join("Activity").is_dir() || p.join("Workouts").is_dir())
+        {
+            return Some(p.clone());
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn find_block_device_for_mount(content: &str, root: &Path) -> Option<String> {
+    parse_proc_mounts_entries(content)
+        .into_iter()
+        .find(|(dev, mp, _)| dev.starts_with("/dev/") && mp == root)
+        .map(|(dev, _, _)| dev)
+}
+
 /// Detect a mounted UNA Watch USB drive on macOS, Linux, or Windows.
 pub fn detect_watch_volume() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
@@ -16,37 +108,32 @@ pub fn detect_watch_volume() -> Option<PathBuf> {
         if exact.is_dir() && exact.join("Apps").is_dir() {
             return Some(exact);
         }
-        if let Ok(entries) = fs::read_dir("/Volumes") {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                    let lower = name.to_lowercase();
-                    if lower.contains("una") && p.is_dir() && p.join("Apps").is_dir() {
-                        return Some(p);
-                    }
-                }
-            }
+        if let Some(found) = find_watch_volume_in_bases(&[PathBuf::from("/Volumes")]) {
+            return Some(found);
         }
     }
 
     #[cfg(target_os = "linux")]
     {
-        let mut bases = vec![PathBuf::from("/media"), PathBuf::from("/run/media")];
-        if let Ok(user) = std::env::var("USER") {
+        let mut bases = vec![
+            PathBuf::from("/media"),
+            PathBuf::from("/run/media"),
+            PathBuf::from("/mnt"),
+        ];
+        if let Some(user) = std::env::var("USER")
+            .ok()
+            .filter(|u| !u.is_empty())
+            .or_else(|| std::env::var("LOGNAME").ok().filter(|u| !u.is_empty()))
+        {
             bases.push(PathBuf::from(format!("/media/{user}")));
             bases.push(PathBuf::from(format!("/run/media/{user}")));
         }
-        for base in bases {
-            if let Ok(entries) = fs::read_dir(base) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_dir() && p.join("Apps").is_dir() {
-                        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                        if name.to_lowercase().contains("una") {
-                            return Some(p);
-                        }
-                    }
-                }
+        if let Some(found) = find_watch_volume_in_bases(&bases) {
+            return Some(found);
+        }
+        if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+            if let Some(found) = find_watch_volume_in_proc_mounts(&mounts) {
+                return Some(found);
             }
         }
     }
@@ -120,6 +207,18 @@ pub fn eject_volume(root: &Path) -> Result<()> {
         if let Ok(out) = gio {
             if out.status.success() {
                 return Ok(());
+            }
+        }
+        if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+            if let Some(dev) = find_block_device_for_mount(&mounts, root) {
+                let udisks = Command::new("udisksctl")
+                    .args(["unmount", "-b", &dev, "--no-user-interaction"])
+                    .output();
+                if let Ok(out) = udisks {
+                    if out.status.success() || !root.exists() {
+                        return Ok(());
+                    }
+                }
             }
         }
         let umount = Command::new("umount")
@@ -288,5 +387,64 @@ impl WatchTransport for UsbMassStorageTransport {
         let len = data.len() as u64;
         let crc = crc32fast::hash(&data);
         Ok((len, crc))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescapes_proc_mount_octal_sequences() {
+        assert_eq!(
+            unescape_proc_mount_path("/run/media/alex/UNA\\040WATCH"),
+            "/run/media/alex/UNA WATCH"
+        );
+        assert_eq!(
+            unescape_proc_mount_path("/mnt/a\\011b\\134c"),
+            "/mnt/a\tb\\c"
+        );
+    }
+
+    #[test]
+    fn finds_watch_volume_in_base_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let non_watch = tmp.path().join("UNA_BACKUP");
+        fs::create_dir_all(&non_watch).unwrap();
+        let watch = tmp.path().join("UNA WATCH");
+        fs::create_dir_all(watch.join("Apps")).unwrap();
+
+        let found = find_watch_volume_in_bases(&[tmp.path().to_path_buf()]);
+        assert_eq!(found, Some(watch));
+    }
+
+    #[test]
+    fn finds_watch_volume_and_device_from_proc_mounts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let una_dir = tmp.path().join("UNA WATCH");
+        fs::create_dir_all(una_dir.join("Apps")).unwrap();
+        let escaped = una_dir.to_string_lossy().replace(' ', "\\040");
+        let mounts = format!("/dev/sdb1 {escaped} exfat rw,relatime 0 0\n");
+
+        assert_eq!(
+            find_watch_volume_in_proc_mounts(&mounts),
+            Some(una_dir.clone())
+        );
+        assert_eq!(
+            find_block_device_for_mount(&mounts, &una_dir),
+            Some("/dev/sdb1".to_string())
+        );
+
+        let custom_dir = tmp.path().join("watch");
+        fs::create_dir_all(custom_dir.join("Apps")).unwrap();
+        fs::create_dir_all(custom_dir.join("Workouts")).unwrap();
+        let custom_mounts = format!(
+            "/dev/sdc1 {} vfat rw,relatime 0 0\n",
+            custom_dir.to_string_lossy()
+        );
+        assert_eq!(
+            find_watch_volume_in_proc_mounts(&custom_mounts),
+            Some(custom_dir)
+        );
     }
 }

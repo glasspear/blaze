@@ -20,6 +20,7 @@ use blaze_core::archive::{
     ArchiveStore, BulkImportReport, GearInput, GearItem, IngestOutcome, PersonalRecordsSummary,
     SecretStore, TrainingZones, WeeklyTotal,
 };
+use blaze_core::diagnostics::{build_github_issue_url, open_github_issue_url, DiagnosticsSnapshot};
 use blaze_core::fit::{
     encode_workout, export_gpx, export_tcx, validate_program, ParsedActivity, WorkoutProgram,
 };
@@ -1715,6 +1716,102 @@ fn get_app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+fn collect_diagnostics_snapshot(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+) -> Result<DiagnosticsSnapshot, String> {
+    let status = build_watch_status(&state.ble);
+    let transport_mode = match (status.usb_drive_mounted, status.ble_connected) {
+        (true, true) => "USB + BLE",
+        (true, false) => "USB Mass Storage",
+        (false, true) => "BLE FTS",
+        (false, false) => "Disconnected",
+    }
+    .to_string();
+
+    let has_intervals = load_intervals_key().is_some();
+    let has_smashrun = load_smashrun_tokens().is_some();
+    let has_tao = load_trainasone_url().is_some();
+
+    let mut connected_providers = Vec::new();
+    if has_intervals {
+        connected_providers.push("Intervals.icu".to_string());
+    }
+    if has_smashrun {
+        connected_providers.push("Smashrun".to_string());
+    }
+    if has_tao {
+        connected_providers.push("TrainAsONE".to_string());
+    }
+
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let settings = store.get_settings().map_err(|e| e.to_string())?;
+    let enabled_plugins: Vec<String> = blaze_core::plugins::list_plugins(store.data_dir(), &store)
+        .into_iter()
+        .filter(|p| p.enabled)
+        .map(|p| p.manifest.id)
+        .collect();
+    let activity_count = store.list_activities().map(|v| v.len()).unwrap_or(0);
+    let route_count = store.list_routes().map(|v| v.len()).unwrap_or(0);
+    let watch_app_count = store.list_watch_apps().map(|v| v.len()).unwrap_or(0);
+    let wellness_day_count = store.list_wellness_days(3650).map(|v| v.len()).unwrap_or(0);
+    let routine_count: usize = ["una-stretching", "blaze-workout"]
+        .iter()
+        .map(|id| store.list_app_routines(id).map(|v| v.len()).unwrap_or(0))
+        .sum();
+
+    let today = chrono::Local::now().date_naive();
+    let mut active_providers = std::collections::HashSet::new();
+    if has_intervals {
+        active_providers.insert("intervals_icu");
+    }
+    if settings.sync_trainasone_workouts && has_tao {
+        active_providers.insert("trainasone");
+    }
+    let pending_sync_count = store
+        .compute_pending_watch_sync_for_providers(today, Some(&active_providers))
+        .map(|s| s.total)
+        .unwrap_or(0);
+
+    Ok(DiagnosticsSnapshot {
+        blaze_version: app.package_info().version.to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        update_channel: settings.update_channel,
+        transport_mode,
+        usb_serial_detected: status.usb_serial_available,
+        watch_firmware: status.firmware_version.or(status.ble_firmware),
+        ble_protocol_version: status.ble_protocol_version,
+        connected_providers,
+        enabled_plugins,
+        units: settings.units,
+        activity_count,
+        route_count,
+        routine_count,
+        wellness_day_count,
+        watch_app_count,
+        pending_sync_count,
+    })
+}
+
+#[tauri::command]
+fn get_sanitized_diagnostics(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let snap = collect_diagnostics_snapshot(&app, &state)?;
+    Ok(snap.to_markdown())
+}
+
+#[tauri::command]
+fn open_feedback_issue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kind: String,
+) -> Result<String, String> {
+    let snap = collect_diagnostics_snapshot(&app, &state)?;
+    let url = build_github_issue_url(&kind, &snap).map_err(|e| e.to_string())?;
+    open_github_issue_url(&url).map_err(|e| e.to_string())?;
+    Ok(url)
+}
+
 #[tauri::command]
 async fn check_app_update(
     app: AppHandle,
@@ -2280,6 +2377,8 @@ pub fn run() {
             delete_custom_blaze_app,
             get_custom_apps_path,
             get_app_version,
+            get_sanitized_diagnostics,
+            open_feedback_issue,
             check_app_update,
             install_app_update,
             list_plugins,
