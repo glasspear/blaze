@@ -1,6 +1,7 @@
 pub mod builtin_manifests;
 pub mod catalog;
 pub mod everfit;
+pub mod face_config;
 pub mod ingest;
 pub mod manifest;
 pub mod query;
@@ -18,6 +19,11 @@ pub use catalog::{
 pub use everfit::{
     everfit_to_fit_training_program, parse_everfit_pdf_bytes, parse_everfit_text,
     EverfitParsedWorkout,
+};
+pub use face_config::{
+    default_watch_face_config, normalize_watch_face_config, serialize_face_json,
+    sync_watch_face_to_watch, watch_face_config_hash, WatchFaceConfig, WatchFaceSlots,
+    ALLOWED_ACCENTS, ALLOWED_SLOTS, ALLOWED_STYLES, MAX_FACE_JSON_BYTES, WATCH_FACE_WATCH_PATH,
 };
 pub use ingest::{sync_watch_apps, AppSyncReport};
 pub use manifest::{

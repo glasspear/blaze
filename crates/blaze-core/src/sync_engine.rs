@@ -869,6 +869,11 @@ where
         report.warnings.push(format!("Run profiles sync: {e}"));
     }
 
+    // 7. Sync Blaze Sundial watch face configuration if saved
+    if let Err(e) = crate::apps::sync_watch_face_to_watch(store, transport) {
+        report.warnings.push(format!("Watch face sync: {e}"));
+    }
+
     let _ = Local::now(); // explicit local date reference
     Ok(report)
 }

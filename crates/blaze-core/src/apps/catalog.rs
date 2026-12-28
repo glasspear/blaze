@@ -87,6 +87,20 @@ pub fn builtin_catalog() -> Vec<AppCatalogEntry> {
             local_uapp_path: None,
             is_private: false,
         },
+        AppCatalogEntry {
+            id: "blaze-sundial".to_string(),
+            name: "Blaze Sundial".to_string(),
+            app_id: "496A28ADB1C8A978".to_string(),
+            watch_folder: "BlazeSundial".to_string(),
+            app_type: "Clockface".to_string(),
+            description:
+                "Data-driven watch face with sundial, minimal, trail, and analog styles, dark/daylight themes, guarded HR, and an optional classic hourly cuckoo chime."
+                    .to_string(),
+            github_repo: Some("glasspear/blaze-sundial".to_string()),
+            asset_prefix: Some("BlazeSundial".to_string()),
+            local_uapp_path: None,
+            is_private: false,
+        },
     ]
 }
 

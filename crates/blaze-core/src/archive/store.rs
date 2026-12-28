@@ -3781,6 +3781,31 @@ impl ArchiveStore {
         Ok(())
     }
 
+    pub fn get_watch_face_config(&self) -> Result<Option<crate::apps::WatchFaceConfig>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'watch_face_json'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(s) => Ok(serde_json::from_str(&s).ok()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn save_watch_face_config(&self, cfg: &crate::apps::WatchFaceConfig) -> Result<()> {
+        let norm = crate::apps::normalize_watch_face_config(cfg);
+        let json = serde_json::to_string(&norm)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('watch_face_json', ?1)",
+            params![json],
+        )?;
+        Ok(())
+    }
+
     pub fn set_watch_sync_checkpoint(
         &self,
         kind: &str,
@@ -4141,6 +4166,41 @@ impl ArchiveStore {
                     });
                     routines_count += 1;
                 }
+            }
+        }
+
+        // 2.6 Blaze Sundial Watch Face
+        if let Ok(Some(cfg)) = self.get_watch_face_config() {
+            let cur_hash = crate::apps::watch_face_config_hash(&cfg);
+            let prev_hash = self
+                .list_watch_sync_checkpoints("watch_face")
+                .ok()
+                .and_then(|rows| {
+                    rows.into_iter()
+                        .find(|(id, _, _)| id == "face.json")
+                        .map(|(_, h, _)| h)
+                });
+            let action = match prev_hash {
+                None => Some("add"),
+                Some(prev) if prev != cur_hash => Some("update"),
+                Some(_) => None,
+            };
+            if let Some(act) = action {
+                items.push(PendingSyncItem {
+                    id: "face.json".into(),
+                    kind: "watch_face".into(),
+                    action: act.into(),
+                    title: "Blaze Sundial: Watch Face".into(),
+                    subtitle: format!(
+                        "{} · {}",
+                        cfg.style,
+                        if cfg.light_theme { "Daylight" } else { "Dark" }
+                    ),
+                    app_id: Some("496A28ADB1C8A978".into()),
+                    scheduled_date: None,
+                    removable: false,
+                });
+                routines_count += 1;
             }
         }
 

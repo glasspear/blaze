@@ -5,6 +5,7 @@ All notable changes to Blaze are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Blaze Sundial watch face integration and visual Watch Face Designer under Watch -> Blaze Sundial (4 styles, dark/daylight themes, guarded HR, optional classic hourly cuckoo chime).
 - In-app Feedback & Support card in Settings with Report Bug, Suggest Feature, and Copy Diagnostics (sanitized, no secrets or local paths).
 - In-app What's New release notes viewer in Settings -> App Updates.
 

@@ -1,0 +1,212 @@
+//! Configurable Blaze Sundial watch face (`/Apps/SharedData/face.json`).
+//!
+//! Uses explicit error handling throughout (no panicking unwraps).
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::archive::ArchiveStore;
+use crate::error::{BlazeError, Result};
+use crate::transport::WatchTransport;
+
+pub const WATCH_FACE_WATCH_PATH: &str = "/Apps/SharedData/face.json";
+pub const MAX_FACE_JSON_BYTES: usize = 2048;
+
+pub const ALLOWED_STYLES: &[&str] = &["sundial", "minimal", "trail", "analog"];
+pub const ALLOWED_ACCENTS: &[&str] = &["amber", "teal", "cyan", "green", "red", "white"];
+pub const ALLOWED_SLOTS: &[&str] = &[
+    "none",
+    "date",
+    "steps",
+    "active_min",
+    "hr",
+    "battery",
+    "day_progress",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchFaceSlots {
+    pub top: String,
+    pub left: String,
+    pub right: String,
+    pub bottom: String,
+    pub sub: String,
+}
+
+impl Default for WatchFaceSlots {
+    fn default() -> Self {
+        Self {
+            top: "date".into(),
+            left: "steps".into(),
+            right: "battery".into(),
+            bottom: "hr".into(),
+            sub: "active_min".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchFaceConfig {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub style: String,
+    pub light_theme: bool,
+    pub accent: String,
+    pub show_step_arc: bool,
+    pub show_activity_arc: bool,
+    pub hr_enabled: bool,
+    pub cuckoo_chime: bool,
+    pub cuckoo_vibrate: bool,
+    pub cuckoo_start_hour: u8,
+    pub cuckoo_end_hour: u8,
+    #[serde(default)]
+    pub slots: WatchFaceSlots,
+}
+
+fn default_schema_version() -> u32 {
+    1
+}
+
+pub fn default_watch_face_config() -> WatchFaceConfig {
+    WatchFaceConfig {
+        schema_version: 1,
+        style: "sundial".into(),
+        light_theme: false,
+        accent: "amber".into(),
+        show_step_arc: true,
+        show_activity_arc: true,
+        hr_enabled: true,
+        cuckoo_chime: false,
+        cuckoo_vibrate: false,
+        cuckoo_start_hour: 8,
+        cuckoo_end_hour: 21,
+        slots: WatchFaceSlots::default(),
+    }
+}
+
+fn normalize_enum(val: &str, allowed: &[&str], fallback: &str) -> String {
+    let lower = val.trim().to_ascii_lowercase();
+    if allowed.iter().any(|&a| a == lower) {
+        lower
+    } else {
+        fallback.to_string()
+    }
+}
+
+pub fn normalize_watch_face_config(input: &WatchFaceConfig) -> WatchFaceConfig {
+    WatchFaceConfig {
+        schema_version: 1,
+        style: normalize_enum(&input.style, ALLOWED_STYLES, "sundial"),
+        light_theme: input.light_theme,
+        accent: normalize_enum(&input.accent, ALLOWED_ACCENTS, "amber"),
+        show_step_arc: input.show_step_arc,
+        show_activity_arc: input.show_activity_arc,
+        hr_enabled: input.hr_enabled,
+        cuckoo_chime: input.cuckoo_chime,
+        cuckoo_vibrate: input.cuckoo_vibrate,
+        cuckoo_start_hour: input.cuckoo_start_hour.min(23),
+        cuckoo_end_hour: input.cuckoo_end_hour.min(23),
+        slots: WatchFaceSlots {
+            top: normalize_enum(&input.slots.top, ALLOWED_SLOTS, "date"),
+            left: normalize_enum(&input.slots.left, ALLOWED_SLOTS, "steps"),
+            right: normalize_enum(&input.slots.right, ALLOWED_SLOTS, "battery"),
+            bottom: normalize_enum(&input.slots.bottom, ALLOWED_SLOTS, "hr"),
+            sub: normalize_enum(&input.slots.sub, ALLOWED_SLOTS, "active_min"),
+        },
+    }
+}
+
+pub fn serialize_face_json(cfg: &WatchFaceConfig) -> Result<String> {
+    let norm = normalize_watch_face_config(cfg);
+    let json = serde_json::to_string_pretty(&norm)?;
+    if json.len() > MAX_FACE_JSON_BYTES {
+        return Err(BlazeError::Command(format!(
+            "face.json exceeds watch limit ({} > {MAX_FACE_JSON_BYTES} bytes)",
+            json.len()
+        )));
+    }
+    Ok(json)
+}
+
+pub fn watch_face_config_hash(cfg: &WatchFaceConfig) -> String {
+    let norm = normalize_watch_face_config(cfg);
+    let payload = serde_json::to_string(&norm).unwrap_or_default();
+    let mut hasher = Sha256::new();
+    hasher.update(payload.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+pub fn sync_watch_face_to_watch(
+    store: &ArchiveStore,
+    transport: &dyn WatchTransport,
+) -> Result<bool> {
+    let Some(cfg) = store.get_watch_face_config()? else {
+        return Ok(false);
+    };
+    let json = serialize_face_json(&cfg)?;
+    let hash = watch_face_config_hash(&cfg);
+    transport.write_file(WATCH_FACE_WATCH_PATH, json.as_bytes())?;
+    let label = format!("Blaze Sundial ({})", cfg.style);
+    store.set_watch_sync_checkpoint("watch_face", "face.json", &hash, &label)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_serializes_within_limit_and_roundtrips() {
+        let cfg = default_watch_face_config();
+        let Ok(json) = serialize_face_json(&cfg) else {
+            panic!("default face.json failed to serialize");
+        };
+        assert!(json.len() <= MAX_FACE_JSON_BYTES);
+        let Ok(parsed) = serde_json::from_str::<WatchFaceConfig>(&json) else {
+            panic!("default face.json failed to deserialize");
+        };
+        assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn normalizes_unknown_fields_and_clamps_hours() {
+        let dirty = WatchFaceConfig {
+            schema_version: 9,
+            style: "UNKNOWN".into(),
+            light_theme: true,
+            accent: "purple".into(),
+            show_step_arc: false,
+            show_activity_arc: true,
+            hr_enabled: false,
+            cuckoo_chime: true,
+            cuckoo_vibrate: true,
+            cuckoo_start_hour: 99,
+            cuckoo_end_hour: 42,
+            slots: WatchFaceSlots {
+                top: "BAD".into(),
+                left: "STEPS".into(),
+                right: "battery".into(),
+                bottom: "hr".into(),
+                sub: "weird".into(),
+            },
+        };
+        let norm = normalize_watch_face_config(&dirty);
+        assert_eq!(norm.schema_version, 1);
+        assert_eq!(norm.style, "sundial");
+        assert_eq!(norm.accent, "amber");
+        assert_eq!(norm.cuckoo_start_hour, 23);
+        assert_eq!(norm.cuckoo_end_hour, 23);
+        assert_eq!(norm.slots.top, "date");
+        assert_eq!(norm.slots.left, "steps");
+        assert_eq!(norm.slots.sub, "active_min");
+    }
+
+    #[test]
+    fn hash_is_stable_across_normalization() {
+        let a = default_watch_face_config();
+        let mut b = a.clone();
+        b.style = "SUNDIAL".into();
+        b.accent = "AMBER".into();
+        assert_eq!(watch_face_config_hash(&a), watch_face_config_hash(&b));
+    }
+}

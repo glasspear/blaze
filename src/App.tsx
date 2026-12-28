@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -47,7 +47,12 @@ import { GearView } from "./components/GearView";
 import { RouteMap } from "./components/RouteMap";
 import { RoutesView } from "./components/RoutesView";
 import { RoutineBuilder } from "./components/RoutineBuilder";
-import { RunProfileDesigner } from "./components/RunProfileDesigner";
+const RunProfileDesigner = lazy(() =>
+  import("./components/RunProfileDesigner").then((m) => ({ default: m.RunProfileDesigner }))
+);
+const WatchFaceDesigner = lazy(() =>
+  import("./components/WatchFaceDesigner").then((m) => ({ default: m.WatchFaceDesigner }))
+);
 import { WeatherWearView } from "./components/WeatherWearView";
 import { WellnessView } from "./components/WellnessView";
 import { WorkoutBuilder } from "./components/WorkoutBuilder";
@@ -174,7 +179,9 @@ export default function App() {
   const [view, setView] = useState<View>("dashboard");
   const [planSubTab, setPlanSubTab] = useState<"workouts" | "routes" | "routines" | "weather" | "create">("workouts");
   const [plugins, setPlugins] = useState<PluginState[]>([]);
-  const [watchSubTab, setWatchSubTab] = useState<"integrations" | "blaze_run" | "blaze_apps" | "devtools">("integrations");
+  const [watchSubTab, setWatchSubTab] = useState<
+    "integrations" | "blaze_run" | "blaze_sundial" | "blaze_apps" | "devtools"
+  >("integrations");
   const [devMode, setDevMode] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("blaze.devMode") === "true";
@@ -1481,6 +1488,9 @@ export default function App() {
                           if (item.kind === "run_profiles") {
                             setView("watch");
                             setWatchSubTab("blaze_run");
+                          } else if (item.kind === "watch_face") {
+                            setView("watch");
+                            setWatchSubTab("blaze_sundial");
                           } else {
                             setView("plan");
                             if (item.kind === "route") {
@@ -1723,6 +1733,18 @@ export default function App() {
                   }}
                 >
                   Blaze Run
+                </button>
+                <button
+                  type="button"
+                  className={`nav-btn nav-sub-btn ${
+                    view === "watch" && watchSubTab === "blaze_sundial" ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    setView("watch");
+                    setWatchSubTab("blaze_sundial");
+                  }}
+                >
+                  Blaze Sundial
                 </button>
                 <button
                   type="button"
@@ -3539,6 +3561,8 @@ export default function App() {
                     ? "Blaze Apps"
                     : watchSubTab === "blaze_run"
                     ? "Blaze Run"
+                    : watchSubTab === "blaze_sundial"
+                    ? "Blaze Sundial"
                     : watchSubTab === "devtools"
                     ? "Dev Tools"
                     : "App Integrations"}
@@ -3548,6 +3572,8 @@ export default function App() {
                     ? "Install and update Blaze watch apps over USB or BLE."
                     : watchSubTab === "blaze_run"
                     ? "Visual 240×240 data screen designer synced to Blaze Run via run_profiles.json."
+                    : watchSubTab === "blaze_sundial"
+                    ? "Watch Face Designer synced to Blaze Sundial via face.json."
                     : watchSubTab === "devtools"
                     ? "Serial console, RAM/stack monitor, and raw .uapp sideloading."
                     : "Data dashboards synced from your watch apps."}
@@ -3556,12 +3582,40 @@ export default function App() {
             </div>
 
             {watchSubTab === "blaze_run" && (
-              <RunProfileDesigner
-                units={settings.units}
-                watchConnected={watchConnected}
-                onPendingChanged={refreshPendingSync}
-                onToast={showToast}
-              />
+              <Suspense
+                fallback={
+                  <div className="card">
+                    <p className="muted" style={{ margin: 0 }}>
+                      Loading Blaze Run designer...
+                    </p>
+                  </div>
+                }
+              >
+                <RunProfileDesigner
+                  units={settings.units}
+                  watchConnected={watchConnected}
+                  onPendingChanged={refreshPendingSync}
+                  onToast={showToast}
+                />
+              </Suspense>
+            )}
+
+            {watchSubTab === "blaze_sundial" && (
+              <Suspense
+                fallback={
+                  <div className="card">
+                    <p className="muted" style={{ margin: 0 }}>
+                      Loading Blaze Sundial designer...
+                    </p>
+                  </div>
+                }
+              >
+                <WatchFaceDesigner
+                  watchConnected={watchConnected}
+                  onPendingChanged={refreshPendingSync}
+                  onToast={showToast}
+                />
+              </Suspense>
             )}
 
             {watchSubTab === "blaze_apps" && (

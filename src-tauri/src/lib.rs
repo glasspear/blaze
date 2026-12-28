@@ -1995,6 +1995,38 @@ fn sync_run_profiles_now(state: State<'_, AppState>) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn get_watch_face_config(
+    state: State<'_, AppState>,
+) -> Result<blaze_core::apps::WatchFaceConfig, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    Ok(store
+        .get_watch_face_config()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_else(blaze_core::apps::default_watch_face_config))
+}
+
+#[tauri::command]
+fn save_watch_face_config(
+    config: blaze_core::apps::WatchFaceConfig,
+    state: State<'_, AppState>,
+) -> Result<blaze_core::apps::WatchFaceConfig, String> {
+    let norm = blaze_core::apps::normalize_watch_face_config(&config);
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .save_watch_face_config(&norm)
+        .map_err(|e| e.to_string())?;
+    Ok(norm)
+}
+
+#[tauri::command]
+fn sync_watch_face_now(state: State<'_, AppState>) -> Result<bool, String> {
+    let transport = active_transport(&state)?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    blaze_core::apps::sync_watch_face_to_watch(&store, transport.as_ref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_pending_watch_sync(
     state: State<'_, AppState>,
 ) -> Result<blaze_core::archive::PendingSyncSummary, String> {
@@ -2396,6 +2428,9 @@ pub fn run() {
             get_run_profiles,
             save_run_profiles,
             sync_run_profiles_now,
+            get_watch_face_config,
+            save_watch_face_config,
+            sync_watch_face_now,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blaze");
