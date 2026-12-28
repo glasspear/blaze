@@ -30,6 +30,75 @@ const SOLAR_SCRUB_PRESETS: { label: string; hour: number; phase: SolarPhase }[] 
   { label: "Night", hour: 22, phase: "night" },
 ];
 
+function PeakMetricIconSvg({
+  metric,
+  x,
+  y,
+  color,
+}: {
+  metric: WatchFaceSlotMetric;
+  x: number;
+  y: number;
+  color: string;
+}) {
+  switch (metric) {
+    case "steps":
+      return (
+        <g transform={`translate(${x}, ${y})`} fill={color}>
+          <ellipse cx={5.5} cy={5} rx={2.3} ry={3.4} transform="rotate(-12 5.5 5)" />
+          <ellipse cx={5.5} cy={9.6} rx={1.6} ry={1.9} />
+          <ellipse cx={11} cy={7.5} rx={2.3} ry={3.4} transform="rotate(10 11 7.5)" />
+          <ellipse cx={10.8} cy={12} rx={1.6} ry={1.9} />
+        </g>
+      );
+    case "active_min":
+      return (
+        <g transform={`translate(${x}, ${y})`} fill="none" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+          <path d="M1 8.5 H4 L6.2 3.5 L8.8 12.5 L11.2 6.5 L12.6 8.5 H15" />
+        </g>
+      );
+    case "hr":
+      return (
+        <g transform={`translate(${x}, ${y})`} fill={color}>
+          <path d="M8 13.6 C8 13.6 2 9.8 2 5.6 C2 3.5 3.6 2 5.5 2 C6.7 2 7.6 2.6 8 3.4 C8.4 2.6 9.3 2 10.5 2 C12.4 2 14 3.5 14 5.6 C14 9.8 8 13.6 8 13.6 Z" />
+        </g>
+      );
+    case "date":
+      return (
+        <g transform={`translate(${x}, ${y})`} fill="none" stroke={color} strokeWidth={1.4}>
+          <rect x={2} y={3.2} width={12} height={10.8} rx={1.5} />
+          <line x1={2} y1={6.4} x2={14} y2={6.4} />
+          <line x1={5} y1={1.6} x2={5} y2={4.2} strokeLinecap="round" />
+          <line x1={11} y1={1.6} x2={11} y2={4.2} strokeLinecap="round" />
+        </g>
+      );
+    case "battery":
+      return (
+        <g transform={`translate(${x}, ${y})`}>
+          <rect x={1.5} y={4} width={11.5} height={8} rx={1.5} fill="none" stroke={color} strokeWidth={1.4} />
+          <rect x={3.2} y={5.8} width={6.2} height={4.4} rx={0.6} fill={color} />
+          <rect x={13.5} y={6.2} width={1.5} height={3.6} rx={0.5} fill={color} />
+        </g>
+      );
+    case "day_progress":
+      return (
+        <g transform={`translate(${x}, ${y})`} stroke={color} strokeWidth={1.5} strokeLinecap="round">
+          <circle cx={8} cy={8} r={3.2} fill={color} />
+          <line x1={8} y1={1.5} x2={8} y2={3.2} />
+          <line x1={8} y1={12.8} x2={8} y2={14.5} />
+          <line x1={1.5} y1={8} x2={3.2} y2={8} />
+          <line x1={12.8} y1={8} x2={14.5} y2={8} />
+          <line x1={3.4} y1={3.4} x2={4.6} y2={4.6} />
+          <line x1={11.4} y1={11.4} x2={12.6} y2={12.6} />
+          <line x1={12.6} y1={3.4} x2={11.4} y2={4.6} />
+          <line x1={4.6} y1={11.4} x2={3.4} y2={12.6} />
+        </g>
+      );
+    default:
+      return null;
+  }
+}
+
 interface WatchFaceDesignerProps {
   watchConnected: boolean;
   onToast: (kind: "ok" | "err", text: string) => void;
@@ -306,26 +375,38 @@ function WatchPreviewSvg({
               </text>
               {leftText && (
                 <>
-                  <circle cx={82} cy={138} r={4} fill={accent} />
-                  <text x={94} y={143} textAnchor="start" fill={fg} fontSize={14}>
+                  {(cfg.peak_icons ?? true) ? (
+                    <PeakMetricIconSvg metric={cfg.slots.left} x={64} y={130} color={accent} />
+                  ) : (
+                    <circle cx={72} cy={138} r={4} fill={accent} />
+                  )}
+                  <text x={90} y={143} textAnchor="start" fill={fg} fontSize={14}>
                     {leftText}
                   </text>
                 </>
               )}
-              <rect x={70} y={151} width={100} height={1} fill={track} />
+              <rect x={62} y={152} width={116} height={1} fill={track} />
               {botText && (
                 <>
-                  <circle cx={76} cy={167} r={4} fill={secondary} />
-                  <text x={88} y={172} textAnchor="start" fill={fg} fontSize={16} fontWeight={600}>
+                  {(cfg.peak_icons ?? true) ? (
+                    <PeakMetricIconSvg metric={cfg.slots.bottom} x={64} y={160} color={secondary} />
+                  ) : (
+                    <circle cx={72} cy={168} r={4} fill={secondary} />
+                  )}
+                  <text x={90} y={173} textAnchor="start" fill={fg} fontSize={16} fontWeight={600}>
                     {botText}
                   </text>
                 </>
               )}
-              <rect x={70} y={181} width={100} height={1} fill={track} />
+              <rect x={62} y={183} width={116} height={1} fill={track} />
               {rightText && (
                 <>
-                  <circle cx={76} cy={196} r={4} fill={accent} />
-                  <text x={88} y={201} textAnchor="start" fill={fg} fontSize={14}>
+                  {(cfg.peak_icons ?? true) ? (
+                    <PeakMetricIconSvg metric={cfg.slots.right} x={64} y={190} color={accent} />
+                  ) : (
+                    <circle cx={72} cy={198} r={4} fill={accent} />
+                  )}
+                  <text x={90} y={203} textAnchor="start" fill={fg} fontSize={14}>
                     {rightText}
                   </text>
                 </>
@@ -658,6 +739,18 @@ export function WatchFaceDesigner({
               />
               Auto day/night (07:00-19:00)
             </label>
+            {cfg.style === "peak" && (
+              <label className="row" style={{ gap: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={cfg.peak_icons ?? true}
+                  onChange={(e) =>
+                    setCfg((prev) => ({ ...prev, peak_icons: e.target.checked }))
+                  }
+                />
+                Peak metric icons
+              </label>
+            )}
             <label className="row" style={{ gap: 6 }}>
               <input
                 type="checkbox"
@@ -702,13 +795,21 @@ export function WatchFaceDesigner({
           }}
         >
           {(
-            [
-              ["top", "Top"],
-              ["left", "Left"],
-              ["right", "Right"],
-              ["bottom", "Bottom (accent)"],
-              ["sub", "Footer"],
-            ] as [keyof WatchFaceSlots, string][]
+            (cfg.style === "peak"
+              ? [
+                  ["top", "Date / Header"],
+                  ["left", "Row 1 (top)"],
+                  ["bottom", "Row 2 (middle)"],
+                  ["right", "Row 3 (bottom)"],
+                  ["sub", "Battery bar"],
+                ]
+              : [
+                  ["top", "Top"],
+                  ["left", "Left"],
+                  ["right", "Right"],
+                  ["bottom", "Bottom (accent)"],
+                  ["sub", "Footer"],
+                ]) as [keyof WatchFaceSlots, string][]
           ).map(([key, label]) => (
             <div className="field" key={key}>
               <label>{label}</label>

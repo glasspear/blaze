@@ -24,6 +24,7 @@ export interface WatchFaceConfig {
   light_theme: boolean;
   solar_palette?: boolean;
   auto_theme?: boolean;
+  peak_icons?: boolean;
   accent: WatchFaceAccent;
   show_step_arc: boolean;
   show_activity_arc: boolean;
@@ -69,6 +70,7 @@ export const DEFAULT_WATCH_FACE: WatchFaceConfig = {
   light_theme: false,
   solar_palette: false,
   auto_theme: false,
+  peak_icons: true,
   accent: "amber",
   show_step_arc: true,
   show_activity_arc: true,
@@ -97,6 +99,7 @@ export const WATCH_FACE_PRESETS: { id: string; label: string; config: WatchFaceC
       light_theme: false,
       solar_palette: true,
       auto_theme: false,
+      peak_icons: true,
       accent: "teal",
       slots: {
         top: "date",
@@ -224,6 +227,7 @@ export function matchingPresetId(cfg: WatchFaceConfig): string | null {
       cfg.light_theme === c.light_theme &&
       Boolean(cfg.solar_palette) === Boolean(c.solar_palette) &&
       Boolean(cfg.auto_theme) === Boolean(c.auto_theme) &&
+      (cfg.peak_icons ?? true) === (c.peak_icons ?? true) &&
       cfg.accent === c.accent &&
       cfg.show_step_arc === c.show_step_arc &&
       cfg.show_activity_arc === c.show_activity_arc &&

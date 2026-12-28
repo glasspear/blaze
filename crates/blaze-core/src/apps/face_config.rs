@@ -55,6 +55,8 @@ pub struct WatchFaceConfig {
     pub solar_palette: bool,
     #[serde(default)]
     pub auto_theme: bool,
+    #[serde(default = "default_true")]
+    pub peak_icons: bool,
     pub accent: String,
     pub show_step_arc: bool,
     pub show_activity_arc: bool,
@@ -71,6 +73,10 @@ fn default_schema_version() -> u32 {
     1
 }
 
+fn default_true() -> bool {
+    true
+}
+
 pub fn default_watch_face_config() -> WatchFaceConfig {
     WatchFaceConfig {
         schema_version: 1,
@@ -78,6 +84,7 @@ pub fn default_watch_face_config() -> WatchFaceConfig {
         light_theme: false,
         solar_palette: false,
         auto_theme: false,
+        peak_icons: true,
         accent: "amber".into(),
         show_step_arc: true,
         show_activity_arc: true,
@@ -106,6 +113,7 @@ pub fn normalize_watch_face_config(input: &WatchFaceConfig) -> WatchFaceConfig {
         light_theme: input.light_theme,
         solar_palette: input.solar_palette,
         auto_theme: input.auto_theme,
+        peak_icons: input.peak_icons,
         accent: normalize_enum(&input.accent, ALLOWED_ACCENTS, "amber"),
         show_step_arc: input.show_step_arc,
         show_activity_arc: input.show_activity_arc,
@@ -184,6 +192,7 @@ mod tests {
             light_theme: true,
             solar_palette: true,
             auto_theme: false,
+            peak_icons: false,
             accent: "purple".into(),
             show_step_arc: false,
             show_activity_arc: true,
@@ -226,9 +235,11 @@ mod tests {
         cfg.style = "PEAK".into();
         cfg.solar_palette = true;
         cfg.auto_theme = true;
+        cfg.peak_icons = false;
         let norm = normalize_watch_face_config(&cfg);
         assert_eq!(norm.style, "peak");
         assert!(norm.solar_palette);
         assert!(norm.auto_theme);
+        assert!(!norm.peak_icons);
     }
 }

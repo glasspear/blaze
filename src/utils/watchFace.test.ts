@@ -39,6 +39,7 @@ describe("watchFace helpers", () => {
   it("matches active preset id and returns null for custom tweaks", () => {
     expect(matchingPresetId(DEFAULT_WATCH_FACE)).toBe("alpine");
     expect(matchingPresetId(WATCH_FACE_PRESETS[1].config)).toBe("peak");
+    expect(matchingPresetId({ ...WATCH_FACE_PRESETS[1].config, peak_icons: false })).toBeNull();
     expect(matchingPresetId(WATCH_FACE_PRESETS[3].config)).toBe("trail");
     expect(matchingPresetId({ ...DEFAULT_WATCH_FACE, accent: "green" })).toBeNull();
   });
