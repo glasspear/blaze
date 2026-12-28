@@ -500,7 +500,7 @@ export function WellnessView({
               <strong style={{ fontSize: 14 }}>4-Step Android Automation Guide</strong>
               <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.6 }} className="muted">
                 <li>
-                  On Android, open <strong>Settings → Health Connect → Manage data → Backup &amp; restore → Scheduled export</strong>.
+                  On Android, open <strong>Settings → Security &amp; privacy → Privacy controls → Health Connect → Manage data → Backup &amp; restore → Schedule export</strong>.
                 </li>
                 <li>
                   Enable <strong>Daily</strong> export and choose a cloud-synced folder (Google Drive, Syncthing, or OneDrive).

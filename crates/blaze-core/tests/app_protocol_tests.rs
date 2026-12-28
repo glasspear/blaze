@@ -240,7 +240,10 @@ fn auto_discovers_builtin_indoor_ride_manifest_and_syncs_routines() {
     assert_eq!(rb.max_routines, 8);
     assert!(rb.allow_repeat_blocks);
     assert_eq!(rb.output_format, "routines_v1");
-    assert_eq!(rb.step_fields, vec!["duration_s".to_string(), "hr_zone".to_string()]);
+    assert_eq!(
+        rb.step_fields,
+        vec!["duration_s".to_string(), "hr_zone".to_string()]
+    );
     assert!(ir_dir.join("blaze_manifest.json").exists());
 
     let routine = SavedAppRoutine {

@@ -417,7 +417,9 @@ mod tests {
         assert_eq!(val["version"], 1);
         assert_eq!(val["routines"][0]["nodes"][0]["kind"], "repeat_block");
         assert_eq!(val["routines"][0]["nodes"][0]["rounds"], 3);
-        assert!(val["routines"][0]["nodes"][0]["steps"][0].get("hr_zone").is_none());
+        assert!(val["routines"][0]["nodes"][0]["steps"][0]
+            .get("hr_zone")
+            .is_none());
     }
 
     #[test]

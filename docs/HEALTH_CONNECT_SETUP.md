@@ -14,7 +14,7 @@ Android Health Connect stores data strictly on-device with no cloud OAuth API. B
 
 ## 1. Automate Daily Android Health Connect Exports
 
-1. On your Android phone, open **Settings → Health Connect → Manage data → Backup & restore → Scheduled export**.
+1. On your Android phone, open **Settings → Security & privacy → Privacy controls → Health Connect → Manage data → Backup & restore → Schedule export**.
 2. Turn on **Scheduled export** and set the frequency to **Daily**.
 3. Choose a folder that syncs to your computer:
    - **Google Drive** (with Google Drive for Desktop mirroring that folder locally), **or**
