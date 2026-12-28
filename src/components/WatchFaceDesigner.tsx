@@ -355,7 +355,7 @@ function WatchPreviewSvg({
           {/* Peak stacked layout */}
           {isPeak && (
             <>
-              {cfg.slots.sub === "battery" &&
+              {cfg.slots.sub === "battery" ? (
                 [0, 1, 2, 3].map((idx) => (
                   <rect
                     key={idx}
@@ -366,7 +366,15 @@ function WatchPreviewSvg({
                     rx={2}
                     fill={idx < 3 ? "#00C000" : track}
                   />
-                ))}
+                ))
+              ) : (
+                cfg.slots.sub !== "none" &&
+                subText && (
+                  <text x={120} y={28} textAnchor="middle" fill={muted} fontSize={12}>
+                    {subText}
+                  </text>
+                )
+              )}
               <text x={120} y={50} textAnchor="middle" fill={muted} fontSize={14} fontWeight={500}>
                 {topText}
               </text>
@@ -801,7 +809,7 @@ export function WatchFaceDesigner({
                   ["left", "Row 1 (top)"],
                   ["bottom", "Row 2 (middle)"],
                   ["right", "Row 3 (bottom)"],
-                  ["sub", "Battery bar"],
+                  ["sub", "Top badge (Battery = bar)"],
                 ]
               : [
                   ["top", "Top"],
