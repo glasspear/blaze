@@ -26,7 +26,7 @@ use crate::plugins::{PluginManifest, PluginSettingField};
 use crate::providers::intervals::DEFAULT_INTERVALS_BASE_URL;
 
 pub const HEALTH_CONNECT_PLUGIN_ID: &str = "health-connect";
-const MAX_ZIP_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ZIP_ENTRY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_CSV_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn health_connect_manifest() -> PluginManifest {
@@ -41,7 +41,7 @@ pub fn health_connect_manifest() -> PluginManifest {
         runtime: "builtin".into(),
         entrypoint: vec![],
         capabilities: vec!["importer".into(), "dashboard".into()],
-        file_extensions: vec!["zip".into(), "csv".into()],
+        file_extensions: vec!["zip".into(), "db".into(), "csv".into()],
         settings: vec![
             PluginSettingField {
                 id: "watched_folder".into(),
@@ -144,6 +144,7 @@ pub fn import_wellness_path(path: &Path) -> Result<(Vec<WellnessDay>, WellnessIm
         .unwrap_or_default();
     match ext.as_str() {
         "zip" => import_wellness_zip(path),
+        "db" => import_health_connect_sqlite(path),
         "csv" => {
             let text = fs::read_to_string(path)?;
             let name = path
@@ -167,7 +168,7 @@ pub fn import_wellness_path(path: &Path) -> Result<(Vec<WellnessDay>, WellnessIm
             ))
         }
         other => Err(BlazeError::InvalidPath(format!(
-            "Unsupported wellness import format '.{other}'. Expected .zip, .csv, or folder."
+            "Unsupported wellness import format '.{other}'. Expected .zip, .db, .csv, or folder."
         ))),
     }
 }
@@ -186,7 +187,7 @@ pub fn scan_watched_folder(folder: &Path, last_marker: &str) -> Option<(PathBuf,
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
-        if ext != "zip" && ext != "csv" {
+        if ext != "zip" && ext != "db" && ext != "csv" {
             continue;
         }
         let meta = entry.metadata().ok()?;
@@ -353,7 +354,7 @@ fn import_wellness_zip(path: &Path) -> Result<(Vec<WellnessDay>, WellnessImportR
             .map_err(|e| BlazeError::InvalidPath(format!("Failed to read ZIP entry: {e}")))?;
         if entry.size() > MAX_ZIP_ENTRY_BYTES {
             return Err(BlazeError::InvalidPath(
-                "Health Connect SQLite DB exceeds 256 MB safety limit".into(),
+                "Health Connect SQLite DB exceeds 4 GB safety limit".into(),
             ));
         }
         let tmp_path = std::env::temp_dir().join(format!("blaze_hc_{}.db", uuid::Uuid::new_v4()));
@@ -363,7 +364,7 @@ fn import_wellness_zip(path: &Path) -> Result<(Vec<WellnessDay>, WellnessImportR
         drop(out);
         if fs::metadata(&guard.0)?.len() > MAX_ZIP_ENTRY_BYTES {
             return Err(BlazeError::InvalidPath(
-                "Health Connect SQLite DB exceeded 256 MB safety limit".into(),
+                "Health Connect SQLite DB exceeded 4 GB safety limit".into(),
             ));
         }
         return import_health_connect_sqlite(&guard.0);
@@ -892,7 +893,10 @@ fn parse_csv_into(
 fn import_health_connect_sqlite(
     db_path: &Path,
 ) -> Result<(Vec<WellnessDay>, WellnessImportReport)> {
-    let conn = Connection::open(db_path)?;
+    let conn = Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
     let mut tables = HashSet::new();
     {
         let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;

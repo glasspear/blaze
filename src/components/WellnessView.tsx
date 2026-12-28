@@ -178,7 +178,7 @@ export function WellnessView({
     const selected = await open({
       multiple: false,
       filters: [
-        { name: "Wellness Exports (ZIP / CSV)", extensions: ["zip", "csv"] },
+        { name: "Wellness Exports (ZIP / DB / CSV)", extensions: ["zip", "db", "csv"] },
       ],
     });
     if (!selected || Array.isArray(selected)) return;
