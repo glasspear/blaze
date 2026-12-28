@@ -12,7 +12,7 @@ use crate::transport::WatchTransport;
 pub const WATCH_FACE_WATCH_PATH: &str = "/Apps/SharedData/face.json";
 pub const MAX_FACE_JSON_BYTES: usize = 2048;
 
-pub const ALLOWED_STYLES: &[&str] = &["sundial", "minimal", "trail", "analog"];
+pub const ALLOWED_STYLES: &[&str] = &["sundial", "peak", "minimal", "trail", "analog"];
 pub const ALLOWED_ACCENTS: &[&str] = &["amber", "teal", "cyan", "green", "red", "white"];
 pub const ALLOWED_SLOTS: &[&str] = &[
     "none",
@@ -51,6 +51,10 @@ pub struct WatchFaceConfig {
     pub schema_version: u32,
     pub style: String,
     pub light_theme: bool,
+    #[serde(default)]
+    pub solar_palette: bool,
+    #[serde(default)]
+    pub auto_theme: bool,
     pub accent: String,
     pub show_step_arc: bool,
     pub show_activity_arc: bool,
@@ -72,6 +76,8 @@ pub fn default_watch_face_config() -> WatchFaceConfig {
         schema_version: 1,
         style: "sundial".into(),
         light_theme: false,
+        solar_palette: false,
+        auto_theme: false,
         accent: "amber".into(),
         show_step_arc: true,
         show_activity_arc: true,
@@ -98,6 +104,8 @@ pub fn normalize_watch_face_config(input: &WatchFaceConfig) -> WatchFaceConfig {
         schema_version: 1,
         style: normalize_enum(&input.style, ALLOWED_STYLES, "sundial"),
         light_theme: input.light_theme,
+        solar_palette: input.solar_palette,
+        auto_theme: input.auto_theme,
         accent: normalize_enum(&input.accent, ALLOWED_ACCENTS, "amber"),
         show_step_arc: input.show_step_arc,
         show_activity_arc: input.show_activity_arc,
@@ -174,6 +182,8 @@ mod tests {
             schema_version: 9,
             style: "UNKNOWN".into(),
             light_theme: true,
+            solar_palette: true,
+            auto_theme: false,
             accent: "purple".into(),
             show_step_arc: false,
             show_activity_arc: true,
@@ -208,5 +218,17 @@ mod tests {
         b.style = "SUNDIAL".into();
         b.accent = "AMBER".into();
         assert_eq!(watch_face_config_hash(&a), watch_face_config_hash(&b));
+    }
+
+    #[test]
+    fn accepts_peak_style_and_solar_flags() {
+        let mut cfg = default_watch_face_config();
+        cfg.style = "PEAK".into();
+        cfg.solar_palette = true;
+        cfg.auto_theme = true;
+        let norm = normalize_watch_face_config(&cfg);
+        assert_eq!(norm.style, "peak");
+        assert!(norm.solar_palette);
+        assert!(norm.auto_theme);
     }
 }

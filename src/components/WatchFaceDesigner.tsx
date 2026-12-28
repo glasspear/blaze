@@ -4,19 +4,31 @@ import { Bell, HeartPulse, Save, Upload } from "lucide-react";
 import {
   clampHour,
   DEFAULT_WATCH_FACE,
+  effectiveLightTheme,
   matchingPresetId,
   MIP_ACCENT_HEX,
   playCuckooPreview,
   slotSampleText,
+  solarPaletteForHour,
+  solarPhaseForHour,
   usesHeartRateSlot,
   WATCH_FACE_PRESETS,
   WATCH_FACE_SLOTS,
   WATCH_FACE_STYLES,
+  type SolarPhase,
   type WatchFaceAccent,
   type WatchFaceConfig,
   type WatchFaceSlotMetric,
   type WatchFaceSlots,
 } from "../utils/watchFace";
+
+const SOLAR_SCRUB_PRESETS: { label: string; hour: number; phase: SolarPhase }[] = [
+  { label: "Dawn", hour: 6, phase: "dawn" },
+  { label: "Morning", hour: 10, phase: "morning" },
+  { label: "Midday", hour: 13, phase: "midday" },
+  { label: "Sunset", hour: 18, phase: "sunset" },
+  { label: "Night", hour: 22, phase: "night" },
+];
 
 interface WatchFaceDesignerProps {
   watchConnected: boolean;
@@ -26,26 +38,34 @@ interface WatchFaceDesignerProps {
 
 function WatchPreviewSvg({
   cfg,
+  previewHour,
+  onPreviewHourChange,
   onDialTap,
   onToggleChime,
 }: {
   cfg: WatchFaceConfig;
+  previewHour: number;
+  onPreviewHourChange: (hour: number) => void;
   onDialTap: () => void;
   onToggleChime: () => void;
 }) {
-  const light = cfg.light_theme;
+  const light = effectiveLightTheme(cfg, previewHour);
   const bg = light ? "#C0C0C0" : "#000000";
   const fg = light ? "#000000" : "#C0C0C0";
   const muted = light ? "#404040" : "#808080";
   const track = light ? "#808080" : "#404040";
-  const teal = light ? "#004040" : "#008080";
-  const accent = light ? MIP_ACCENT_HEX[cfg.accent].light : MIP_ACCENT_HEX[cfg.accent].dark;
+  const baseAccent = light ? MIP_ACCENT_HEX[cfg.accent].light : MIP_ACCENT_HEX[cfg.accent].dark;
+  const solarPal = cfg.solar_palette ? solarPaletteForHour(previewHour, light) : null;
+  const accent = solarPal ? solarPal.primary : baseAccent;
+  const secondary = solarPal ? solarPal.secondary : light ? "#004040" : "#008080";
 
   const isSundial = cfg.style === "sundial";
+  const isPeak = cfg.style === "peak";
   const isMinimal = cfg.style === "minimal";
   const isTrail = cfg.style === "trail";
   const isAnalog = cfg.style === "analog";
   const showArcs = !isMinimal;
+  const arcWidth = isPeak ? 9 : 5;
 
   const topText = slotSampleText(cfg.slots.top, cfg.hr_enabled);
   const leftText = slotSampleText(cfg.slots.left, cfg.hr_enabled);
@@ -56,8 +76,14 @@ function WatchPreviewSvg({
       ? "CUCKOO"
       : slotSampleText(cfg.slots.sub, cfg.hr_enabled);
 
-  // Sun position for preview (10:09 AM on 06:00..20:00 solar arc)
-  const sunDeg = 202 + ((10.15 - 6) / 14) * 136;
+  const hhStr = String(previewHour).padStart(2, "0");
+  const timeText = `${hhStr}:09`;
+  const peakTimeText = `${hhStr}09`;
+  const activePhase = solarPhaseForHour(previewHour);
+
+  // Sun position for preview on 06:00..20:00 solar arc
+  const tSun = Math.max(0, Math.min(1, (previewHour + 9 / 60 - 6) / 14));
+  const sunDeg = 202 + tSun * 136;
   const sunRad = (sunDeg * Math.PI) / 180;
   const sunX = 120 + 97.5 * Math.cos(sunRad);
   const sunY = 120 + 97.5 * Math.sin(sunRad);
@@ -77,8 +103,8 @@ function WatchPreviewSvg({
     };
   });
 
-  // Analog hands at 10:09
-  const hAngle = (10 + 9 / 60) * (Math.PI / 6) - Math.PI / 2;
+  // Analog hands at previewHour:09
+  const hAngle = ((previewHour % 12) + 9 / 60) * (Math.PI / 6) - Math.PI / 2;
   const mAngle = (9 / 60) * (2 * Math.PI) - Math.PI / 2;
 
   return (
@@ -121,14 +147,14 @@ function WatchPreviewSvg({
                 d="M 48 197 A 110 110 0 0 1 48 43"
                 fill="none"
                 stroke={track}
-                strokeWidth={5}
+                strokeWidth={arcWidth}
                 strokeLinecap="round"
               />
               <path
                 d="M 48 197 A 110 110 0 0 1 22 92"
                 fill="none"
                 stroke={accent}
-                strokeWidth={5}
+                strokeWidth={arcWidth}
                 strokeLinecap="round"
               />
             </>
@@ -141,14 +167,14 @@ function WatchPreviewSvg({
                 d="M 192 43 A 110 110 0 0 1 192 197"
                 fill="none"
                 stroke={track}
-                strokeWidth={5}
+                strokeWidth={arcWidth}
                 strokeLinecap="round"
               />
               <path
                 d="M 192 43 A 110 110 0 0 1 224 128"
                 fill="none"
-                stroke={teal}
-                strokeWidth={5}
+                stroke={secondary}
+                strokeWidth={arcWidth}
                 strokeLinecap="round"
               />
             </>
@@ -237,7 +263,7 @@ function WatchPreviewSvg({
               </text>
               <rect x={52} y={68} width={136} height={1} fill={track} />
               <text x={120} y={122} textAnchor="middle" fill={fg} fontSize={50} fontWeight={600}>
-                10:09
+                {timeText}
               </text>
               <rect x={40} y={136} width={160} height={1} fill={track} />
               <text x={72} y={160} textAnchor="middle" fill={fg} fontSize={14}>
@@ -257,6 +283,56 @@ function WatchPreviewSvg({
             </>
           )}
 
+          {/* Peak stacked layout */}
+          {isPeak && (
+            <>
+              {cfg.slots.sub === "battery" &&
+                [0, 1, 2, 3].map((idx) => (
+                  <rect
+                    key={idx}
+                    x={98 + idx * 12}
+                    y={18}
+                    width={9}
+                    height={12}
+                    rx={2}
+                    fill={idx < 3 ? "#00C000" : track}
+                  />
+                ))}
+              <text x={120} y={50} textAnchor="middle" fill={muted} fontSize={14} fontWeight={500}>
+                {topText}
+              </text>
+              <text x={120} y={108} textAnchor="middle" fill={fg} fontSize={54} fontWeight={700} letterSpacing={2}>
+                {peakTimeText}
+              </text>
+              {leftText && (
+                <>
+                  <circle cx={82} cy={138} r={4} fill={accent} />
+                  <text x={94} y={143} textAnchor="start" fill={fg} fontSize={14}>
+                    {leftText}
+                  </text>
+                </>
+              )}
+              <rect x={70} y={151} width={100} height={1} fill={track} />
+              {botText && (
+                <>
+                  <circle cx={76} cy={167} r={4} fill={secondary} />
+                  <text x={88} y={172} textAnchor="start" fill={fg} fontSize={16} fontWeight={600}>
+                    {botText}
+                  </text>
+                </>
+              )}
+              <rect x={70} y={181} width={100} height={1} fill={track} />
+              {rightText && (
+                <>
+                  <circle cx={76} cy={196} r={4} fill={accent} />
+                  <text x={88} y={201} textAnchor="start" fill={fg} fontSize={14}>
+                    {rightText}
+                  </text>
+                </>
+              )}
+            </>
+          )}
+
           {/* Minimal digital layout */}
           {isMinimal && (
             <>
@@ -264,7 +340,7 @@ function WatchPreviewSvg({
                 {topText}
               </text>
               <text x={120} y={132} textAnchor="middle" fill={fg} fontSize={52} fontWeight={600}>
-                10:09
+                {timeText}
               </text>
               <text x={120} y={178} textAnchor="middle" fill={accent} fontSize={18} fontWeight={600}>
                 {botText}
@@ -280,7 +356,7 @@ function WatchPreviewSvg({
               </text>
               <rect x={38} y={62} width={164} height={2} fill={accent} />
               <text x={120} y={122} textAnchor="middle" fill={fg} fontSize={50} fontWeight={600}>
-                10:09
+                {timeText}
               </text>
               <rect x={32} y={136} width={176} height={2} fill={accent} />
               <text x={54} y={166} textAnchor="middle" fill={fg} fontSize={13}>
@@ -303,8 +379,9 @@ function WatchPreviewSvg({
       </div>
       <div className="row" style={{ gap: 8, alignItems: "center" }}>
         <span className="muted" style={{ fontSize: 12 }}>
-          240×240 ABGR2222 preview · {cfg.light_theme ? "Daylight" : "Dark"} ·{" "}
-          {usesHeartRateSlot(cfg) ? "HR active" : "HR off (battery saver)"}
+          240×240 preview · {light ? "Daylight" : "Dark"} ·{" "}
+          {cfg.solar_palette ? `${activePhase} palette` : "fixed accent"} ·{" "}
+          {usesHeartRateSlot(cfg) ? "HR active" : "HR off"}
         </span>
         <button
           type="button"
@@ -325,6 +402,39 @@ function WatchPreviewSvg({
           <Bell size={13} />
         </button>
       </div>
+      <div style={{ width: 256, display: "flex", flexDirection: "column", gap: 6 }}>
+        <div className="row" style={{ gap: 4, justifyContent: "space-between" }}>
+          {SOLAR_SCRUB_PRESETS.map((p) => (
+            <button
+              key={p.phase}
+              type="button"
+              className={`btn ghost ${activePhase === p.phase ? "active" : ""}`}
+              style={{
+                fontSize: 10,
+                padding: "2px 6px",
+                borderColor: activePhase === p.phase ? "var(--accent)" : "transparent",
+              }}
+              onClick={() => onPreviewHourChange(p.hour)}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div className="row" style={{ gap: 8, alignItems: "center" }}>
+          <input
+            type="range"
+            min={0}
+            max={23}
+            value={previewHour}
+            aria-label="Preview hour"
+            onChange={(e) => onPreviewHourChange(Number(e.target.value))}
+            style={{ flex: 1 }}
+          />
+          <span className="muted" style={{ fontSize: 11, minWidth: 36, textAlign: "right" }}>
+            {hhStr}:09
+          </span>
+        </div>
+      </div>
     </div>
   );
 }
@@ -335,6 +445,7 @@ export function WatchFaceDesigner({
   onPendingChanged,
 }: WatchFaceDesignerProps) {
   const [cfg, setCfg] = useState<WatchFaceConfig>(DEFAULT_WATCH_FACE);
+  const [previewHour, setPreviewHour] = useState(10);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -415,6 +526,8 @@ export function WatchFaceDesigner({
       <div className="card" style={{ display: "flex", flexWrap: "wrap", gap: 24, alignItems: "flex-start" }}>
         <WatchPreviewSvg
           cfg={cfg}
+          previewHour={previewHour}
+          onPreviewHourChange={setPreviewHour}
           onDialTap={handleDialTap}
           onToggleChime={() => setChimeUnlocked((v) => !v)}
         />
@@ -524,6 +637,26 @@ export function WatchFaceDesigner({
                 }
               />
               Active min arc
+            </label>
+            <label className="row" style={{ gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(cfg.solar_palette)}
+                onChange={(e) =>
+                  setCfg((prev) => ({ ...prev, solar_palette: e.target.checked }))
+                }
+              />
+              Time-of-day colors
+            </label>
+            <label className="row" style={{ gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(cfg.auto_theme)}
+                onChange={(e) =>
+                  setCfg((prev) => ({ ...prev, auto_theme: e.target.checked }))
+                }
+              />
+              Auto day/night (07:00-19:00)
             </label>
             <label className="row" style={{ gap: 6 }}>
               <input

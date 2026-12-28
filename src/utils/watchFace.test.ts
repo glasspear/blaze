@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   clampHour,
   DEFAULT_WATCH_FACE,
+  effectiveLightTheme,
   matchingPresetId,
   slotSampleText,
+  solarPaletteForHour,
+  solarPhaseForHour,
   usesHeartRateSlot,
   WATCH_FACE_PRESETS,
 } from "./watchFace";
@@ -35,7 +38,25 @@ describe("watchFace helpers", () => {
 
   it("matches active preset id and returns null for custom tweaks", () => {
     expect(matchingPresetId(DEFAULT_WATCH_FACE)).toBe("alpine");
-    expect(matchingPresetId(WATCH_FACE_PRESETS[2].config)).toBe("trail");
+    expect(matchingPresetId(WATCH_FACE_PRESETS[1].config)).toBe("peak");
+    expect(matchingPresetId(WATCH_FACE_PRESETS[3].config)).toBe("trail");
     expect(matchingPresetId({ ...DEFAULT_WATCH_FACE, accent: "green" })).toBeNull();
+  });
+
+  it("maps hours to solar phases and auto day/night theme", () => {
+    expect(solarPhaseForHour(6)).toBe("dawn");
+    expect(solarPhaseForHour(10)).toBe("morning");
+    expect(solarPhaseForHour(14)).toBe("midday");
+    expect(solarPhaseForHour(18)).toBe("sunset");
+    expect(solarPhaseForHour(22)).toBe("night");
+
+    const dawn = solarPaletteForHour(6, false);
+    const midday = solarPaletteForHour(14, false);
+    expect(dawn.primary).not.toBe(midday.primary);
+
+    const autoCfg = { ...DEFAULT_WATCH_FACE, auto_theme: true, light_theme: false };
+    expect(effectiveLightTheme(autoCfg, 6)).toBe(false);
+    expect(effectiveLightTheme(autoCfg, 10)).toBe(true);
+    expect(effectiveLightTheme(autoCfg, 20)).toBe(false);
   });
 });

@@ -1,5 +1,6 @@
-export type WatchFaceStyle = "sundial" | "minimal" | "trail" | "analog";
+export type WatchFaceStyle = "sundial" | "peak" | "minimal" | "trail" | "analog";
 export type WatchFaceAccent = "amber" | "teal" | "cyan" | "green" | "red" | "white";
+export type SolarPhase = "dawn" | "morning" | "midday" | "sunset" | "night";
 export type WatchFaceSlotMetric =
   | "none"
   | "date"
@@ -21,6 +22,8 @@ export interface WatchFaceConfig {
   schema_version: number;
   style: WatchFaceStyle;
   light_theme: boolean;
+  solar_palette?: boolean;
+  auto_theme?: boolean;
   accent: WatchFaceAccent;
   show_step_arc: boolean;
   show_activity_arc: boolean;
@@ -34,6 +37,7 @@ export interface WatchFaceConfig {
 
 export const WATCH_FACE_STYLES: { id: WatchFaceStyle; label: string; desc: string }[] = [
   { id: "sundial", label: "Sundial", desc: "Solar arc + horizon rules" },
+  { id: "peak", label: "Peak", desc: "4-segment battery + stacked telemetry" },
   { id: "minimal", label: "Minimal", desc: "Time + two quiet slots" },
   { id: "trail", label: "Trail", desc: "Athletic 3-column telemetry" },
   { id: "analog", label: "Analog", desc: "12-hour dial + hands" },
@@ -63,6 +67,8 @@ export const DEFAULT_WATCH_FACE: WatchFaceConfig = {
   schema_version: 1,
   style: "sundial",
   light_theme: false,
+  solar_palette: false,
+  auto_theme: false,
   accent: "amber",
   show_step_arc: true,
   show_activity_arc: true,
@@ -82,6 +88,25 @@ export const DEFAULT_WATCH_FACE: WatchFaceConfig = {
 
 export const WATCH_FACE_PRESETS: { id: string; label: string; config: WatchFaceConfig }[] = [
   { id: "alpine", label: "Alpine Sundial", config: DEFAULT_WATCH_FACE },
+  {
+    id: "peak",
+    label: "Peak Stacked",
+    config: {
+      ...DEFAULT_WATCH_FACE,
+      style: "peak",
+      light_theme: false,
+      solar_palette: true,
+      auto_theme: false,
+      accent: "teal",
+      slots: {
+        top: "date",
+        left: "steps",
+        right: "hr",
+        bottom: "active_min",
+        sub: "battery",
+      },
+    },
+  },
   {
     id: "paper",
     label: "Daylight Paper",
@@ -145,12 +170,60 @@ export function clampHour(val: number): number {
   return Math.max(0, Math.min(23, Math.round(val)));
 }
 
+export function solarPhaseForHour(hour: number): SolarPhase {
+  const h = clampHour(hour);
+  if (h >= 5 && h <= 7) return "dawn";
+  if (h >= 8 && h <= 11) return "morning";
+  if (h >= 12 && h <= 16) return "midday";
+  if (h >= 17 && h <= 19) return "sunset";
+  return "night";
+}
+
+export function solarPaletteForHour(
+  hour: number,
+  lightTheme: boolean
+): { primary: string; secondary: string } {
+  const phase = solarPhaseForHour(hour);
+  switch (phase) {
+    case "dawn":
+      return lightTheme
+        ? { primary: "#C00040", secondary: "#804000" }
+        : { primary: "#C04040", secondary: "#C08000" };
+    case "morning":
+      return lightTheme
+        ? { primary: "#804000", secondary: "#004040" }
+        : { primary: "#C08000", secondary: "#40C080" };
+    case "midday":
+      return lightTheme
+        ? { primary: "#0040C0", secondary: "#004040" }
+        : { primary: "#0080C0", secondary: "#00C080" };
+    case "sunset":
+      return lightTheme
+        ? { primary: "#C04000", secondary: "#800040" }
+        : { primary: "#C04000", secondary: "#C04080" };
+    case "night":
+      return lightTheme
+        ? { primary: "#400080", secondary: "#004080" }
+        : { primary: "#8080C0", secondary: "#4080C0" };
+  }
+}
+
+export function effectiveLightTheme(cfg: WatchFaceConfig, hour: number): boolean {
+  if (cfg.auto_theme) {
+    const h = clampHour(hour);
+    return h >= 7 && h < 19;
+  }
+  return cfg.light_theme;
+}
+
 export function matchingPresetId(cfg: WatchFaceConfig): string | null {
   for (const p of WATCH_FACE_PRESETS) {
     const c = p.config;
     if (
       cfg.style === c.style &&
       cfg.light_theme === c.light_theme &&
+      Boolean(cfg.solar_palette) === Boolean(c.solar_palette) &&
+      Boolean(cfg.auto_theme) === Boolean(c.auto_theme) &&
       cfg.accent === c.accent &&
       cfg.show_step_arc === c.show_step_arc &&
       cfg.show_activity_arc === c.show_activity_arc &&
