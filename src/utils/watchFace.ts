@@ -145,6 +145,27 @@ export function clampHour(val: number): number {
   return Math.max(0, Math.min(23, Math.round(val)));
 }
 
+export function matchingPresetId(cfg: WatchFaceConfig): string | null {
+  for (const p of WATCH_FACE_PRESETS) {
+    const c = p.config;
+    if (
+      cfg.style === c.style &&
+      cfg.light_theme === c.light_theme &&
+      cfg.accent === c.accent &&
+      cfg.show_step_arc === c.show_step_arc &&
+      cfg.show_activity_arc === c.show_activity_arc &&
+      cfg.slots.top === c.slots.top &&
+      cfg.slots.left === c.slots.left &&
+      cfg.slots.right === c.slots.right &&
+      cfg.slots.bottom === c.slots.bottom &&
+      cfg.slots.sub === c.slots.sub
+    ) {
+      return p.id;
+    }
+  }
+  return null;
+}
+
 export function slotSampleText(metric: WatchFaceSlotMetric, hrEnabled: boolean): string {
   if (metric === "hr" && !hrEnabled) return "-- BPM";
   return WATCH_FACE_SLOTS.find((s) => s.id === metric)?.sample ?? "";

@@ -4,6 +4,7 @@ import { Bell, HeartPulse, Save, Upload } from "lucide-react";
 import {
   clampHour,
   DEFAULT_WATCH_FACE,
+  matchingPresetId,
   MIP_ACCENT_HEX,
   playCuckooPreview,
   slotSampleText,
@@ -23,7 +24,15 @@ interface WatchFaceDesignerProps {
   onPendingChanged?: () => void;
 }
 
-function WatchPreviewSvg({ cfg }: { cfg: WatchFaceConfig }) {
+function WatchPreviewSvg({
+  cfg,
+  onDialTap,
+  onToggleChime,
+}: {
+  cfg: WatchFaceConfig;
+  onDialTap: () => void;
+  onToggleChime: () => void;
+}) {
   const light = cfg.light_theme;
   const bg = light ? "#C0C0C0" : "#000000";
   const fg = light ? "#000000" : "#C0C0C0";
@@ -82,6 +91,16 @@ function WatchPreviewSvg({ cfg }: { cfg: WatchFaceConfig }) {
       }}
     >
       <div
+        role="button"
+        tabIndex={0}
+        title="Knock 3 times..."
+        onClick={onDialTap}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onDialTap();
+          }
+        }}
         style={{
           width: 256,
           height: 256,
@@ -89,6 +108,7 @@ function WatchPreviewSvg({ cfg }: { cfg: WatchFaceConfig }) {
           padding: 8,
           background: "#1c2026",
           boxShadow: "0 10px 28px rgba(0,0,0,0.45)",
+          cursor: "pointer",
         }}
       >
         <svg viewBox="0 0 240 240" width={240} height={240} style={{ borderRadius: "50%", display: "block" }}>
@@ -281,10 +301,30 @@ function WatchPreviewSvg({ cfg }: { cfg: WatchFaceConfig }) {
           )}
         </svg>
       </div>
-      <span className="muted" style={{ fontSize: 12 }}>
-        240×240 ABGR2222 preview · {cfg.light_theme ? "Daylight" : "Dark"} ·{" "}
-        {usesHeartRateSlot(cfg) ? "HR active" : "HR off (battery saver)"}
-      </span>
+      <div className="row" style={{ gap: 8, alignItems: "center" }}>
+        <span className="muted" style={{ fontSize: 12 }}>
+          240×240 ABGR2222 preview · {cfg.light_theme ? "Daylight" : "Dark"} ·{" "}
+          {usesHeartRateSlot(cfg) ? "HR active" : "HR off (battery saver)"}
+        </span>
+        <button
+          type="button"
+          aria-label="Hourly Chime"
+          title="Hourly Chime"
+          onClick={onToggleChime}
+          style={{
+            background: "transparent",
+            border: "none",
+            padding: 2,
+            cursor: "pointer",
+            color: "var(--muted)",
+            opacity: cfg.cuckoo_chime ? 0.9 : 0.35,
+            display: "inline-flex",
+            alignItems: "center",
+          }}
+        >
+          <Bell size={13} />
+        </button>
+      </div>
     </div>
   );
 }
@@ -298,13 +338,34 @@ export function WatchFaceDesigner({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [chimeUnlocked, setChimeUnlocked] = useState(false);
+  const [dialTaps, setDialTaps] = useState(0);
 
   useEffect(() => {
     void invoke<WatchFaceConfig>("get_watch_face_config")
-      .then((loaded) => setCfg(loaded))
+      .then((loaded) => {
+        setCfg(loaded);
+        if (loaded.cuckoo_chime) setChimeUnlocked(true);
+      })
       .catch((err) => onToast("err", String(err)))
       .finally(() => setLoading(false));
   }, [onToast]);
+
+  const activePresetId = matchingPresetId(cfg);
+
+  const handleDialTap = () => {
+    const next = dialTaps + 1;
+    if (next >= 3) {
+      setDialTaps(0);
+      playCuckooPreview();
+      if (!chimeUnlocked) {
+        setChimeUnlocked(true);
+        onToast("ok", "Cuckoo! Hourly chime unlocked.");
+      }
+    } else {
+      setDialTaps(next);
+    }
+  };
 
   const updateSlot = (slot: keyof WatchFaceSlots, val: WatchFaceSlotMetric) => {
     setCfg((prev) => ({ ...prev, slots: { ...prev.slots, [slot]: val } }));
@@ -352,21 +413,34 @@ export function WatchFaceDesigner({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div className="card" style={{ display: "flex", flexWrap: "wrap", gap: 24, alignItems: "flex-start" }}>
-        <WatchPreviewSvg cfg={cfg} />
+        <WatchPreviewSvg
+          cfg={cfg}
+          onDialTap={handleDialTap}
+          onToggleChime={() => setChimeUnlocked((v) => !v)}
+        />
 
         <div style={{ flex: 1, minWidth: 280, display: "flex", flexDirection: "column", gap: 14 }}>
-          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-            {WATCH_FACE_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className="btn ghost"
-                style={{ fontSize: 12, padding: "4px 10px" }}
-                onClick={() => setCfg(p.config)}
-              >
-                {p.label}
-              </button>
-            ))}
+          <div className="field">
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <label style={{ margin: 0 }}>Preset</label>
+              {activePresetId === null && (
+                <span className="pill" style={{ fontSize: 11, padding: "1px 8px" }}>
+                  Custom
+                </span>
+              )}
+            </div>
+            <div className="tabs" style={{ flexWrap: "wrap" }}>
+              {WATCH_FACE_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`tab ${activePresetId === p.id ? "active" : ""}`}
+                  onClick={() => setCfg((prev) => ({ ...p.config, cuckoo_chime: prev.cuckoo_chime, cuckoo_vibrate: prev.cuckoo_vibrate, cuckoo_start_hour: prev.cuckoo_start_hour, cuckoo_end_hour: prev.cuckoo_end_hour }))}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="field">
@@ -481,7 +555,12 @@ export function WatchFaceDesigner({
       </div>
 
       <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <h3 style={{ margin: 0 }}>Complication Slots</h3>
+        <div>
+          <h3 style={{ margin: 0 }}>Data Fields</h3>
+          <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+            Choose what appears in each spot on the watch face.
+          </p>
+        </div>
         <div
           style={{
             display: "grid",
@@ -495,7 +574,7 @@ export function WatchFaceDesigner({
               ["left", "Left"],
               ["right", "Right"],
               ["bottom", "Bottom (accent)"],
-              ["sub", "Sub footer"],
+              ["sub", "Footer"],
             ] as [keyof WatchFaceSlots, string][]
           ).map(([key, label]) => (
             <div className="field" key={key}>
@@ -515,70 +594,72 @@ export function WatchFaceDesigner({
         </div>
       </div>
 
-      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
-          <div className="row" style={{ gap: 8 }}>
-            <Bell size={16} />
-            <h3 style={{ margin: 0 }}>Classic Cuckoo Chime (Easter Egg)</h3>
+      {(chimeUnlocked || cfg.cuckoo_chime) && (
+        <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+            <div className="row" style={{ gap: 8 }}>
+              <Bell size={16} />
+              <h3 style={{ margin: 0 }}>Hourly Chime</h3>
+            </div>
+            <button
+              type="button"
+              className="btn ghost"
+              style={{ fontSize: 12 }}
+              onClick={playCuckooPreview}
+            >
+              Preview Chime
+            </button>
           </div>
-          <button
-            type="button"
-            className="btn ghost"
-            style={{ fontSize: 12 }}
-            onClick={playCuckooPreview}
-          >
-            Preview Chime
-          </button>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            Plays a classic two-tone cuckoo chirp on the hour during your daytime window (and a
+            double call at noon). Silent by default.
+          </p>
+          <div className="row" style={{ gap: 16, flexWrap: "wrap", alignItems: "flex-end" }}>
+            <label className="row" style={{ gap: 6, fontSize: 13, marginBottom: 6 }}>
+              <input
+                type="checkbox"
+                checked={cfg.cuckoo_chime}
+                onChange={(e) => setCfg((prev) => ({ ...prev, cuckoo_chime: e.target.checked }))}
+              />
+              Enable hourly chime
+            </label>
+            <label className="row" style={{ gap: 6, fontSize: 13, marginBottom: 6 }}>
+              <input
+                type="checkbox"
+                checked={cfg.cuckoo_vibrate}
+                onChange={(e) => setCfg((prev) => ({ ...prev, cuckoo_vibrate: e.target.checked }))}
+              />
+              Double-buzz on the hour
+            </label>
+            <div className="field">
+              <label>Start hour (0-23)</label>
+              <input
+                type="number"
+                min={0}
+                max={23}
+                style={{ width: 80 }}
+                value={cfg.cuckoo_start_hour}
+                onChange={(e) =>
+                  setCfg((prev) => ({ ...prev, cuckoo_start_hour: clampHour(Number(e.target.value)) }))
+                }
+              />
+            </div>
+            <div className="field">
+              <label>End hour (0-23)</label>
+              <input
+                type="number"
+                min={0}
+                max={23}
+                style={{ width: 80 }}
+                value={cfg.cuckoo_end_hour}
+                onChange={(e) =>
+                  setCfg((prev) => ({ ...prev, cuckoo_end_hour: clampHour(Number(e.target.value)) }))
+                }
+              />
+            </div>
+          </div>
         </div>
-        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-          Plays a classic two-tone cuckoo chirp on the hour during your daytime window (and a double
-          call at noon). Silent by default.
-        </p>
-        <div className="row" style={{ gap: 16, flexWrap: "wrap", alignItems: "flex-end" }}>
-          <label className="row" style={{ gap: 6, fontSize: 13, marginBottom: 6 }}>
-            <input
-              type="checkbox"
-              checked={cfg.cuckoo_chime}
-              onChange={(e) => setCfg((prev) => ({ ...prev, cuckoo_chime: e.target.checked }))}
-            />
-            Enable hourly cuckoo chime
-          </label>
-          <label className="row" style={{ gap: 6, fontSize: 13, marginBottom: 6 }}>
-            <input
-              type="checkbox"
-              checked={cfg.cuckoo_vibrate}
-              onChange={(e) => setCfg((prev) => ({ ...prev, cuckoo_vibrate: e.target.checked }))}
-            />
-            Double-buzz on the hour
-          </label>
-          <div className="field">
-            <label>Start hour (0–23)</label>
-            <input
-              type="number"
-              min={0}
-              max={23}
-              style={{ width: 80 }}
-              value={cfg.cuckoo_start_hour}
-              onChange={(e) =>
-                setCfg((prev) => ({ ...prev, cuckoo_start_hour: clampHour(Number(e.target.value)) }))
-              }
-            />
-          </div>
-          <div className="field">
-            <label>End hour (0–23)</label>
-            <input
-              type="number"
-              min={0}
-              max={23}
-              style={{ width: 80 }}
-              value={cfg.cuckoo_end_hour}
-              onChange={(e) =>
-                setCfg((prev) => ({ ...prev, cuckoo_end_hour: clampHour(Number(e.target.value)) }))
-              }
-            />
-          </div>
-        </div>
-      </div>
+      )}
     </div>
   );
 }

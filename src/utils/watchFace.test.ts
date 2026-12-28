@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   clampHour,
   DEFAULT_WATCH_FACE,
+  matchingPresetId,
   slotSampleText,
   usesHeartRateSlot,
   WATCH_FACE_PRESETS,
@@ -30,5 +31,11 @@ describe("watchFace helpers", () => {
     expect(WATCH_FACE_PRESETS.length).toBeGreaterThanOrEqual(4);
     expect(slotSampleText("hr", true)).toBe("58 BPM");
     expect(slotSampleText("hr", false)).toBe("-- BPM");
+  });
+
+  it("matches active preset id and returns null for custom tweaks", () => {
+    expect(matchingPresetId(DEFAULT_WATCH_FACE)).toBe("alpine");
+    expect(matchingPresetId(WATCH_FACE_PRESETS[2].config)).toBe("trail");
+    expect(matchingPresetId({ ...DEFAULT_WATCH_FACE, accent: "green" })).toBeNull();
   });
 });
