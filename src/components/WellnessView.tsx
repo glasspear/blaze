@@ -648,7 +648,7 @@ export function WellnessView({
                       name="Weight"
                       stroke={accentHex}
                       strokeWidth={2}
-                      dot={false}
+                      dot={{ r: 2.5 }}
                       connectNulls
                     />
                   </LineChart>
@@ -698,7 +698,7 @@ export function WellnessView({
                       name="RHR (bpm)"
                       stroke="#f59e0b"
                       strokeWidth={2}
-                      dot={false}
+                      dot={{ r: 2 }}
                       connectNulls
                     />
                   </LineChart>

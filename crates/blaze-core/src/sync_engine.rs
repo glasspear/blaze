@@ -634,6 +634,7 @@ where
             report.apps_synced = app_rep.apps_synced;
             report.app_records_ingested = app_rep.records_ingested;
             report.warnings.extend(app_rep.warnings);
+            let _ = store.sync_mend_daily_to_wellness();
         }
         Err(e) => report.warnings.push(format!("App sync: {e}")),
     }

@@ -3741,6 +3741,112 @@ impl ArchiveStore {
         Ok(rows)
     }
 
+    /// Backfill `wellness_daily` from UNA Watch (Mend) `daily` app records.
+    /// Existing metrics from external sources (such as Withings sleep or Garmin/RingConn RHR)
+    /// are preserved; Mend only fills missing values or updates rows it previously supplied.
+    pub fn sync_mend_daily_to_wellness(&self) -> Result<(usize, usize)> {
+        const MEND_APP_ID: &str = "5A4C5C6C8EE30E54";
+        const MEND_SOURCE: &str = "UNA Watch (Mend)";
+
+        let mut stmt = self.conn.prepare(
+            "SELECT day_iso, payload_json
+             FROM app_records
+             WHERE app_id = ?1 AND stream_id = 'daily' AND day_iso IS NOT NULL AND trim(day_iso) != ''",
+        )?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map(params![MEND_APP_ID], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut days: Vec<WellnessDay> = Vec::new();
+        for (day_iso, payload_json) in rows {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&payload_json) else {
+                continue;
+            };
+            let mend_rhr = v
+                .get("sleep_hr")
+                .and_then(|x| x.as_f64())
+                .filter(|&hr| (25.0..=150.0).contains(&hr))
+                .or_else(|| {
+                    v.get("base_hr")
+                        .and_then(|x| x.as_f64())
+                        .filter(|&hr| (25.0..=150.0).contains(&hr))
+                });
+            let mend_sleep_secs = v
+                .get("sleep_min")
+                .and_then(|x| x.as_i64())
+                .filter(|&m| (10..=1440).contains(&m))
+                .map(|m| m * 60);
+            let mend_hrv = v
+                .get("rmssd")
+                .and_then(|x| x.as_f64())
+                .filter(|&r| r > 0.0 && r < 300.0);
+            let mend_steps = v.get("steps").and_then(|x| x.as_i64()).filter(|&s| s > 0);
+
+            if mend_rhr.is_none()
+                && mend_sleep_secs.is_none()
+                && mend_hrv.is_none()
+                && mend_steps.is_none()
+            {
+                continue;
+            }
+
+            let existing: Option<WellnessDay> = self
+                .conn
+                .query_row(
+                    "SELECT day_iso, weight_kg, body_fat_pct, resting_hr, hrv_rmssd, sleep_secs,
+                            steps, spo2_pct, respiratory_rate, kcal_consumed, protein_g, carbs_g,
+                            fat_g, hydration_ml, source, pushed_intervals_at, updated_at
+                     FROM wellness_daily WHERE day_iso = ?1",
+                    params![day_iso],
+                    row_to_wellness_day,
+                )
+                .optional()?;
+
+            let can_override_existing = existing
+                .as_ref()
+                .map(|prev| prev.source.contains("UNA Watch"))
+                .unwrap_or(true);
+
+            let resting_hr = match (&existing, can_override_existing) {
+                (Some(prev), false) if prev.resting_hr.is_some() => None,
+                _ => mend_rhr,
+            };
+            let sleep_secs = match (&existing, can_override_existing) {
+                (Some(prev), false) if prev.sleep_secs.is_some() => None,
+                _ => mend_sleep_secs,
+            };
+            let hrv_rmssd = match (&existing, can_override_existing) {
+                (Some(prev), false) if prev.hrv_rmssd.is_some() => None,
+                _ => mend_hrv,
+            };
+
+            if resting_hr.is_none()
+                && sleep_secs.is_none()
+                && hrv_rmssd.is_none()
+                && mend_steps.is_none()
+            {
+                continue;
+            }
+
+            days.push(WellnessDay {
+                day_iso,
+                resting_hr,
+                hrv_rmssd,
+                sleep_secs,
+                steps: mend_steps,
+                source: MEND_SOURCE.into(),
+                ..Default::default()
+            });
+        }
+
+        if days.is_empty() {
+            return Ok((0, 0));
+        }
+        self.upsert_wellness_days(&days)
+    }
+
     pub fn mark_wellness_pushed_intervals(&self, day_iso: &str) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         self.conn.execute(

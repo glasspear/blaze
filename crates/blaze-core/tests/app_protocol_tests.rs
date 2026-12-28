@@ -670,3 +670,64 @@ async fn pending_watch_sync_tracks_routes_routines_queued_and_planned() {
     assert_eq!(rep.workouts_pushed, 1);
     assert!(store.list_queued_watch_workouts().unwrap().is_empty());
 }
+
+#[test]
+fn mend_daily_syncs_to_wellness_without_overwriting_existing_sleep() {
+    let watch = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let mend_dir = watch.path().join("Apps").join("Mend");
+    let shared_dir = watch.path().join("Apps").join("SharedData");
+    fs::create_dir_all(&mend_dir).unwrap();
+    fs::create_dir_all(&shared_dir).unwrap();
+
+    fs::write(mend_dir.join("blaze_manifest.json"), sample_mend_manifest()).unwrap();
+    fs::write(
+        shared_dir.join("mend_state.json"),
+        json!({ "freshness": 82, "mendScore": 76 }).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        mend_dir.join("blaze_daily.jsonl"),
+        concat!(
+            r#"{"day":"2026-12-27","t":1798390000,"sleep_hr":54.2,"base_hr":56.0,"sleep_min":420,"rmssd":0.0,"steps":6500}"#,
+            "\n",
+            r#"{"day":"2026-12-28","t":1798477357,"base_hr":56.9,"sleep_min":468,"rmssd":42.5,"steps":4762}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let transport = UsbMassStorageTransport::new(watch.path().to_path_buf());
+    let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
+
+    // Pre-seed Health Connect / Withings sleep on 2026-12-27
+    store
+        .upsert_wellness_days(&[blaze_core::archive::WellnessDay {
+            day_iso: "2026-12-27".into(),
+            sleep_secs: Some(28_800),
+            source: "Health Connect".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+
+    sync_watch_apps(&transport, &store).unwrap();
+
+    let (inserted, updated) = store.sync_mend_daily_to_wellness().unwrap();
+    assert_eq!(inserted, 1);
+    assert_eq!(updated, 1);
+
+    let days = store.list_wellness_days(10).unwrap();
+    let d27 = days.iter().find(|d| d.day_iso == "2026-12-27").unwrap();
+    let d28 = days.iter().find(|d| d.day_iso == "2026-12-28").unwrap();
+
+    assert_eq!(d27.sleep_secs, Some(28_800));
+    assert_eq!(d27.resting_hr, Some(54.2));
+    assert_eq!(d27.steps, Some(6500));
+    assert!(d27.hrv_rmssd.is_none());
+
+    assert_eq!(d28.resting_hr, Some(56.9));
+    assert_eq!(d28.sleep_secs, Some(468 * 60));
+    assert_eq!(d28.hrv_rmssd, Some(42.5));
+    assert_eq!(d28.steps, Some(4762));
+    assert_eq!(d28.source, "UNA Watch (Mend)");
+}

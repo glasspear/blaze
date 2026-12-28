@@ -2099,6 +2099,7 @@ fn list_wellness_days(
     state: State<'_, AppState>,
 ) -> Result<Vec<blaze_core::archive::WellnessDay>, String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
+    let _ = store.sync_mend_daily_to_wellness();
     store
         .list_wellness_days(limit.unwrap_or(365))
         .map_err(|e| e.to_string())
