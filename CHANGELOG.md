@@ -4,14 +4,20 @@ All notable changes to Blaze are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0-beta-1] - 2026-12-28
+
 ### Added
-- Blaze Sundial watch face integration and visual Watch Face Designer under Watch -> Blaze Sundial (4 styles, dark/daylight themes, guarded HR, optional classic hourly cuckoo chime).
+- Blaze Sundial watch face integration and visual Watch Face Designer under Watch -> Blaze Sundial with 5 styles (Sundial, Peak Stacked, Minimal, Trail, Analog), dark/daylight themes, active preset indicator, and customizable Data Fields.
+- Time-of-day solar color palettes (Dawn, Morning, Midday, Sunset, Night), auto day/night theme (07:00-19:00), and a live Time-of-Day Preview Scrubber.
+- Peak Stacked monochrome data-type icons with a toggle between icons and aligned dots, plus top badge support when the 5th slot is set to any metric other than Battery.
+- Discoverable optional hourly cuckoo chime (3-tap knock on the preview dial or quiet bell icon).
 - In-app Feedback & Support card in Settings with Report Bug, Suggest Feature, and Copy Diagnostics (sanitized, no secrets or local paths).
 - In-app What's New release notes viewer in Settings -> App Updates.
 
 ### Improved
 - Hardened Linux USB mass-storage detection (`/mnt`, `LOGNAME` fallback, `/proc/mounts` octal-unescaped scanning) and `udisksctl` unmount fallback.
 - Added Linux notes to README troubleshooting.
+- Lazy-loaded Watch Face Designer and Run Profile Designer chunks for faster startup.
 
 ## [0.3.0-beta-1] - 2026-12-26
 
