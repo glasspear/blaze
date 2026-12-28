@@ -32,7 +32,10 @@ import {
   Upload,
   Usb,
   Watch,
+  X,
 } from "lucide-react";
+import changelogRaw from "../CHANGELOG.md?raw";
+import { parseChangelog } from "./utils/changelog";
 import { ActionMenu } from "./components/ActionMenu";
 import { ActivityCharts } from "./components/ActivityCharts";
 import { AppDashboard } from "./components/AppDashboard";
@@ -343,6 +346,8 @@ export default function App() {
   const [diagnosticsPreview, setDiagnosticsPreview] = useState<string | null>(null);
   const [copiedDiag, setCopiedDiag] = useState(false);
   const [loadingDiag, setLoadingDiag] = useState(false);
+  const [showChangelogModal, setShowChangelogModal] = useState(false);
+  const changelogReleases = useMemo(() => parseChangelog(changelogRaw), []);
   const [ejecting, setEjecting] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [connStatus, setConnStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -3914,7 +3919,17 @@ export default function App() {
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <h3 style={{ margin: 0 }}>App Updates</h3>
-                <span className="pill">{appVersion ? `v${appVersion}` : "Blaze"}</span>
+                <div className="row" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    style={{ fontSize: 12, padding: "4px 8px" }}
+                    onClick={() => setShowChangelogModal(true)}
+                  >
+                    What&apos;s New
+                  </button>
+                  <span className="pill">{appVersion ? `v${appVersion}` : "Blaze"}</span>
+                </div>
               </div>
               <div className="field">
                 <label>Update Channel</label>
@@ -5052,6 +5067,89 @@ export default function App() {
           </>
         )}
       </main>
+      {showChangelogModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="What's New in Blaze"
+          onClick={() => setShowChangelogModal(false)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setShowChangelogModal(false);
+          }}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1200,
+            padding: 20,
+          }}
+        >
+          <div
+            className="card"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(640px, 100%)",
+              maxHeight: "80vh",
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+              overflow: "hidden",
+            }}
+          >
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0 }}>What&apos;s New in Blaze</h3>
+              <button
+                type="button"
+                className="btn ghost"
+                aria-label="Close release notes"
+                onClick={() => setShowChangelogModal(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div
+              style={{
+                overflowY: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: 16,
+                paddingRight: 4,
+              }}
+            >
+              {changelogReleases.map((rel) => (
+                <div key={rel.version} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline" }}>
+                    <strong style={{ fontSize: 14 }}>
+                      {rel.version === "Unreleased" ? "Unreleased (main)" : `v${rel.version}`}
+                    </strong>
+                    {rel.date && (
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        {rel.date}
+                      </span>
+                    )}
+                  </div>
+                  {rel.sections.map((sec) => (
+                    <div key={sec.heading}>
+                      <div className="muted" style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                        {sec.heading}
+                      </div>
+                      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.5 }}>
+                        {sec.items.map((item, idx) => (
+                          <li key={idx}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
       {toast && (
         <div className={`banner toast-floating ${toast.kind}`} role="status">
           <span>{toast.text}</span>

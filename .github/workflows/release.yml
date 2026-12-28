@@ -104,7 +104,28 @@ jobs:
             else
               IS_PRE="false"
             fi
-            BODY="Release ${TAG} (commit ${SHORT_SHA}, built ${BUILD_DATE}). Unsigned macOS builds can be opened via right-click -> Open or \`xattr -cr /Applications/Blaze.app\`."
+            CHANGELOG_NOTES="$(python3 - "$TAG" <<'PY'
+import pathlib, re, sys
+
+tag = sys.argv[1]
+ver = tag[1:] if tag.startswith("v") else tag
+p = pathlib.Path("CHANGELOG.md")
+if not p.is_file():
+    sys.exit(0)
+text = p.read_text(encoding="utf-8")
+m = re.search(rf"(?ms)^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text)
+if m:
+    body = m.group(1).strip()
+    if body:
+        print(body)
+PY
+)"
+            MAC_NOTE="Unsigned macOS builds can be opened via right-click -> Open or \`xattr -cr /Applications/Blaze.app\`."
+            if [[ -n "$CHANGELOG_NOTES" ]]; then
+              BODY="${CHANGELOG_NOTES}"$'\n\n'"${MAC_NOTE}"
+            else
+              BODY="Release ${TAG} (commit ${SHORT_SHA}, built ${BUILD_DATE}). ${MAC_NOTE}"
+            fi
           else
             TAG="dev"
             RELEASE_NAME="Blaze Dev Build (main)"
@@ -142,7 +163,9 @@ jobs:
             echo "tag=${TAG}"
             echo "release_name=${RELEASE_NAME}"
             echo "is_prerelease=${IS_PRE}"
-            echo "release_body=${BODY}"
+            echo "release_body<<BLAZE_RELEASE_BODY_EOF"
+            echo "${BODY}"
+            echo "BLAZE_RELEASE_BODY_EOF"
           } >> "$GITHUB_OUTPUT"
 
   build-desktop:
