@@ -245,7 +245,11 @@ pub fn sync_app_routines_to_watch(
     transport.write_file(&abs_path, &bytes)?;
     {
         use sha2::{Digest, Sha256};
-        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let hash = if active.is_empty() {
+            "EMPTY".to_string()
+        } else {
+            format!("{:x}", Sha256::digest(&bytes))
+        };
         let _ =
             store.set_watch_sync_checkpoint("routine_app", &manifest.app_id, &hash, &manifest.name);
     }

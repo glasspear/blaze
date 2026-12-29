@@ -731,3 +731,55 @@ fn mend_daily_syncs_to_wellness_without_overwriting_existing_sleep() {
     assert_eq!(d28.steps, Some(4762));
     assert_eq!(d28.source, "UNA Watch (Mend)");
 }
+
+#[test]
+fn syncing_empty_routines_v1_sets_empty_checkpoint_and_clears_pending() {
+    use blaze_core::apps::{sync_app_routines_to_watch, sync_watch_apps};
+    use chrono::NaiveDate;
+
+    let watch = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let app_dir = watch.path().join("Apps").join("IndoorRide");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::write(
+        app_dir.join("blaze_manifest.json"),
+        json!({
+            "schema_version": 2,
+            "app_id": "9E24947B7C5CF7D7",
+            "name": "Indoor Ride",
+            "category": "sport",
+            "icon": "bike",
+            "accent": "teal",
+            "streams": [],
+            "widgets": [],
+            "routine_builder": {
+                "output_path": "routines.json",
+                "output_format": "routines_v1",
+                "max_routines": 8,
+                "max_items_per_routine": 32,
+                "max_bytes": 8192,
+                "min_duration_s": 10,
+                "max_duration_s": 3600,
+                "allow_custom_items": true,
+                "allow_repeat_blocks": true,
+                "step_fields": ["duration_s", "hr_zone"],
+                "catalog": [
+                    { "id": "warmup", "name": "Warmup", "default_duration_s": 300, "default_hr_zone": 1, "bilateral": false }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let transport = UsbMassStorageTransport::new(watch.path().to_path_buf());
+    let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
+    sync_watch_apps(&transport, &store).unwrap();
+
+    let rep = sync_app_routines_to_watch(&store, &transport, "9E24947B7C5CF7D7").unwrap();
+    assert_eq!(rep.routines_synced, 0);
+
+    let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+    let pending = store.compute_pending_watch_sync(today).unwrap();
+    assert_eq!(pending.routines, 0);
+}
