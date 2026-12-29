@@ -8,7 +8,7 @@ use crate::error::{BlazeError, Result};
 use crate::transport::WatchTransport;
 
 pub const RUN_PROFILES_WATCH_PATH: &str = "/Apps/SharedData/run_profiles.json";
-pub const MAX_PROFILES: usize = 4;
+pub const MAX_PROFILES: usize = 6;
 pub const MAX_SCREENS_PER_PROFILE: usize = 4;
 pub const MAX_FIELDS_PER_SCREEN: usize = 4;
 pub const MAX_PROFILE_NAME_LEN: usize = 20;
@@ -124,6 +124,22 @@ pub fn default_run_profiles(weight_kg: Option<f64>) -> RunProfilesConfig {
                     RunDataScreen {
                         layout: 3,
                         fields: vec!["hr".into(), "elevation".into(), "timer".into()],
+                    },
+                ],
+            },
+            RunProfile {
+                id: "track".into(),
+                name: "Track".into(),
+                run_type: "track".into(),
+                show_map: false,
+                screens: vec![
+                    RunDataScreen {
+                        layout: 3,
+                        fields: vec!["lap_pace".into(), "lap_dist".into(), "lap_time".into()],
+                    },
+                    RunDataScreen {
+                        layout: 3,
+                        fields: vec!["pace".into(), "hr".into(), "timer".into()],
                     },
                 ],
             },
@@ -316,7 +332,9 @@ mod tests {
         let bytes = serialize_profiles_json(&cfg)?;
         assert!(bytes.len() < 4096);
         let parsed: RunProfilesConfig = serde_json::from_slice(&bytes)?;
-        assert_eq!(parsed.profiles.len(), 4);
+        assert_eq!(parsed.profiles.len(), 5);
+        assert!(parsed.profiles.iter().any(|p| p.run_type == "track"));
+        assert!(parsed.profiles.iter().any(|p| p.run_type == "treadmill"));
         assert_eq!(parsed.weight_kg, Some(72.5));
         Ok(())
     }

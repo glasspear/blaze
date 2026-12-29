@@ -1975,6 +1975,20 @@ fn get_run_profiles(
 }
 
 #[tauri::command]
+fn get_default_run_profiles(
+    state: State<'_, AppState>,
+) -> Result<blaze_core::apps::RunProfilesConfig, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let weight = store
+        .latest_wellness_weight_kg()
+        .ok()
+        .flatten()
+        .map(|(_, w)| w)
+        .or_else(|| store.get_settings().ok().and_then(|s| s.athlete.weight_kg));
+    Ok(blaze_core::apps::default_run_profiles(weight))
+}
+
+#[tauri::command]
 fn save_run_profiles(
     config: blaze_core::apps::RunProfilesConfig,
     state: State<'_, AppState>,
@@ -2427,6 +2441,7 @@ pub fn run() {
             queue_workout_program,
             remove_queued_watch_workout,
             get_run_profiles,
+            get_default_run_profiles,
             save_run_profiles,
             sync_run_profiles_now,
             get_watch_face_config,

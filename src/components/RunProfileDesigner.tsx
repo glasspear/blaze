@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Plus, RefreshCw, Save, Trash2 } from "lucide-react";
+import { Plus, RefreshCw, RotateCcw, Save, Trash2 } from "lucide-react";
 import type { RunDataScreen, RunProfile, RunProfilesConfig } from "../types";
 import {
   METRIC_CATEGORIES,
@@ -17,8 +17,18 @@ interface RunProfileDesignerProps {
   onToast: (kind: "ok" | "err", text: string) => void;
 }
 
-const MAX_PROFILES = 4;
+const MAX_PROFILES = 6;
 const MAX_SCREENS = 4;
+
+interface DragState {
+  metricId: string;
+  label: string;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  active: boolean;
+}
 
 export function RunProfileDesigner({
   units,
@@ -30,7 +40,9 @@ export function RunProfileDesigner({
   const [selectedProfileIdx, setSelectedProfileIdx] = useState(0);
   const [selectedScreenIdx, setSelectedScreenIdx] = useState(0);
   const [selectedSlotIdx, setSelectedSlotIdx] = useState(0);
-  const [dragMetricId, setDragMetricId] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const [hoveredSlotIdx, setHoveredSlotIdx] = useState<number | null>(null);
+  const suppressNextClickRef = useRef(false);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -43,6 +55,72 @@ export function RunProfileDesigner({
       })
       .catch((e) => onToast("err", String(e)));
   }, [onToast]);
+
+  useEffect(() => {
+    if (!dragState) return;
+    const findSlotUnderPointer = (x: number, y: number): number | null => {
+      const els = document.elementsFromPoint(x, y);
+      for (const el of els) {
+        const slotEl = (el as HTMLElement).closest?.("[data-slot-idx]") as HTMLElement | null;
+        if (slotEl?.dataset.slotIdx !== undefined) {
+          const parsed = Number(slotEl.dataset.slotIdx);
+          if (Number.isInteger(parsed)) return parsed;
+        }
+      }
+      return null;
+    };
+    const onMove = (e: PointerEvent) => {
+      const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
+      const active = dragState.active || dist > 6;
+      setDragState((prev) =>
+        prev ? { ...prev, x: e.clientX, y: e.clientY, active } : null
+      );
+      if (active) {
+        setHoveredSlotIdx(findSlotUnderPointer(e.clientX, e.clientY));
+      }
+    };
+    const onUp = (e: PointerEvent) => {
+      const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
+      const wasDragging = dragState.active || dist > 6;
+      if (wasDragging) {
+        suppressNextClickRef.current = true;
+        const target = findSlotUnderPointer(e.clientX, e.clientY);
+        if (target !== null) {
+          setConfig((prev) => {
+            if (!prev) return prev;
+            const prof = prev.profiles[selectedProfileIdx] ?? prev.profiles[0];
+            const scr = prof.screens[selectedScreenIdx] ?? prof.screens[0];
+            if (target < 0 || target >= scr.layout) return prev;
+            const fields = [...scr.fields];
+            fields[target] = dragState.metricId;
+            const profiles = prev.profiles.map((p, pi) =>
+              pi === selectedProfileIdx
+                ? {
+                    ...p,
+                    screens: p.screens.map((s, si) =>
+                      si === selectedScreenIdx ? { ...s, fields } : s
+                    ),
+                  }
+                : p
+            );
+            return { ...prev, profiles };
+          });
+          setDirty(true);
+          setSelectedSlotIdx(target);
+        }
+      }
+      setHoveredSlotIdx(null);
+      setDragState(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [dragState, selectedProfileIdx, selectedScreenIdx]);
 
   if (!config) {
     return (
@@ -175,16 +253,15 @@ export function RunProfileDesigner({
       <button
         key={slotIdx}
         type="button"
+        data-slot-idx={slotIdx}
         className={`watch-slot ${size} ${isSelected ? "selected" : ""}`}
+        style={
+          hoveredSlotIdx === slotIdx
+            ? { outline: "2px solid var(--accent)", outlineOffset: -2 }
+            : undefined
+        }
         onClick={() => setSelectedSlotIdx(slotIdx)}
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          const id = e.dataTransfer.getData("text/plain") || dragMetricId;
-          if (id) assignMetricToSlot(slotIdx, id);
-          setDragMetricId(null);
-        }}
-        title={`Slot ${slotIdx + 1}: ${meta.label} — click to select or drop a metric`}
+        title={`Slot ${slotIdx + 1}: ${meta.label} — drag a metric here or click to select`}
       >
         <span className="watch-slot-label">{meta.label}</span>
         <span className="watch-slot-value" style={{ color }}>
@@ -223,6 +300,48 @@ export function RunProfileDesigner({
             )}
           </div>
           <div className="row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!dirty || saving}
+              onClick={async () => {
+                try {
+                  const saved = await invoke<RunProfilesConfig>("get_run_profiles");
+                  setConfig(saved);
+                  setSelectedProfileIdx(
+                    Math.min(saved.active_profile, Math.max(0, saved.profiles.length - 1))
+                  );
+                  setSelectedScreenIdx(0);
+                  setSelectedSlotIdx(0);
+                  setDirty(false);
+                  onToast("ok", "Reverted to last saved profiles.");
+                } catch (e) {
+                  onToast("err", String(e));
+                }
+              }}
+            >
+              <RotateCcw size={13} /> Revert
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={saving}
+              onClick={async () => {
+                try {
+                  const defs = await invoke<RunProfilesConfig>("get_default_run_profiles");
+                  setConfig(defs);
+                  setSelectedProfileIdx(0);
+                  setSelectedScreenIdx(0);
+                  setSelectedSlotIdx(0);
+                  setDirty(true);
+                  onToast("ok", "Loaded default profiles — click Save to keep.");
+                } catch (e) {
+                  onToast("err", String(e));
+                }
+              }}
+            >
+              Reset Defaults
+            </button>
             <button
               type="button"
               className="btn sm"
@@ -422,12 +541,27 @@ export function RunProfileDesigner({
                     <button
                       key={m.id}
                       type="button"
-                      draggable
-                      onDragStart={(e) => {
-                        setDragMetricId(m.id);
-                        e.dataTransfer.setData("text/plain", m.id);
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        suppressNextClickRef.current = false;
+                        setDragState({
+                          metricId: m.id,
+                          label: m.label,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          x: e.clientX,
+                          y: e.clientY,
+                          active: false,
+                        });
                       }}
-                      onClick={() => assignMetricToSlot(selectedSlotIdx, m.id)}
+                      onClick={() => {
+                        if (suppressNextClickRef.current) {
+                          suppressNextClickRef.current = false;
+                          return;
+                        }
+                        assignMetricToSlot(selectedSlotIdx, m.id);
+                      }}
+                      style={{ touchAction: "none", cursor: "grab" }}
                       className={`metric-chip ${active ? "active" : ""}`}
                     >
                       {m.label}
@@ -439,6 +573,23 @@ export function RunProfileDesigner({
           ))}
         </div>
       </div>
+
+      {dragState?.active && (
+        <div
+          className="metric-chip active"
+          style={{
+            position: "fixed",
+            left: dragState.x + 12,
+            top: dragState.y + 12,
+            pointerEvents: "none",
+            zIndex: 9999,
+            opacity: 0.92,
+            boxShadow: "0 6px 18px rgba(0, 0, 0, 0.35)",
+          }}
+        >
+          {dragState.label}
+        </div>
+      )}
     </div>
   );
 }
