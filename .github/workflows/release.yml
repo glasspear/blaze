@@ -257,7 +257,7 @@ jobs:
           releaseBody: ${{ needs.prepare.outputs.release_body }}
           releaseDraft: false
           prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
-          includeUpdaterJson: true
+          uploadUpdaterJson: true
           args: ${{ matrix.args }}
 
       - name: Build blaze-cli release binary
