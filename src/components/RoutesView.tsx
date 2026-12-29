@@ -28,6 +28,7 @@ import type {
 import { formatDistance } from "../utils/format";
 import { formatCueDistance, osmStatusLabel, turnTypeLabel } from "../utils/routes";
 import { RoutePreviewMap } from "./RoutePreviewMap";
+import { CoursePacingPanel } from "./CoursePacingPanel";
 
 interface Props {
   units: "km" | "mi";
@@ -480,6 +481,14 @@ export function RoutesView({
                 theme={theme}
                 accentHex={accentHex}
                 units={units}
+              />
+
+              <CoursePacingPanel
+                detail={detail}
+                units={units}
+                onDetailUpdated={setDetail}
+                onPendingChanged={onPendingChanged}
+                onToast={onToast}
               />
 
               <div>

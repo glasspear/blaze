@@ -1406,6 +1406,18 @@ fn set_route_sync(
 }
 
 #[tauri::command]
+fn add_route_checkpoint(
+    id: String,
+    checkpoint: blaze_core::routes::RouteCheckpointInput,
+    state: State<'_, AppState>,
+) -> Result<StoredRouteDetail, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .add_route_checkpoint(&id, &checkpoint)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn delete_route(id: String, state: State<'_, AppState>) -> Result<(), String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
     store.delete_route(&id).map_err(|e| e.to_string())
@@ -2401,6 +2413,7 @@ pub fn run() {
             import_route_file,
             refresh_route_osm,
             set_route_sync,
+            add_route_checkpoint,
             delete_route,
             sync_routes_now,
             list_app_routines,

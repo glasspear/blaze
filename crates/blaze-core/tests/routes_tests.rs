@@ -5,8 +5,8 @@ use blaze_core::archive::ArchiveStore;
 use blaze_core::routes::{
     compile_uroute, decode_uroute, parse_overpass_json, parse_route_file, sanitize_ascii,
     synthesize_turn_cues, OsmRoadClass, OsmRoadSegment, RoutePoint, TurnType, DEFAULT_CORRIDOR_M,
-    UROUTE_CUE_SIZE, UROUTE_HEADER_SIZE, UROUTE_ROAD_PT_SIZE, UROUTE_ROAD_SEG_SIZE,
-    UROUTE_TRACK_PT_SIZE,
+    UROUTE_CLIMB_SIZE, UROUTE_CUE_SIZE, UROUTE_ELEV_SIZE, UROUTE_HEADER_SIZE, UROUTE_ROAD_PT_SIZE,
+    UROUTE_ROAD_SEG_SIZE, UROUTE_TRACK_PT_SIZE,
 };
 use blaze_core::sync_engine::sync_routes;
 use blaze_core::transport::{TransportKind, WatchEntry, WatchTransport};
@@ -217,12 +217,16 @@ fn compiles_decodes_and_syncs_uroute_binary() {
         + saved.cues.len() * UROUTE_CUE_SIZE
         + saved.roads.len() * UROUTE_ROAD_SEG_SIZE
         + 2 * UROUTE_ROAD_PT_SIZE
+        + saved.points.len() * UROUTE_ELEV_SIZE
+        + saved.climbs.len() * UROUTE_CLIMB_SIZE
         + 4;
     assert_eq!(bin.len(), expected_len);
 
     let decoded = decode_uroute(&bin).unwrap();
-    assert_eq!(decoded.version, 1);
+    assert_eq!(decoded.version, 2);
     assert_eq!(decoded.track_pts.len(), saved.points.len());
+    assert_eq!(decoded.track_elev_dm.len(), saved.points.len());
+    assert_eq!(decoded.track_elev_dm[0], 500);
     assert_eq!(decoded.cues.len(), saved.cues.len());
     assert_eq!(decoded.road_segs.len(), 1);
     assert_eq!(decoded.road_pts.len(), 2);

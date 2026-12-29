@@ -150,13 +150,23 @@ pub struct StoredRouteSummary {
     pub created_at: String,
 }
 
-/// Full route payload including geometry, cues, and cached OSM corridor roads.
+/// Full route payload including geometry, cues, cached OSM corridor roads, and detected climbs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredRouteDetail {
     pub summary: StoredRouteSummary,
     pub points: Vec<RoutePoint>,
     pub cues: Vec<RouteCue>,
     pub roads: Vec<OsmRoadSegment>,
+    #[serde(default)]
+    pub climbs: Vec<crate::routes::DetectedClimb>,
+}
+
+/// Custom aid-station or checkpoint input snapped to the nearest route point.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteCheckpointInput {
+    pub name: String,
+    pub dist_m: f64,
+    pub turn_type: TurnType,
 }
 
 /// Outcome of syncing enabled `.uroute` files to the watch.

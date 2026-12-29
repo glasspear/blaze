@@ -1,17 +1,21 @@
-//! `.uroute` v1 binary compiler & decoder shared between Blaze (Rust) and Blaze Run (C++).
+//! `.uroute` v2 binary compiler & decoder shared between Blaze (Rust) and Blaze Run (C++).
+//! Decoder remains backwards-compatible with v1 files.
 
 use crc32fast::Hasher;
 
 use crate::error::{BlazeError, Result};
+use crate::routes::climbs::{detect_climbs, MAX_CLIMBS};
 use crate::routes::model::{sanitize_ascii, OsmRoadClass, StoredRouteDetail, TurnType};
 
 pub const UROUTE_MAGIC: &[u8; 4] = b"URT1";
-pub const UROUTE_VERSION: u16 = 1;
+pub const UROUTE_VERSION: u16 = 2;
 pub const UROUTE_HEADER_SIZE: usize = 64;
 pub const UROUTE_TRACK_PT_SIZE: usize = 12;
 pub const UROUTE_CUE_SIZE: usize = 64;
 pub const UROUTE_ROAD_SEG_SIZE: usize = 24;
 pub const UROUTE_ROAD_PT_SIZE: usize = 8;
+pub const UROUTE_ELEV_SIZE: usize = 2;
+pub const UROUTE_CLIMB_SIZE: usize = 16;
 
 pub const FLAG_HAS_OSM_ROADS: u16 = 1 << 0;
 pub const FLAG_HAS_COURSE_POINTS: u16 = 1 << 1;
@@ -61,6 +65,16 @@ pub struct UrouteRoadPt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UrouteClimb {
+    pub start_idx: u16,
+    pub end_idx: u16,
+    pub start_dist_dm: u32,
+    pub end_dist_dm: u32,
+    pub gain_m: u16,
+    pub avg_grade_bp: i16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedUroute {
     pub version: u16,
     pub flags: u16,
@@ -76,6 +90,8 @@ pub struct DecodedUroute {
     pub cues: Vec<UrouteCue>,
     pub road_segs: Vec<UrouteRoadSeg>,
     pub road_pts: Vec<UrouteRoadPt>,
+    pub track_elev_dm: Vec<i16>,
+    pub climbs: Vec<UrouteClimb>,
 }
 
 fn project_dm(
@@ -177,11 +193,25 @@ pub fn compile_uroute(route: &StoredRouteDetail) -> Result<Vec<u8>> {
         flags |= FLAG_HAS_OSM_ROADS;
     }
 
+    let climbs_detected = if (flags & FLAG_HAS_ELEVATION) != 0 {
+        detect_climbs(&route.points[..track_count])
+    } else {
+        Vec::new()
+    };
+    let elev_count = if (flags & FLAG_HAS_ELEVATION) != 0 {
+        track_count
+    } else {
+        0
+    };
+    let climb_count = climbs_detected.len().min(MAX_CLIMBS);
+
     let total_size = UROUTE_HEADER_SIZE
         + track_count * UROUTE_TRACK_PT_SIZE
         + cue_count * UROUTE_CUE_SIZE
         + road_segs.len() * UROUTE_ROAD_SEG_SIZE
         + road_pts.len() * UROUTE_ROAD_PT_SIZE
+        + elev_count * UROUTE_ELEV_SIZE
+        + climb_count * UROUTE_CLIMB_SIZE
         + 4;
     let mut buf = Vec::with_capacity(total_size);
 
@@ -194,7 +224,7 @@ pub fn compile_uroute(route: &StoredRouteDetail) -> Result<Vec<u8>> {
     hdr[12..16].copy_from_slice(&origin_lat_e7.to_le_bytes());
     hdr[16..20].copy_from_slice(&origin_lon_e7.to_le_bytes());
     hdr[20..22].copy_from_slice(&cos_lat_q15.to_le_bytes());
-    // hdr[22..24] reserved0 = 0
+    hdr[22..24].copy_from_slice(&(climb_count as u16).to_le_bytes());
     let total_dist_dm = (route.summary.distance_m * 10.0).round().max(0.0) as u32;
     let ascent_m = route.summary.ascent_m.round().clamp(0.0, u16::MAX as f64) as u16;
     let descent_m = route.summary.descent_m.round().clamp(0.0, u16::MAX as f64) as u16;
@@ -252,6 +282,35 @@ pub fn compile_uroute(route: &StoredRouteDetail) -> Result<Vec<u8>> {
         buf.extend_from_slice(&pt.y_dm.to_le_bytes());
     }
 
+    // Section 5 (v2): Track elevation in decimeters (i16 LE, i16::MIN if missing).
+    if elev_count > 0 {
+        for pt in route.points.iter().take(elev_count) {
+            let elev_dm = match pt.ele_m {
+                Some(e) => (e * 10.0)
+                    .round()
+                    .clamp((i16::MIN + 1) as f64, i16::MAX as f64)
+                    as i16,
+                None => i16::MIN,
+            };
+            buf.extend_from_slice(&elev_dm.to_le_bytes());
+        }
+    }
+
+    // Section 6 (v2): Detected climbs (16 bytes each).
+    for c in climbs_detected.iter().take(climb_count) {
+        let start_dist_dm = (c.start_dist_m * 10.0).round().max(0.0) as u32;
+        let end_dist_dm = (c.end_dist_m * 10.0).round().max(0.0) as u32;
+        let avg_grade_bp = (c.avg_grade_pct * 100.0)
+            .round()
+            .clamp(i16::MIN as f64, i16::MAX as f64) as i16;
+        buf.extend_from_slice(&c.start_idx.to_le_bytes());
+        buf.extend_from_slice(&c.end_idx.to_le_bytes());
+        buf.extend_from_slice(&start_dist_dm.to_le_bytes());
+        buf.extend_from_slice(&end_dist_dm.to_le_bytes());
+        buf.extend_from_slice(&c.gain_m.to_le_bytes());
+        buf.extend_from_slice(&avg_grade_bp.to_le_bytes());
+    }
+
     // Trailer: IEEE CRC32 over all preceding bytes.
     let mut crc_hasher = Hasher::new();
     crc_hasher.update(&buf);
@@ -293,7 +352,7 @@ pub fn decode_uroute(bytes: &[u8]) -> Result<DecodedUroute> {
     }
 
     let version = read_u16(bytes, 4)?;
-    if version != UROUTE_VERSION {
+    if version != 1 && version != UROUTE_VERSION {
         return Err(BlazeError::Command(format!(
             "Unsupported .uroute version: {version}"
         )));
@@ -303,6 +362,11 @@ pub fn decode_uroute(bytes: &[u8]) -> Result<DecodedUroute> {
     let origin_lat_e7 = read_i32(bytes, 12)?;
     let origin_lon_e7 = read_i32(bytes, 16)?;
     let cos_lat_q15 = read_u16(bytes, 20)?;
+    let num_climbs = if version >= 2 {
+        read_u16(bytes, 22)? as usize
+    } else {
+        0
+    };
     let total_dist_dm = read_u32(bytes, 24)?;
     let ascent_m = read_u16(bytes, 28)?;
     let descent_m = read_u16(bytes, 30)?;
@@ -316,17 +380,26 @@ pub fn decode_uroute(bytes: &[u8]) -> Result<DecodedUroute> {
         || num_cues > MAX_CUES
         || num_road_segs > MAX_ROAD_SEGS
         || num_road_pts > MAX_ROAD_PTS
+        || num_climbs > MAX_CLIMBS
     {
         return Err(BlazeError::Command(
             "Invalid .uroute file: section count exceeds cap.".to_string(),
         ));
     }
 
+    let elev_count = if version >= 2 && (flags & FLAG_HAS_ELEVATION) != 0 {
+        num_track_pts
+    } else {
+        0
+    };
+
     let expected_len = UROUTE_HEADER_SIZE
         + num_track_pts * UROUTE_TRACK_PT_SIZE
         + num_cues * UROUTE_CUE_SIZE
         + num_road_segs * UROUTE_ROAD_SEG_SIZE
         + num_road_pts * UROUTE_ROAD_PT_SIZE
+        + elev_count * UROUTE_ELEV_SIZE
+        + num_climbs * UROUTE_CLIMB_SIZE
         + 4;
     if bytes.len() != expected_len {
         return Err(BlazeError::Command(format!(
@@ -390,6 +463,25 @@ pub fn decode_uroute(bytes: &[u8]) -> Result<DecodedUroute> {
         off += UROUTE_ROAD_PT_SIZE;
     }
 
+    let mut track_elev_dm = Vec::with_capacity(elev_count);
+    for _ in 0..elev_count {
+        track_elev_dm.push(read_i16(bytes, off)?);
+        off += UROUTE_ELEV_SIZE;
+    }
+
+    let mut climbs = Vec::with_capacity(num_climbs);
+    for _ in 0..num_climbs {
+        climbs.push(UrouteClimb {
+            start_idx: read_u16(bytes, off)?,
+            end_idx: read_u16(bytes, off + 2)?,
+            start_dist_dm: read_u32(bytes, off + 4)?,
+            end_dist_dm: read_u32(bytes, off + 8)?,
+            gain_m: read_u16(bytes, off + 12)?,
+            avg_grade_bp: read_i16(bytes, off + 14)?,
+        });
+        off += UROUTE_CLIMB_SIZE;
+    }
+
     Ok(DecodedUroute {
         version,
         flags,
@@ -405,7 +497,16 @@ pub fn decode_uroute(bytes: &[u8]) -> Result<DecodedUroute> {
         cues,
         road_segs,
         road_pts,
+        track_elev_dm,
+        climbs,
     })
+}
+
+fn read_i16(bytes: &[u8], off: usize) -> Result<i16> {
+    let slice = bytes
+        .get(off..off + 2)
+        .ok_or_else(|| BlazeError::Command("Truncated .uroute i16.".to_string()))?;
+    Ok(i16::from_le_bytes([slice[0], slice[1]]))
 }
 
 fn read_u16(bytes: &[u8], off: usize) -> Result<u16> {

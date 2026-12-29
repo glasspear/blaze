@@ -643,11 +643,21 @@ export interface StoredRouteSummary {
   created_at: string;
 }
 
+export interface DetectedClimb {
+  start_idx: number;
+  end_idx: number;
+  start_dist_m: number;
+  end_dist_m: number;
+  gain_m: number;
+  avg_grade_pct: number;
+}
+
 export interface StoredRouteDetail {
   summary: StoredRouteSummary;
   points: RoutePoint[];
   cues: RouteCue[];
   roads: OsmRoadSegment[];
+  climbs?: DetectedClimb[];
 }
 
 export interface RouteSyncReport {

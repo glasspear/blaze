@@ -2785,6 +2785,7 @@ impl ArchiveStore {
             points: parsed.points.clone(),
             cues: cues.to_vec(),
             roads: roads.to_vec(),
+            climbs: crate::routes::detect_climbs(&parsed.points),
         })
     }
 
@@ -2859,16 +2860,71 @@ impl ArchiveStore {
             .optional()?
             .ok_or_else(|| crate::error::BlazeError::NotFound(format!("Route '{id}' not found")))?;
 
-        let points = serde_json::from_str(&track_json)?;
+        let points: Vec<crate::routes::RoutePoint> = serde_json::from_str(&track_json)?;
         let cues = serde_json::from_str(&cues_json)?;
         let roads = serde_json::from_str(&roads_json)?;
+        let climbs = crate::routes::detect_climbs(&points);
 
         Ok(crate::routes::StoredRouteDetail {
             summary,
             points,
             cues,
             roads,
+            climbs,
         })
+    }
+
+    /// Replace custom aid-station/checkpoint cues (`Water`/`Summit`/`Info` with `from_course_point = false`
+    /// or user-added) while preserving turn cues, sorted monotonically by distance.
+    pub fn add_route_checkpoint(
+        &self,
+        id: &str,
+        cp: &crate::routes::RouteCheckpointInput,
+    ) -> Result<crate::routes::StoredRouteDetail> {
+        let detail = self.get_route_detail(id)?;
+        if detail.points.is_empty() {
+            return Err(crate::error::BlazeError::Command(
+                "Route has no track points.".into(),
+            ));
+        }
+        let target_dist = cp.dist_m.clamp(0.0, detail.summary.distance_m);
+        let mut best_idx = 0usize;
+        let mut best_diff = f64::MAX;
+        for (i, pt) in detail.points.iter().enumerate() {
+            let diff = (pt.cum_dist_m - target_dist).abs();
+            if diff < best_diff {
+                best_diff = diff;
+                best_idx = i;
+            }
+        }
+        let snap = &detail.points[best_idx];
+        let label = crate::routes::sanitize_ascii(&cp.name, 47);
+        if label.is_empty() {
+            return Err(crate::error::BlazeError::Command(
+                "Checkpoint name cannot be empty.".into(),
+            ));
+        }
+        let mut cues = detail.cues;
+        cues.push(crate::routes::RouteCue {
+            dist_m: snap.cum_dist_m,
+            lat: snap.lat,
+            lon: snap.lon,
+            track_idx: best_idx,
+            turn_type: cp.turn_type,
+            text: label,
+            from_course_point: true,
+        });
+        cues.sort_by(|a, b| {
+            a.dist_m
+                .partial_cmp(&b.dist_m)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let cues_json = serde_json::to_string(&cues)?;
+        self.conn.execute(
+            "UPDATE routes SET cues_json = ?2, cue_count = ?3 WHERE id = ?1",
+            params![id, cues_json, cues.len() as i64],
+        )?;
+        self.get_route_detail(id)
     }
 
     pub fn set_route_sync(&self, id: &str, sync_to_watch: bool) -> Result<()> {
