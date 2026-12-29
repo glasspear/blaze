@@ -4,6 +4,17 @@ All notable changes to Blaze are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0-beta-3] - 2026-12-29
+
+### Added
+- Custom item support in `flat_items_id_sec` routine serialization for Stretching custom stretches.
+- Run Type selector (`Road`, `Trail`, `Track`, `Treadmill`) and default Treadmill preset (with GPS/map off) in Blaze Run Profile Designer.
+
+### Fixed
+- Match `RoutineBuilder` payload byte estimate to custom `flat_items_id_sec` items and guard all-digit custom item IDs.
+- Record `EMPTY` checkpoint when syncing empty `routines_v1` apps so cleared routines no longer stay stuck in pending sync.
+- Renamed `includeUpdaterJson` to `uploadUpdaterJson` in the release workflow for `tauri-apps/tauri-action@v1`.
+
 ## [0.4.0-beta-2] - 2026-12-29
 
 ### Added
