@@ -37,6 +37,7 @@ export function RunProfileDesigner({
   onToast,
 }: RunProfileDesignerProps) {
   const [config, setConfig] = useState<RunProfilesConfig | null>(null);
+  const [savedConfig, setSavedConfig] = useState<RunProfilesConfig | null>(null);
   const [selectedProfileIdx, setSelectedProfileIdx] = useState(0);
   const [selectedScreenIdx, setSelectedScreenIdx] = useState(0);
   const [selectedSlotIdx, setSelectedSlotIdx] = useState(0);
@@ -51,6 +52,7 @@ export function RunProfileDesigner({
     invoke<RunProfilesConfig>("get_run_profiles")
       .then((cfg) => {
         setConfig(cfg);
+        setSavedConfig(structuredClone(cfg));
         setSelectedProfileIdx(Math.min(cfg.active_profile, Math.max(0, cfg.profiles.length - 1)));
       })
       .catch((e) => onToast("err", String(e)));
@@ -132,6 +134,10 @@ export function RunProfileDesigner({
 
   const profile: RunProfile = config.profiles[selectedProfileIdx] ?? config.profiles[0];
   const screen: RunDataScreen = profile.screens[selectedScreenIdx] ?? profile.screens[0];
+  const savedProfileMatch = savedConfig?.profiles.find((p) => p.id === profile.id) ?? null;
+  const profileDirty =
+    savedProfileMatch !== null &&
+    JSON.stringify(profile) !== JSON.stringify(savedProfileMatch);
 
   const updateConfig = (fn: (prev: RunProfilesConfig) => RunProfilesConfig) => {
     setConfig((prev) => (prev ? fn(prev) : prev));
@@ -166,6 +172,7 @@ export function RunProfileDesigner({
     try {
       const saved = await invoke<RunProfilesConfig>("save_run_profiles", { config });
       setConfig(saved);
+      setSavedConfig(structuredClone(saved));
       setDirty(false);
       onPendingChanged?.();
       onToast("ok", "Saved Blaze Run data screens.");
@@ -295,53 +302,11 @@ export function RunProfileDesigner({
             ))}
             {config.profiles.length < MAX_PROFILES && (
               <button type="button" className="btn sm" onClick={addProfile}>
-                <Plus size={12} /> Add Profile
+                <Plus size={12} /> New
               </button>
             )}
           </div>
           <div className="row" style={{ gap: 8 }}>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={!dirty || saving}
-              onClick={async () => {
-                try {
-                  const saved = await invoke<RunProfilesConfig>("get_run_profiles");
-                  setConfig(saved);
-                  setSelectedProfileIdx(
-                    Math.min(saved.active_profile, Math.max(0, saved.profiles.length - 1))
-                  );
-                  setSelectedScreenIdx(0);
-                  setSelectedSlotIdx(0);
-                  setDirty(false);
-                  onToast("ok", "Reverted to last saved profiles.");
-                } catch (e) {
-                  onToast("err", String(e));
-                }
-              }}
-            >
-              <RotateCcw size={13} /> Revert
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={saving}
-              onClick={async () => {
-                try {
-                  const defs = await invoke<RunProfilesConfig>("get_default_run_profiles");
-                  setConfig(defs);
-                  setSelectedProfileIdx(0);
-                  setSelectedScreenIdx(0);
-                  setSelectedSlotIdx(0);
-                  setDirty(true);
-                  onToast("ok", "Loaded default profiles — click Save to keep.");
-                } catch (e) {
-                  onToast("err", String(e));
-                }
-              }}
-            >
-              Reset Defaults
-            </button>
             <button
               type="button"
               className="btn sm"
@@ -367,9 +332,18 @@ export function RunProfileDesigner({
           </div>
         </div>
 
-        <div className="row" style={{ flexWrap: "wrap", gap: 14 }}>
+        <div
+          style={{
+            borderTop: "1px solid var(--border)",
+            paddingTop: 12,
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "flex-end",
+            gap: 14,
+          }}
+        >
           <div className="field" style={{ minWidth: 180 }}>
-            <label>Profile Name (max 20 ASCII chars)</label>
+            <label>Profile Name</label>
             <input
               className="inline-input"
               maxLength={20}
@@ -397,7 +371,7 @@ export function RunProfileDesigner({
               <option value="treadmill">Treadmill (GPS off)</option>
             </select>
           </div>
-          <label className="row" style={{ gap: 6, fontSize: 13, marginTop: 18 }}>
+          <label className="row" style={{ gap: 6, fontSize: 13, height: 32 }}>
             <input
               type="checkbox"
               checked={config.active_profile === selectedProfileIdx}
@@ -407,29 +381,80 @@ export function RunProfileDesigner({
                 }
               }}
             />
-            Default active on watch
+            Default on watch
           </label>
-          <label className="row" style={{ gap: 6, fontSize: 13, marginTop: 18 }}>
+          <label className="row" style={{ gap: 6, fontSize: 13, height: 32 }}>
             <input
               type="checkbox"
               checked={profile.run_type === "treadmill" ? false : profile.show_map}
               disabled={profile.run_type === "treadmill"}
               onChange={(e) => updateProfile({ show_map: e.target.checked })}
             />
-            {profile.run_type === "treadmill"
-              ? "Nav Map disabled (GPS off)"
-              : "Include Nav Map screen when route is armed"}
+            {profile.run_type === "treadmill" ? "Nav Map off (GPS off)" : "Nav Map"}
           </label>
-          {config.profiles.length > 1 && (
+          <div className="row" style={{ gap: 6, marginLeft: "auto" }}>
             <button
               type="button"
               className="btn sm"
-              style={{ marginTop: 18, marginLeft: "auto" }}
-              onClick={deleteProfile}
+              disabled={!profileDirty || saving}
+              title="Revert only this profile to its last saved state"
+              onClick={() => {
+                if (!savedProfileMatch) return;
+                updateConfig((prev) => ({
+                  ...prev,
+                  profiles: prev.profiles.map((p, i) =>
+                    i === selectedProfileIdx ? structuredClone(savedProfileMatch) : p
+                  ),
+                }));
+                setSelectedScreenIdx(0);
+                setSelectedSlotIdx(0);
+                onToast("ok", `Reverted "${savedProfileMatch.name}".`);
+              }}
             >
-              <Trash2 size={12} /> Delete Profile
+              <RotateCcw size={12} /> Revert Profile
             </button>
-          )}
+            {config.profiles.length > 1 && (
+              <button
+                type="button"
+                className="btn sm"
+                onClick={deleteProfile}
+              >
+                <Trash2 size={12} /> Delete
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div
+          className="row between"
+          style={{
+            borderTop: "1px solid var(--border)",
+            paddingTop: 8,
+            fontSize: 12,
+          }}
+        >
+          <span className="muted">Max 20 ASCII chars per name · up to {MAX_PROFILES} profiles</span>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={saving}
+            title="Replace all profiles with Road, Trail, Track, Treadmill, and Race — click Save to keep"
+            onClick={async () => {
+              try {
+                const defs = await invoke<RunProfilesConfig>("get_default_run_profiles");
+                setConfig(defs);
+                setSelectedProfileIdx(0);
+                setSelectedScreenIdx(0);
+                setSelectedSlotIdx(0);
+                setDirty(true);
+                onToast("ok", "Loaded default profiles — click Save to keep.");
+              } catch (e) {
+                onToast("err", String(e));
+              }
+            }}
+          >
+            Restore Default Profiles
+          </button>
         </div>
       </div>
 
