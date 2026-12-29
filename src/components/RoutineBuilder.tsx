@@ -104,14 +104,36 @@ function estimateSerializedBytes(spec: RoutineBuilderSpec, activeRoutines: Saved
   if (spec.output_format === "flat_items_id_sec") {
     const r = activeRoutines[0];
     if (!r) return 0;
-    const items: { id: number; sec: number }[] = [];
+    const minSec = spec.min_duration_s ?? 5;
+    const maxSec = spec.max_duration_s ?? 600;
+    const clampSec = (val: number | null | undefined) =>
+      Math.min(maxSec, Math.max(minSec, val ?? 30));
+    const pushStep = (
+      out: ({ id: number; sec: number } | { name: string; sec: number; bilateral: boolean })[],
+      s: RoutineStep
+    ) => {
+      const sec = clampSec(s.duration_s);
+      if (/^\d+$/.test(s.id)) {
+        out.push({ id: Number(s.id), sec });
+      } else if (spec.allow_custom_items) {
+        const asciiName = s.name
+          .trim()
+          .replace(/[^\x20-\x7e]/g, "")
+          .slice(0, 27)
+          .trim();
+        out.push({ name: asciiName, sec, bilateral: !!s.bilateral });
+      } else {
+        out.push({ id: 0, sec });
+      }
+    };
+    const items: ({ id: number; sec: number } | { name: string; sec: number; bilateral: boolean })[] = [];
     for (const n of r.nodes) {
       if (n.kind === "step") {
-        items.push({ id: Number(n.step.id) || 0, sec: n.step.duration_s ?? 30 });
+        pushStep(items, n.step);
       } else {
         for (let i = 0; i < Math.max(1, n.rounds); i++) {
           for (const s of n.steps) {
-            items.push({ id: Number(s.id) || 0, sec: s.duration_s ?? 30 });
+            pushStep(items, s);
           }
         }
       }
@@ -1001,7 +1023,8 @@ export function RoutineBuilder({
                 onClick={() => {
                   const nm = customName.trim();
                   if (!nm) return;
-                  const id = nm.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "custom";
+                  const rawId = nm.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "custom";
+                  const id = /^\d+$/.test(rawId) ? `custom_${rawId}` : rawId;
                   handleAddStep(
                     makeStepFromCatalog(spec, {
                       id,
