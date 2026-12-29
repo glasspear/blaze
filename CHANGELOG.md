@@ -4,6 +4,17 @@ All notable changes to Blaze are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0-beta-4] - 2026-12-29
+
+### Added
+- Automatic climb detection and `.uroute` v2 format with embedded elevation profile and climb segments for Blaze Run Climb View.
+- Course Pacing and Aid-Station Planner in Routes with Minetti grade-adjusted pacing and route checkpoints.
+- Track default preset in Blaze Run Profile Designer (6 profiles max) with per-profile Revert and Restore Default Profiles actions.
+
+### Improved
+- Replaced HTML5 drag-and-drop with pointer-events drag-and-drop in the Blaze Run data screen designer and cleaned up the two-row header layout.
+- Plain-English copy pass across UI views, removing em-dashes and en-dashes and shortening labels.
+
 ## [0.4.0-beta-3] - 2026-12-29
 
 ### Added
