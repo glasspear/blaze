@@ -395,7 +395,7 @@ export function BlazeAppsView({
                       !watchConnected
                         ? "Connect watch first"
                         : !hasInstallSource
-                        ? "No local .uapp or GitHub release found — click Check Updates or Pick .uapp"
+                        ? "No .uapp or GitHub release found. Click Check Updates or Pick .uapp."
                         : `${actionLabel} ${app.entry.name}`
                     }
                     onClick={(e) => {

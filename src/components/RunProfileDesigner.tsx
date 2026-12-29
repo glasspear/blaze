@@ -268,7 +268,7 @@ export function RunProfileDesigner({
             : undefined
         }
         onClick={() => setSelectedSlotIdx(slotIdx)}
-        title={`Slot ${slotIdx + 1}: ${meta.label} — drag a metric here or click to select`}
+        title={`Slot ${slotIdx + 1}: ${meta.label}. Drag a metric here or click to select.`}
       >
         <span className="watch-slot-label">{meta.label}</span>
         <span className="watch-slot-value" style={{ color }}>
@@ -433,12 +433,12 @@ export function RunProfileDesigner({
             fontSize: 12,
           }}
         >
-          <span className="muted">Max 20 ASCII chars per name · up to {MAX_PROFILES} profiles</span>
+          <span className="muted">Up to 20 characters per name, max {MAX_PROFILES} profiles.</span>
           <button
             type="button"
             className="btn sm"
             disabled={saving}
-            title="Replace all profiles with Road, Trail, Track, Treadmill, and Race — click Save to keep"
+            title="Load all 5 default profiles (Road, Trail, Track, Treadmill, Race). Click Save to keep."
             onClick={async () => {
               try {
                 const defs = await invoke<RunProfilesConfig>("get_default_run_profiles");
@@ -447,7 +447,7 @@ export function RunProfileDesigner({
                 setSelectedScreenIdx(0);
                 setSelectedSlotIdx(0);
                 setDirty(true);
-                onToast("ok", "Loaded default profiles — click Save to keep.");
+                onToast("ok", "Loaded default profiles. Click Save to keep.");
               } catch (e) {
                 onToast("err", String(e));
               }
@@ -460,7 +460,7 @@ export function RunProfileDesigner({
 
       {/* Visual Designer Grid */}
       <div className="run-designer-grid">
-        {/* Left: 240x240 ABGR2222 Round Watch Preview */}
+        {/* Left: 240x240 Round Watch Preview */}
         <div className="card" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
           <div className="row between" style={{ width: "100%", flexWrap: "wrap", gap: 6 }}>
             <div className="row" style={{ gap: 4 }}>
@@ -507,7 +507,7 @@ export function RunProfileDesigner({
             </div>
           </div>
 
-          <div className="watch-bezel-240" aria-label="240x240 ABGR2222 watch preview">
+          <div className="watch-bezel-240" aria-label="240x240 watch preview">
             <div className={`watch-face-240 layout-${screen.layout}`}>
               {screen.layout === 1 && renderSlot(0, "hero")}
               {screen.layout === 2 && (
@@ -543,7 +543,7 @@ export function RunProfileDesigner({
           </div>
 
           <div className="muted" style={{ fontSize: 11, textAlign: "center" }}>
-            240×240 ABGR2222 preview · Drag a metric onto a slot or select a slot and click a metric
+            240x240 preview. Drag a metric onto a slot, or click a slot then pick a metric.
           </div>
         </div>
 
@@ -551,7 +551,7 @@ export function RunProfileDesigner({
         <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div className="row between">
             <strong style={{ fontSize: 13 }}>
-              Metrics Palette — editing Slot {selectedSlotIdx + 1}
+              Metrics (Slot {selectedSlotIdx + 1})
             </strong>
           </div>
           {METRIC_CATEGORIES.map((cat) => (

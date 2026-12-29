@@ -101,7 +101,7 @@ export function WorkoutBuilder({
       return;
     }
     if (overSteps) {
-      onToast("err", "Workout exceeds 100 FIT step limit.");
+      onToast("err", "Workout exceeds the 100-step limit.");
       return;
     }
     setPushing(true);
@@ -337,7 +337,7 @@ export function WorkoutBuilder({
               onClick={handlePush}
               title={
                 watchConnected
-                  ? "Encode FIT and push to watch"
+                  ? "Push workout to watch"
                   : "Queue workout to sync automatically next time you connect your watch"
               }
             >
@@ -398,7 +398,7 @@ export function WorkoutBuilder({
             {" "}· Expanded steps: <strong>{totals.stepInstances}</strong>
           </span>
           <span style={{ color: overSteps ? "var(--err-text)" : undefined }}>
-            FIT steps: <strong>{totals.fitStepCount} / 100</strong>
+            Steps: <strong>{totals.fitStepCount} / 100</strong>
           </span>
         </div>
       </div>

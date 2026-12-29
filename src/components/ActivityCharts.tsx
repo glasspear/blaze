@@ -371,7 +371,7 @@ export function ActivityCharts({
             <div className="row" style={{ gap: 8 }}>
               <strong style={{ fontSize: 12 }}>Selected Interval</strong>
               <span className="pill accent tabular">
-                {formatDurationMs(sliceStats.startElapsedS * 1000)} –{" "}
+                {formatDurationMs(sliceStats.startElapsedS * 1000)} to{" "}
                 {formatDurationMs(sliceStats.endElapsedS * 1000)}
               </span>
             </div>

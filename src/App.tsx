@@ -753,7 +753,7 @@ export default function App() {
     });
     const unlistenConnected = listen<WatchStatus>("watch-connected", () => {
       if (settingsRef.current.auto_sync_on_connect && !syncingRef.current) {
-        showToast("ok", "UNA Watch detected — starting automatic sync...");
+        showToast("ok", "UNA Watch connected. Starting sync...");
         handleSync();
       }
     });
@@ -2287,7 +2287,7 @@ export default function App() {
                   <div className="card empty-state">
                     <CalendarDays size={24} className="muted" />
                     <strong>No workouts here yet</strong>
-                    <p className="muted">Sync with Intervals.icu or push a local FIT workout.</p>
+                    <p className="muted">Sync with Intervals.icu or import a workout file.</p>
                   </div>
                 )}
                 {filteredWorkouts.map((w) => (
@@ -3574,9 +3574,9 @@ export default function App() {
                   {watchSubTab === "blaze_apps"
                     ? "Install and update Blaze watch apps over USB or BLE."
                     : watchSubTab === "blaze_run"
-                    ? "Visual 240×240 data screen designer synced to Blaze Run via run_profiles.json."
+                    ? "Customize 240x240 data screens for Blaze Run (run_profiles.json)."
                     : watchSubTab === "blaze_sundial"
-                    ? "Watch Face Designer synced to Blaze Sundial via face.json."
+                    ? "Customize your Blaze Sundial face (face.json)."
                     : watchSubTab === "devtools"
                     ? "Serial console, RAM/stack monitor, and raw .uapp sideloading."
                     : "Data dashboards synced from your watch apps."}

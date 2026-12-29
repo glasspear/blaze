@@ -184,7 +184,7 @@ export function EverfitImportModal({
             <textarea
               className="rb-input"
               rows={7}
-              placeholder={"RUN|STRENGTH (540)\nEquipment: Dumbbell, Resistance Band\nSUPERSET — 3 Sets\n1. Dumbbell Seated Military Press 12 lb x 12\nEach side\nREST 30s"}
+              placeholder={"RUN|STRENGTH (540)\nEquipment: Dumbbell, Resistance Band\nSUPERSET - 3 Sets\n1. Dumbbell Seated Military Press 12 lb x 12\nEach side\nREST 30s"}
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
             />
@@ -239,7 +239,7 @@ export function EverfitImportModal({
                     <div className="row" style={{ gap: 6 }}>
                       <Repeat size={13} />
                       <strong style={{ fontSize: 12 }}>
-                        {node.label ?? "Superset"} — {node.rounds}x rounds
+                        {node.label ?? "Superset"} ({node.rounds} rounds)
                       </strong>
                     </div>
                     <div className="rb-block-steps">
@@ -283,7 +283,7 @@ export function EverfitImportModal({
                   style={{ width: 150 }}
                   value={scheduledDate}
                   onChange={(e) => setScheduledDate(e.target.value)}
-                  title="Optional schedule date for FIT Training workout"
+                  title="Optional date to schedule this workout"
                 />
                 <button
                   type="button"

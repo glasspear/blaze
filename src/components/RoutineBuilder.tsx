@@ -958,7 +958,7 @@ export function RoutineBuilder({
           }}
         >
           <div style={{ fontSize: 12.5 }}>
-            <strong>Contains supersets</strong> — built for strength apps, not timed mobility.
+            <strong>Contains supersets.</strong> Built for strength apps, not timed mobility.
           </div>
           {moveTargetApp && (
             <button

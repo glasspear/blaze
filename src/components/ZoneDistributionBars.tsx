@@ -53,7 +53,7 @@ export function ZoneDistributionBars({
           <div className="row tabular" style={{ gap: 12, fontSize: 12 }}>
             <span className="intensity-legend-item">
               <span className="intensity-dot easy" />
-              Easy (Z1–Z2) <strong>{split.easyPct}%</strong>
+              Easy (Z1 to Z2) <strong>{split.easyPct}%</strong>
             </span>
             <span className="intensity-legend-item">
               <span className="intensity-dot moderate" />
@@ -61,7 +61,7 @@ export function ZoneDistributionBars({
             </span>
             <span className="intensity-legend-item">
               <span className="intensity-dot hard" />
-              Hard (Z4–Z5) <strong>{split.hardPct}%</strong>
+              Hard (Z4 to Z5) <strong>{split.hardPct}%</strong>
             </span>
           </div>
         </div>

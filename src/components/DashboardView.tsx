@@ -551,7 +551,7 @@ export function DashboardView({
                                 ? d.distanceM / 1609.344
                                 : d.distanceM / 1000
                             ).toFixed(1)
-                          : "—"}
+                          : "-"}
                       </span>
                       <span
                         className="dash-day-dot"

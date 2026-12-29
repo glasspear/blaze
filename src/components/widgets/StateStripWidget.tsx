@@ -166,7 +166,7 @@ export function StateStripWidget({
                   key={`${pt.ts}-${i}`}
                   className="state-strip-cell"
                   style={{ background: info.color }}
-                  title={`${pt.time} — ${info.label}${pt.value !== null ? ` (${pt.value})` : ""}`}
+                  title={`${pt.time}: ${info.label}${pt.value !== null ? ` (${pt.value})` : ""}`}
                 />
               );
             })}

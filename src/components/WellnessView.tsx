@@ -509,11 +509,11 @@ export function WellnessView({
                   Mirror that cloud folder locally on your Mac/PC (e.g. Google Drive for Desktop) and select it under <strong>Watched Export Folder</strong> on the left.
                 </li>
                 <li>
-                  For history or nutrition, use <strong>Import Folder</strong> (Google Takeout <strong>Google Health</strong> — also include <strong>Fit</strong> for older history; download within ~7 days) or <strong>Import File</strong> (Cronometer <strong>website</strong> → <em>Account settings → Export Data</em> → <code>dailysummary.csv</code> / <code>biometrics.csv</code>).
+                  For history or nutrition, use <strong>Import Folder</strong> (Google Takeout <strong>Google Health</strong> (also include <strong>Fit</strong> for older history; download within ~7 days) or <strong>Import File</strong> (Cronometer <strong>website</strong> → <em>Account settings → Export Data</em> → <code>dailysummary.csv</code> / <code>biometrics.csv</code>).
                 </li>
               </ol>
               <span className="muted" style={{ fontSize: 11, lineHeight: 1.45 }}>
-                Note: Scheduled export has no manual &ldquo;Export now&rdquo; button (timing varies via Android WorkManager) and saves an unencrypted SQLite <code>.zip</code>. Full guide and Syncthing/local-only options are in <code>docs/HEALTH_CONNECT_SETUP.md</code>.
+                Note: Scheduled export has no manual export button, runs on Android's own schedule, and saves an unencrypted <code>.zip</code>. Full guide and Syncthing/local-only options are in <code>docs/HEALTH_CONNECT_SETUP.md</code>.
               </span>
             </div>
           </div>
@@ -768,7 +768,7 @@ export function WellnessView({
                           <CheckCircle2 size={11} /> Intervals
                         </span>
                       ) : (
-                        <span className="muted">—</span>
+                        <span className="muted">-</span>
                       )}
                     </td>
                     <td style={{ padding: "6px 8px" }} className="muted">
