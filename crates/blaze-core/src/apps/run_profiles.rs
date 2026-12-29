@@ -39,10 +39,14 @@ pub struct RunDataScreen {
     pub fields: Vec<String>,
 }
 
+pub const ALLOWED_RUN_TYPES: &[&str] = &["road", "trail", "track", "treadmill"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunProfile {
     pub id: String,
     pub name: String,
+    #[serde(default = "default_run_type")]
+    pub run_type: String,
     #[serde(default = "default_true")]
     pub show_map: bool,
     pub screens: Vec<RunDataScreen>,
@@ -63,6 +67,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_run_type() -> String {
+    "road".into()
+}
+
 fn default_schema_version() -> u32 {
     1
 }
@@ -76,6 +84,7 @@ pub fn default_run_profiles(weight_kg: Option<f64>) -> RunProfilesConfig {
             RunProfile {
                 id: "road".into(),
                 name: "Road Run".into(),
+                run_type: "road".into(),
                 show_map: true,
                 screens: vec![
                     RunDataScreen {
@@ -100,6 +109,7 @@ pub fn default_run_profiles(weight_kg: Option<f64>) -> RunProfilesConfig {
             RunProfile {
                 id: "trail".into(),
                 name: "Trail Run".into(),
+                run_type: "trail".into(),
                 show_map: true,
                 screens: vec![
                     RunDataScreen {
@@ -118,23 +128,25 @@ pub fn default_run_profiles(weight_kg: Option<f64>) -> RunProfilesConfig {
                 ],
             },
             RunProfile {
-                id: "intervals".into(),
-                name: "Intervals".into(),
+                id: "treadmill".into(),
+                name: "Treadmill".into(),
+                run_type: "treadmill".into(),
                 show_map: false,
                 screens: vec![
                     RunDataScreen {
                         layout: 3,
-                        fields: vec!["lap_pace".into(), "lap_dist".into(), "lap_time".into()],
+                        fields: vec!["timer".into(), "hr".into(), "cadence".into()],
                     },
                     RunDataScreen {
-                        layout: 2,
-                        fields: vec!["hr".into(), "hr_zone".into()],
+                        layout: 3,
+                        fields: vec!["hr_zone".into(), "calories".into(), "clock".into()],
                     },
                 ],
             },
             RunProfile {
                 id: "race".into(),
                 name: "Race".into(),
+                run_type: "road".into(),
                 show_map: false,
                 screens: vec![
                     RunDataScreen {
@@ -212,6 +224,17 @@ pub fn validate_and_normalize_profiles(cfg: &RunProfilesConfig) -> Result<RunPro
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
                 .take(24)
                 .collect();
+        let rt_raw = p.run_type.trim().to_ascii_lowercase();
+        let run_type = if ALLOWED_RUN_TYPES.contains(&rt_raw.as_str()) {
+            rt_raw
+        } else {
+            "road".into()
+        };
+        let show_map = if run_type == "treadmill" {
+            false
+        } else {
+            p.show_map
+        };
         profiles.push(RunProfile {
             id: if id_clean.is_empty() {
                 "profile".into()
@@ -219,7 +242,8 @@ pub fn validate_and_normalize_profiles(cfg: &RunProfilesConfig) -> Result<RunPro
                 id_clean
             },
             name: sanitize_ascii_name(&p.name),
-            show_map: p.show_map,
+            run_type,
+            show_map,
             screens,
         });
     }
@@ -306,6 +330,7 @@ mod tests {
             profiles: vec![RunProfile {
                 id: "my run!".into(),
                 name: "Trail — Fast".into(),
+                run_type: "invalid_type".into(),
                 show_map: true,
                 screens: vec![RunDataScreen {
                     layout: 2,
@@ -316,8 +341,17 @@ mod tests {
         let norm = validate_and_normalize_profiles(&cfg)?;
         assert_eq!(norm.active_profile, 0);
         assert_eq!(norm.profiles[0].id, "myrun");
+        assert_eq!(norm.profiles[0].run_type, "road");
         assert!(norm.profiles[0].name.is_ascii());
         assert_eq!(norm.profiles[0].screens[0].fields, vec!["pace", "timer"]);
+
+        let tm = default_run_profiles(None);
+        let treadmill = tm
+            .profiles
+            .iter()
+            .find(|p| p.run_type == "treadmill")
+            .expect("treadmill preset");
+        assert!(!treadmill.show_map);
         Ok(())
     }
 }

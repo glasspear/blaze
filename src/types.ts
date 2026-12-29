@@ -918,6 +918,7 @@ export interface RunDataScreen {
 export interface RunProfile {
   id: string;
   name: string;
+  run_type?: "road" | "trail" | "track" | "treadmill";
   show_map: boolean;
   screens: RunDataScreen[];
 }

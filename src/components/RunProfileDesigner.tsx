@@ -123,6 +123,7 @@ export function RunProfileDesigner({
     const next: RunProfile = {
       id,
       name: `Profile ${config.profiles.length + 1}`,
+      run_type: "road",
       show_map: true,
       screens: [{ layout: 3, fields: ["pace", "distance", "timer"] }],
     };
@@ -257,6 +258,26 @@ export function RunProfileDesigner({
               onChange={(e) => updateProfile({ name: e.target.value })}
             />
           </div>
+          <div className="field" style={{ minWidth: 165 }}>
+            <label>Run Type</label>
+            <select
+              className="inline-input"
+              value={profile.run_type ?? "road"}
+              onChange={(e) => {
+                const rt = e.target.value as "road" | "trail" | "track" | "treadmill";
+                updateProfile(
+                  rt === "treadmill"
+                    ? { run_type: rt, show_map: false }
+                    : { run_type: rt }
+                );
+              }}
+            >
+              <option value="road">Road</option>
+              <option value="trail">Trail</option>
+              <option value="track">Track</option>
+              <option value="treadmill">Treadmill (GPS off)</option>
+            </select>
+          </div>
           <label className="row" style={{ gap: 6, fontSize: 13, marginTop: 18 }}>
             <input
               type="checkbox"
@@ -272,10 +293,13 @@ export function RunProfileDesigner({
           <label className="row" style={{ gap: 6, fontSize: 13, marginTop: 18 }}>
             <input
               type="checkbox"
-              checked={profile.show_map}
+              checked={profile.run_type === "treadmill" ? false : profile.show_map}
+              disabled={profile.run_type === "treadmill"}
               onChange={(e) => updateProfile({ show_map: e.target.checked })}
             />
-            Include Nav Map screen when route is armed
+            {profile.run_type === "treadmill"
+              ? "Nav Map disabled (GPS off)"
+              : "Include Nav Map screen when route is armed"}
           </label>
           {config.profiles.length > 1 && (
             <button
