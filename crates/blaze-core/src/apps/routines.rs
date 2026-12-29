@@ -135,14 +135,35 @@ pub fn serialize_routines_for_watch(
             }
             let mut items = Vec::with_capacity(expanded.len());
             for step in expanded {
-                let numeric_id: u32 = step.id.parse::<u32>().map_err(|_| {
-                    BlazeError::InvalidPath(format!(
+                let sec = clamp_duration(spec, step.duration_s.unwrap_or(30));
+                if let Ok(numeric_id) = step.id.parse::<u32>() {
+                    items.push(json!({ "id": numeric_id, "sec": sec }));
+                } else if spec.allow_custom_items {
+                    let ascii_name: String = step
+                        .name
+                        .trim()
+                        .chars()
+                        .filter(|c| c.is_ascii() && !c.is_ascii_control())
+                        .take(27)
+                        .collect();
+                    let ascii_name = ascii_name.trim();
+                    if ascii_name.is_empty() {
+                        return Err(BlazeError::InvalidPath(format!(
+                            "Custom step '{}' has no ASCII name for flat_items_id_sec",
+                            step.id
+                        )));
+                    }
+                    items.push(json!({
+                        "name": ascii_name,
+                        "sec": sec,
+                        "bilateral": step.bilateral,
+                    }));
+                } else {
+                    return Err(BlazeError::InvalidPath(format!(
                         "Step id '{}' must be numeric for flat_items_id_sec",
                         step.id
-                    ))
-                })?;
-                let sec = clamp_duration(spec, step.duration_s.unwrap_or(30));
-                items.push(json!({ "id": numeric_id, "sec": sec }));
+                    )));
+                }
             }
             serde_json::to_vec(&json!({ "items": items }))?
         }
@@ -306,6 +327,67 @@ mod tests {
             json,
             json!({ "items": [{ "id": 0, "sec": 30 }, { "id": 3, "sec": 10 }] })
         );
+    }
+
+    #[test]
+    fn serializes_flat_items_id_sec_with_custom_items() {
+        let mut spec = stretch_spec();
+        spec.allow_custom_items = true;
+        spec.min_duration_s = Some(15);
+        spec.max_bytes = 2048;
+
+        let active = vec![SavedAppRoutine {
+            id: "r1".into(),
+            app_id: "E47E63DFE06748CA".into(),
+            name: "Mixed Custom".into(),
+            nodes: vec![
+                RoutineNode::Step {
+                    step: RoutineStep {
+                        id: "0".into(),
+                        name: "Wall Calf (Straight)".into(),
+                        duration_s: Some(30),
+                        sets: None,
+                        reps: None,
+                        rest_s: None,
+                        weight: None,
+                        weight_unit: None,
+                        hr_zone: None,
+                        bilateral: true,
+                    },
+                },
+                RoutineNode::Step {
+                    step: RoutineStep {
+                        id: "frog_stretch".into(),
+                        name: "Frog Stretch — Deep Hold Extra Long".into(),
+                        duration_s: Some(5), // below min 15 -> clamped to 15
+                        sets: None,
+                        reps: None,
+                        rest_s: None,
+                        weight: None,
+                        weight_unit: None,
+                        hr_zone: None,
+                        bilateral: true,
+                    },
+                },
+            ],
+            active_on_watch: true,
+            sort_order: 0,
+            updated_at: String::new(),
+        }];
+
+        let bytes = serialize_routines_for_watch(&spec, &active).expect("serialize custom items");
+        let val: serde_json::Value = serde_json::from_slice(&bytes).expect("parse json");
+        assert_eq!(val["items"][0], json!({ "id": 0, "sec": 30 }));
+        assert_eq!(val["items"][1]["sec"], 15);
+        assert_eq!(val["items"][1]["bilateral"], true);
+        let name = val["items"][1]["name"].as_str().expect("name string");
+        assert!(name.is_ascii());
+        assert!(name.len() <= 27);
+        assert!(name.starts_with("Frog Stretch"));
+
+        // When allow_custom_items is false, non-numeric IDs must still be rejected.
+        spec.allow_custom_items = false;
+        assert!(serialize_routines_for_watch(&spec, &active).is_err());
     }
 
     #[test]
