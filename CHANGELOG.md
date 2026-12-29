@@ -4,6 +4,19 @@ All notable changes to Blaze are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0-beta-2] - 2026-12-29
+
+### Added
+- Sync UNA Watch (Mend) resting heart rate and fallback sleep automatically into Wellness, while preserving existing external metrics such as Withings sleep.
+- Direct `.db` file import and read-only SQLite access in the Health Connect importer, with the zip entry limit raised to 4 GB.
+- Built-in Indoor Ride watch app manifest and HR zone target support in Routine Builder.
+
+### Improved
+- Visible dots on sparse Weight and Resting Heart Rate charts in Wellness.
+- Mirror Blaze Sundial preferences into `app_config.json` on watch sync.
+- Updated Android 14+ Health Connect, Google Takeout, and Cronometer setup instructions.
+- Updated Cargo dependencies and bumped the release pipeline to `tauri-apps/tauri-action@v1`.
+
 ## [0.4.0-beta-1] - 2026-12-28
 
 ### Added
