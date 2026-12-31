@@ -659,6 +659,10 @@ where
             let pending = store.pending_uploads(prov.id())?;
             let mut upload_queue = Vec::new();
             for act in pending {
+                // Skip empty crash-recovery stubs on auto-upload (manual upload still available).
+                if act.duration_ms == 0 && act.distance_m <= 0.0 {
+                    continue;
+                }
                 match store.load_activity_raw(&act.id) {
                     Ok((_, bytes)) => upload_queue.push((act, bytes)),
                     Err(e) => report.errors.push(format!("Load '{}': {e}", act.name)),
@@ -745,6 +749,10 @@ where
             let mut upload_queue = Vec::new();
             for act in pending {
                 if !crate::providers::is_smashrun_supported_sport(&act.sport) {
+                    continue;
+                }
+                // Smashrun rejects zero-duration or zero-distance runs (manual upload still available).
+                if act.duration_ms == 0 || act.distance_m <= 0.0 {
                     continue;
                 }
                 match store.load_activity_raw(&act.id) {

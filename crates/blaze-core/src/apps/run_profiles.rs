@@ -145,6 +145,22 @@ pub fn default_run_profiles(weight_kg: Option<f64>) -> RunProfilesConfig {
                 ],
             },
             RunProfile {
+                id: "indoor_track".into(),
+                name: "Indoor Track".into(),
+                run_type: "indoor_track".into(),
+                show_map: false,
+                screens: vec![
+                    RunDataScreen {
+                        layout: 3,
+                        fields: vec!["laps".into(), "lap_time".into(), "timer".into()],
+                    },
+                    RunDataScreen {
+                        layout: 3,
+                        fields: vec!["pace".into(), "hr".into(), "cadence".into()],
+                    },
+                ],
+            },
+            RunProfile {
                 id: "treadmill".into(),
                 name: "Treadmill".into(),
                 run_type: "treadmill".into(),
@@ -333,8 +349,9 @@ mod tests {
         let bytes = serialize_profiles_json(&cfg)?;
         assert!(bytes.len() < 4096);
         let parsed: RunProfilesConfig = serde_json::from_slice(&bytes)?;
-        assert_eq!(parsed.profiles.len(), 5);
+        assert_eq!(parsed.profiles.len(), 6);
         assert!(parsed.profiles.iter().any(|p| p.run_type == "track"));
+        assert!(parsed.profiles.iter().any(|p| p.run_type == "indoor_track"));
         assert!(parsed.profiles.iter().any(|p| p.run_type == "treadmill"));
         assert_eq!(parsed.weight_kg, Some(72.5));
         Ok(())
