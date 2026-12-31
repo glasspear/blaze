@@ -40,7 +40,14 @@ pub struct RunDataScreen {
     pub fields: Vec<String>,
 }
 
-pub const ALLOWED_RUN_TYPES: &[&str] = &["road", "trail", "track", "treadmill", "indoor_track"];
+pub const ALLOWED_RUN_TYPES: &[&str] = &[
+    "road",
+    "trail",
+    "track",
+    "indoor_track",
+    "treadmill",
+    "race",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunProfile {
@@ -179,7 +186,7 @@ pub fn default_run_profiles(weight_kg: Option<f64>) -> RunProfilesConfig {
             RunProfile {
                 id: "race".into(),
                 name: "Race".into(),
-                run_type: "road".into(),
+                run_type: "race".into(),
                 show_map: false,
                 screens: vec![
                     RunDataScreen {
@@ -218,13 +225,12 @@ pub fn validate_and_normalize_profiles(cfg: &RunProfilesConfig) -> Result<RunPro
             "At least one run profile is required.".into(),
         ));
     }
-    if cfg.profiles.len() > MAX_PROFILES {
-        return Err(BlazeError::InvalidPath(format!(
-            "Maximum {MAX_PROFILES} run profiles supported."
-        )));
-    }
-    let mut profiles = Vec::with_capacity(cfg.profiles.len());
-    for p in &cfg.profiles {
+    let defaults = default_run_profiles(cfg.weight_kg);
+    let mut normalized_by_type: std::collections::HashMap<String, RunProfile> =
+        std::collections::HashMap::new();
+    let mut active_rt: Option<String> = None;
+
+    for (orig_idx, p) in cfg.profiles.iter().enumerate() {
         if p.screens.is_empty() {
             return Err(BlazeError::InvalidPath(format!(
                 "Profile '{}' must have at least one data screen.",
@@ -257,34 +263,56 @@ pub fn validate_and_normalize_profiles(cfg: &RunProfilesConfig) -> Result<RunPro
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
                 .take(24)
                 .collect();
-        let rt_raw = p.run_type.trim().to_ascii_lowercase();
+        let mut rt_raw = p.run_type.trim().to_ascii_lowercase();
+        // Migrate legacy Race profile that recorded under run_type "road".
+        if id_clean == "race" && rt_raw == "road" {
+            rt_raw = "race".into();
+        }
         let run_type = if ALLOWED_RUN_TYPES.contains(&rt_raw.as_str()) {
             rt_raw
         } else {
             "road".into()
         };
-        let show_map = if run_type == "treadmill" {
+        if orig_idx == cfg.active_profile {
+            active_rt = Some(run_type.clone());
+        }
+        let show_map = if run_type == "treadmill" || run_type == "indoor_track" {
             false
         } else {
             p.show_map
         };
-        profiles.push(RunProfile {
-            id: if id_clean.is_empty() {
-                "profile".into()
-            } else {
-                id_clean
-            },
-            name: sanitize_ascii_name(&p.name),
-            run_type,
-            show_map,
-            screens,
-        });
+        normalized_by_type
+            .entry(run_type.clone())
+            .or_insert_with(|| {
+                let (id, name) = defaults
+                    .profiles
+                    .iter()
+                    .find(|d| d.run_type == run_type)
+                    .map(|d| (d.id.clone(), sanitize_ascii_name(&d.name)))
+                    .unwrap_or_else(|| (run_type.clone(), "Run".into()));
+                RunProfile {
+                    id,
+                    name,
+                    run_type,
+                    show_map,
+                    screens,
+                }
+            });
     }
-    let active_profile = if cfg.active_profile < profiles.len() {
-        cfg.active_profile
-    } else {
-        0
-    };
+
+    // Strictly 1:1 fixed 6 run types in canonical order.
+    let mut profiles = Vec::with_capacity(ALLOWED_RUN_TYPES.len());
+    for def in defaults.profiles {
+        if let Some(existing) = normalized_by_type.remove(&def.run_type) {
+            profiles.push(existing);
+        } else {
+            profiles.push(def);
+        }
+    }
+
+    let active_profile = active_rt
+        .and_then(|rt| profiles.iter().position(|p| p.run_type == rt))
+        .unwrap_or(0);
     let weight_kg = cfg.weight_kg.filter(|w| *w >= 20.0 && *w <= 300.0);
     Ok(RunProfilesConfig {
         schema_version: 1,
@@ -358,46 +386,59 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_unknown_metrics_and_non_ascii_names() -> Result<()> {
+    fn normalizes_unknown_metrics_and_enforces_six_types() -> Result<()> {
         let cfg = RunProfilesConfig {
             schema_version: 1,
             active_profile: 9,
             weight_kg: Some(70.0),
-            profiles: vec![RunProfile {
-                id: "my run!".into(),
-                name: "Trail — Fast".into(),
-                run_type: "invalid_type".into(),
-                show_map: true,
-                screens: vec![RunDataScreen {
-                    layout: 2,
-                    fields: vec!["pace".into(), "bogus_metric".into()],
-                }],
-            }],
+            profiles: vec![
+                RunProfile {
+                    id: "my run!".into(),
+                    name: "Trail — Fast".into(),
+                    run_type: "invalid_type".into(),
+                    show_map: true,
+                    screens: vec![RunDataScreen {
+                        layout: 2,
+                        fields: vec!["pace".into(), "bogus_metric".into()],
+                    }],
+                },
+                RunProfile {
+                    id: "race".into(),
+                    name: "Race".into(),
+                    run_type: "road".into(), // legacy race migrated to run_type "race"
+                    show_map: false,
+                    screens: vec![RunDataScreen {
+                        layout: 2,
+                        fields: vec!["avg_pace".into(), "timer".into()],
+                    }],
+                },
+            ],
         };
         let norm = validate_and_normalize_profiles(&cfg)?;
         assert_eq!(norm.active_profile, 0);
-        assert_eq!(norm.profiles[0].id, "myrun");
+        assert_eq!(norm.profiles.len(), 6);
         assert_eq!(norm.profiles[0].run_type, "road");
         assert!(norm.profiles[0].name.is_ascii());
         assert_eq!(norm.profiles[0].screens[0].fields, vec!["pace", "timer"]);
-
-        let tm = default_run_profiles(None);
-        let treadmill = tm
-            .profiles
-            .iter()
-            .find(|p| p.run_type == "treadmill")
-            .expect("treadmill preset");
-        assert!(!treadmill.show_map);
+        assert_eq!(norm.profiles[3].run_type, "indoor_track");
+        assert!(!norm.profiles[3].show_map);
+        assert_eq!(norm.profiles[4].run_type, "treadmill");
+        assert!(!norm.profiles[4].show_map);
+        assert_eq!(norm.profiles[5].run_type, "race");
+        assert_eq!(
+            norm.profiles[5].screens[0].fields,
+            vec!["avg_pace", "timer"]
+        );
 
         let indoor = RunProfilesConfig {
             schema_version: 1,
             active_profile: 0,
             weight_kg: Some(70.0),
             profiles: vec![RunProfile {
-                id: "indoor".into(),
+                id: "indoor_track".into(),
                 name: "Indoor Track".into(),
                 run_type: "indoor_track".into(),
-                show_map: false,
+                show_map: true, // forced false for GPS-off types
                 screens: vec![RunDataScreen {
                     layout: 2,
                     fields: vec!["laps".into(), "timer".into()],
@@ -405,8 +446,10 @@ mod tests {
             }],
         };
         let norm_in = validate_and_normalize_profiles(&indoor)?;
-        assert_eq!(norm_in.profiles[0].run_type, "indoor_track");
-        assert_eq!(norm_in.profiles[0].screens[0].fields, vec!["laps", "timer"]);
+        assert_eq!(norm_in.profiles.len(), 6);
+        assert_eq!(norm_in.profiles[3].run_type, "indoor_track");
+        assert!(!norm_in.profiles[3].show_map);
+        assert_eq!(norm_in.profiles[3].screens[0].fields, vec!["laps", "timer"]);
         Ok(())
     }
 }

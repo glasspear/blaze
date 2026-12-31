@@ -17,7 +17,6 @@ interface RunProfileDesignerProps {
   onToast: (kind: "ok" | "err", text: string) => void;
 }
 
-const MAX_PROFILES = 6;
 const MAX_SCREENS = 4;
 
 interface DragState {
@@ -202,34 +201,6 @@ export function RunProfileDesigner({
     }
   };
 
-  const addProfile = () => {
-    if (config.profiles.length >= MAX_PROFILES) return;
-    const id = `profile_${Date.now().toString(36)}`;
-    const next: RunProfile = {
-      id,
-      name: `Profile ${config.profiles.length + 1}`,
-      run_type: "road",
-      show_map: true,
-      screens: [{ layout: 3, fields: ["pace", "distance", "timer"] }],
-    };
-    updateConfig((prev) => ({ ...prev, profiles: [...prev.profiles, next] }));
-    setSelectedProfileIdx(config.profiles.length);
-    setSelectedScreenIdx(0);
-    setSelectedSlotIdx(0);
-  };
-
-  const deleteProfile = () => {
-    if (config.profiles.length <= 1) return;
-    updateConfig((prev) => {
-      const profiles = prev.profiles.filter((_, i) => i !== selectedProfileIdx);
-      const active_profile = prev.active_profile >= profiles.length ? 0 : prev.active_profile;
-      return { ...prev, profiles, active_profile };
-    });
-    setSelectedProfileIdx(0);
-    setSelectedScreenIdx(0);
-    setSelectedSlotIdx(0);
-  };
-
   const addScreen = () => {
     if (profile.screens.length >= MAX_SCREENS) return;
     updateProfile({
@@ -300,11 +271,6 @@ export function RunProfileDesigner({
                 {idx === config.active_profile ? " ★" : ""}
               </button>
             ))}
-            {config.profiles.length < MAX_PROFILES && (
-              <button type="button" className="btn sm" onClick={addProfile}>
-                <Plus size={12} /> New
-              </button>
-            )}
           </div>
           <div className="row" style={{ gap: 8 }}>
             <button
@@ -338,41 +304,20 @@ export function RunProfileDesigner({
             paddingTop: 12,
             display: "flex",
             flexWrap: "wrap",
-            alignItems: "flex-end",
+            alignItems: "center",
             gap: 14,
           }}
         >
-          <div className="field" style={{ minWidth: 180 }}>
-            <label>Profile Name</label>
-            <input
-              className="inline-input"
-              maxLength={20}
-              value={profile.name}
-              onChange={(e) => updateProfile({ name: e.target.value })}
-            />
-          </div>
-          <div className="field" style={{ minWidth: 165 }}>
-            <label>Run Type</label>
-            <select
-              className="inline-input"
-              value={profile.run_type ?? "road"}
-              onChange={(e) => {
-                const rt = e.target.value as "road" | "trail" | "track" | "treadmill" | "indoor_track";
-                const gpsOff = rt === "treadmill" || rt === "indoor_track";
-                updateProfile(
-                  gpsOff
-                    ? { run_type: rt, show_map: false }
-                    : { run_type: rt }
-                );
-              }}
-            >
-              <option value="road">Road</option>
-              <option value="trail">Trail</option>
-              <option value="track">Track</option>
-              <option value="indoor_track">Indoor Track (GPS off)</option>
-              <option value="treadmill">Treadmill (GPS off)</option>
-            </select>
-          </div>
+          <span style={{ fontSize: 13, fontWeight: 600 }}>
+            {profile.name}
+          </span>
+          <span className="muted" style={{ fontSize: 12 }}>
+            {profile.run_type === "treadmill" || profile.run_type === "indoor_track"
+              ? "GPS off (cadence & stride)"
+              : profile.run_type === "race"
+                ? "GPS on (records as Road)"
+                : "GPS on"}
+          </span>
           <label className="row" style={{ gap: 6, fontSize: 13, height: 32 }}>
             <input
               type="checkbox"
@@ -405,7 +350,7 @@ export function RunProfileDesigner({
               type="button"
               className="btn sm"
               disabled={!profileDirty || saving}
-              title="Revert only this profile to its last saved state"
+              title="Revert this run type to its last saved layout"
               onClick={() => {
                 if (!savedProfileMatch) return;
                 updateConfig((prev) => ({
@@ -419,17 +364,8 @@ export function RunProfileDesigner({
                 onToast("ok", `Reverted "${savedProfileMatch.name}".`);
               }}
             >
-              <RotateCcw size={12} /> Revert Profile
+              <RotateCcw size={12} /> Revert
             </button>
-            {config.profiles.length > 1 && (
-              <button
-                type="button"
-                className="btn sm"
-                onClick={deleteProfile}
-              >
-                <Trash2 size={12} /> Delete
-              </button>
-            )}
           </div>
         </div>
 
@@ -441,12 +377,12 @@ export function RunProfileDesigner({
             fontSize: 12,
           }}
         >
-          <span className="muted">Up to 20 characters per name, max {MAX_PROFILES} profiles.</span>
+          <span className="muted">1:1 screens for each run type (Road, Trail, Track, Indoor Track, Treadmill, Race).</span>
           <button
             type="button"
             className="btn sm"
             disabled={saving}
-            title="Load all 5 default profiles (Road, Trail, Track, Treadmill, Race). Click Save to keep."
+            title="Load default screens for all 6 run types. Click Save to keep."
             onClick={async () => {
               try {
                 const defs = await invoke<RunProfilesConfig>("get_default_run_profiles");
