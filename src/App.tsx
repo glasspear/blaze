@@ -684,9 +684,13 @@ export default function App() {
           wellnessMsg = " · Wellness scan failed";
         }
       }
+      const errMsg =
+        rep.errors.length > 0
+          ? ` · Errors (${rep.errors.length}): ${rep.errors[0]}`
+          : "";
       showToast(
         rep.errors.length ? "err" : "ok",
-        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}${appMsg}${routeMsg}${wellnessMsg}`
+        `Pulled ${rep.activities_pulled} · Uploaded ${rep.activities_uploaded} · Pushed ${rep.workouts_pushed} · Removed ${rep.workouts_removed}${appMsg}${routeMsg}${wellnessMsg}${errMsg}`
       );
     } catch (e) {
       showToast("err", String(e));
