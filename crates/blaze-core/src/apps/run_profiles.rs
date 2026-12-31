@@ -31,6 +31,7 @@ pub const ALLOWED_METRIC_IDS: &[&str] = &[
     "calories",
     "clock",
     "battery",
+    "laps",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +40,7 @@ pub struct RunDataScreen {
     pub fields: Vec<String>,
 }
 
-pub const ALLOWED_RUN_TYPES: &[&str] = &["road", "trail", "track", "treadmill"];
+pub const ALLOWED_RUN_TYPES: &[&str] = &["road", "trail", "track", "treadmill", "indoor_track"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunProfile {
@@ -370,6 +371,25 @@ mod tests {
             .find(|p| p.run_type == "treadmill")
             .expect("treadmill preset");
         assert!(!treadmill.show_map);
+
+        let indoor = RunProfilesConfig {
+            schema_version: 1,
+            active_profile: 0,
+            weight_kg: Some(70.0),
+            profiles: vec![RunProfile {
+                id: "indoor".into(),
+                name: "Indoor Track".into(),
+                run_type: "indoor_track".into(),
+                show_map: false,
+                screens: vec![RunDataScreen {
+                    layout: 2,
+                    fields: vec!["laps".into(), "timer".into()],
+                }],
+            }],
+        };
+        let norm_in = validate_and_normalize_profiles(&indoor)?;
+        assert_eq!(norm_in.profiles[0].run_type, "indoor_track");
+        assert_eq!(norm_in.profiles[0].screens[0].fields, vec!["laps", "timer"]);
         Ok(())
     }
 }

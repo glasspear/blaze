@@ -16,6 +16,7 @@ export const RUN_METRICS: RunMetricMeta[] = [
   { id: "distance", label: "Distance", category: "Time & Distance", sampleKm: "8.42", sampleMi: "5.23", unitKm: "km", unitMi: "mi" },
   { id: "lap_dist", label: "Lap Dist", category: "Time & Distance", sampleKm: "0.64", sampleMi: "0.40", unitKm: "km", unitMi: "mi" },
   { id: "lap_time", label: "Lap Time", category: "Time & Distance", sampleKm: "3:12", sampleMi: "3:12", unitKm: "", unitMi: "" },
+  { id: "laps", label: "Laps", category: "Time & Distance", sampleKm: "5", sampleMi: "5", unitKm: "laps", unitMi: "laps" },
   { id: "pace", label: "Pace", category: "Pace & Speed", sampleKm: "5:02", sampleMi: "8:06", unitKm: "/km", unitMi: "/mi", accentHex: "#00C0C0" },
   { id: "avg_pace", label: "Avg Pace", category: "Pace & Speed", sampleKm: "5:05", sampleMi: "8:11", unitKm: "/km", unitMi: "/mi" },
   { id: "lap_pace", label: "Lap Pace", category: "Pace & Speed", sampleKm: "4:58", sampleMi: "7:59", unitKm: "/km", unitMi: "/mi" },

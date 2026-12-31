@@ -357,9 +357,10 @@ export function RunProfileDesigner({
               className="inline-input"
               value={profile.run_type ?? "road"}
               onChange={(e) => {
-                const rt = e.target.value as "road" | "trail" | "track" | "treadmill";
+                const rt = e.target.value as "road" | "trail" | "track" | "treadmill" | "indoor_track";
+                const gpsOff = rt === "treadmill" || rt === "indoor_track";
                 updateProfile(
-                  rt === "treadmill"
+                  gpsOff
                     ? { run_type: rt, show_map: false }
                     : { run_type: rt }
                 );
@@ -368,6 +369,7 @@ export function RunProfileDesigner({
               <option value="road">Road</option>
               <option value="trail">Trail</option>
               <option value="track">Track</option>
+              <option value="indoor_track">Indoor Track (GPS off)</option>
               <option value="treadmill">Treadmill (GPS off)</option>
             </select>
           </div>
@@ -386,11 +388,17 @@ export function RunProfileDesigner({
           <label className="row" style={{ gap: 6, fontSize: 13, height: 32 }}>
             <input
               type="checkbox"
-              checked={profile.run_type === "treadmill" ? false : profile.show_map}
-              disabled={profile.run_type === "treadmill"}
+              checked={
+                profile.run_type === "treadmill" || profile.run_type === "indoor_track"
+                  ? false
+                  : profile.show_map
+              }
+              disabled={profile.run_type === "treadmill" || profile.run_type === "indoor_track"}
               onChange={(e) => updateProfile({ show_map: e.target.checked })}
             />
-            {profile.run_type === "treadmill" ? "Nav Map off (GPS off)" : "Nav Map"}
+            {profile.run_type === "treadmill" || profile.run_type === "indoor_track"
+              ? "Nav Map off (GPS off)"
+              : "Nav Map"}
           </label>
           <div className="row" style={{ gap: 6, marginLeft: "auto" }}>
             <button

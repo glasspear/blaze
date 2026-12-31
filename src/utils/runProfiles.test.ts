@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { quantizeAbgr2222Hex, resizeScreenLayout, RUN_METRICS } from "./runProfiles";
 
 describe("runProfiles", () => {
-  it("exposes all 17 supported watch metrics", () => {
-    expect(RUN_METRICS.length).toBe(17);
+  it("exposes all 18 supported watch metrics", () => {
+    expect(RUN_METRICS.length).toBe(18);
   });
 
   it("quantizes colors to UNA ABGR2222 2-bit levels", () => {
