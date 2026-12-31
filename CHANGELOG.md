@@ -4,6 +4,15 @@ All notable changes to Blaze are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0-beta-6] - 2026-12-31
+
+### Changed
+- Simplified the Blaze Run designer to a 1:1 set of six fixed run types (Road, Trail, Track, Indoor Track, Treadmill, Race). Existing saved layouts migrate automatically.
+
+### Fixed
+- Skip empty zero-second activity stubs during Intervals.icu and Smashrun auto-uploads. You can still force an upload manually from the activity view.
+- Show sync error details right in the sync toast when any error happens.
+
 ## [0.4.0-beta-5] - 2026-12-31
 
 ### Added
