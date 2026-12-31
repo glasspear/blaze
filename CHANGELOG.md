@@ -4,6 +4,11 @@ All notable changes to Blaze are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0-beta-5] - 2026-12-31
+
+### Added
+- `Indoor Track (GPS off)` run type and `Laps` data field in Blaze Run Profile Designer to match Blaze Run v0.2.5.
+
 ## [0.4.0-beta-4] - 2026-12-29
 
 ### Added
