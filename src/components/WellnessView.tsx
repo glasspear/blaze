@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Scale,
   Settings2,
+  Smartphone,
   Upload,
   Utensils,
 } from "lucide-react";
@@ -36,6 +37,7 @@ interface WellnessViewProps {
   units: "km" | "mi";
   accentHex: string;
   hasIntervalsKey: boolean;
+  bridgeConnected: boolean;
   plugin: PluginState;
   onPluginUpdated: () => void;
   onToast: (kind: "ok" | "err", text: string) => void;
@@ -74,6 +76,7 @@ export function WellnessView({
   units,
   accentHex,
   hasIntervalsKey,
+  bridgeConnected,
   plugin,
   onPluginUpdated,
   onToast,
@@ -230,6 +233,27 @@ export function WellnessView({
     await saveConfig({ watched_folder: selected });
   };
 
+  const handleSyncFromPhone = async () => {
+    setBusy("scan");
+    try {
+      const report = await invoke<WellnessImportReport>("sync_phone_bridge_wellness", {
+        daysBack: range === "30d" ? 30 : range === "90d" ? 90 : 365,
+      });
+      setLastReport(report);
+      const warnSuffix = report.warnings.length > 0 ? ` (${report.warnings[0]})` : "";
+      onToast(
+        "ok",
+        `Health Connect: ${report.days_imported} new, ${report.days_updated} updated (${report.metrics_summary})${warnSuffix}`
+      );
+      await maybeAutoPush();
+      await loadDays();
+    } catch (e) {
+      onToast("err", String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const handleScanFolder = async () => {
     setBusy("scan");
     try {
@@ -335,6 +359,16 @@ export function WellnessView({
           </p>
         </div>
         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          {bridgeConnected && (
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={busy !== null}
+              onClick={handleSyncFromPhone}
+            >
+              <Smartphone size={13} /> {busy === "scan" ? "Syncing..." : "Sync from Phone"}
+            </button>
+          )}
           <button
             type="button"
             className="btn sm"

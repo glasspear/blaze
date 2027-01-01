@@ -2341,6 +2341,61 @@ async fn pull_intervals_wellness(
     })
 }
 
+#[tauri::command]
+async fn sync_phone_bridge_wellness(
+    days_back: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<blaze_core::archive::WellnessImportReport, String> {
+    let bridge = state
+        .bridge
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or_else(|| "Phone Bridge is not connected.".to_string())?;
+    let limit = days_back.unwrap_or(90).clamp(1, 365);
+
+    let resp = tokio::task::spawn_blocking(move || bridge.fetch_health_connect_wellness(limit))
+        .await
+        .map_err(|e| format!("Phone Bridge wellness task failed: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+    let (inserted, updated) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .upsert_wellness_days(&resp.days)
+            .map_err(|e| e.to_string())?
+    };
+
+    let sleep_days = resp.days.iter().filter(|d| d.sleep_secs.is_some()).count();
+    let weight_days = resp.days.iter().filter(|d| d.weight_kg.is_some()).count();
+    let rhr_days = resp.days.iter().filter(|d| d.resting_hr.is_some()).count();
+    let step_days = resp.days.iter().filter(|d| d.steps.is_some()).count();
+    let mut top_sources: Vec<(&String, &usize)> = resp.sources.iter().collect();
+    top_sources.sort_by(|a, b| b.1.cmp(a.1));
+    let sources_part = if top_sources.is_empty() {
+        String::new()
+    } else {
+        let list = top_sources
+            .into_iter()
+            .take(4)
+            .map(|(k, _)| k.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("; sources: {list}")
+    };
+
+    Ok(blaze_core::archive::WellnessImportReport {
+        format: "health_connect_bridge".into(),
+        days_imported: inserted,
+        days_updated: updated,
+        metrics_summary: format!(
+            "{}d (sleep {sleep_days}, weight {weight_days}, rhr {rhr_days}, steps {step_days}{sources_part})",
+            resp.days.len()
+        ),
+        warnings: resp.warnings,
+    })
+}
+
 pub fn run() {
     let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
     let bridge_slot: Arc<Mutex<Option<Arc<LanBridgeTransport>>>> = Arc::new(Mutex::new(None));
@@ -2491,6 +2546,7 @@ pub fn run() {
             list_wellness_days,
             import_wellness_source,
             scan_wellness_watched_folder,
+            sync_phone_bridge_wellness,
             push_wellness_to_provider,
             pull_intervals_wellness,
             get_pending_watch_sync,

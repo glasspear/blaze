@@ -660,7 +660,29 @@ export default function App() {
       let wellnessMsg = "";
       const hcPlugin = plugins.find((p) => p.manifest.id === "health-connect" && p.enabled);
       const hcCfg = hcPlugin?.config ?? {};
-      if (
+      if (hcPlugin && status.bridge_connected) {
+        try {
+          const wRep = await invoke<WellnessImportReport>("sync_phone_bridge_wellness", {
+            daysBack: 30,
+          });
+          wellnessMsg = ` · Health Connect +${wRep.days_imported}/${wRep.days_updated}`;
+          if (
+            hcCfg.push_provider === "intervals_icu" &&
+            hcCfg.auto_push_on_import === true &&
+            hasKey
+          ) {
+            const pRep = await invoke<WellnessPushReport>("push_wellness_to_provider", {
+              daysBack: 30,
+              force: false,
+            });
+            if (pRep.days_pushed > 0) {
+              wellnessMsg += ` (pushed ${pRep.days_pushed})`;
+            }
+          }
+        } catch {
+          wellnessMsg = " · Health Connect sync failed";
+        }
+      } else if (
         hcPlugin &&
         hcCfg.auto_scan_on_sync === true &&
         typeof hcCfg.watched_folder === "string" &&
@@ -1890,6 +1912,7 @@ export default function App() {
               units={settings.units}
               accentHex={accentHex}
               hasIntervalsKey={hasKey}
+              bridgeConnected={status.bridge_connected}
               plugin={hcPlugin}
               onPluginUpdated={() => {
                 invoke<PluginState[]>("list_plugins")
