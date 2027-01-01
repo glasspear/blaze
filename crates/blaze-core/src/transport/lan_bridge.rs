@@ -111,6 +111,7 @@ impl LanBridgeTransport {
 
         let client = Client::builder()
             .timeout(Duration::from_secs(25))
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| BlazeError::Command(format!("Failed to build HTTP client: {e}")))?;
@@ -121,7 +122,9 @@ impl LanBridgeTransport {
                 .bearer_auth(&clean_token)
                 .send()
                 .await
-                .map_err(|e| BlazeError::Command(format!("Bridge unreachable: {e}")))?;
+                .map_err(|e| {
+                    BlazeError::Command(format!("Bridge unreachable: {}", format_reqwest_error(&e)))
+                })?;
 
             let status = resp.status();
             let bytes = resp
@@ -181,10 +184,12 @@ impl LanBridgeTransport {
         }
 
         self.rt.block_on(async {
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| BlazeError::Command(format!("Bridge request failed: {e}")))?;
+            let resp = req.send().await.map_err(|e| {
+                BlazeError::Command(format!(
+                    "Bridge request failed: {}",
+                    format_reqwest_error(&e)
+                ))
+            })?;
             let status = resp.status();
             let bytes = resp
                 .bytes()
@@ -200,6 +205,26 @@ impl LanBridgeTransport {
             }
             Ok(bytes.to_vec())
         })
+    }
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut source = std::error::Error::source(err);
+    while let Some(s) = source {
+        parts.push(s.to_string());
+        source = s.source();
+    }
+    let msg = parts.join(": ");
+    if msg.contains("os error 65")
+        || msg.contains("No route to host")
+        || msg.contains("Permission denied")
+    {
+        format!(
+            "{msg} (on macOS, allow Blaze in System Settings > Privacy & Security > Local Network)"
+        )
+    } else {
+        msg
     }
 }
 
