@@ -9,8 +9,6 @@ import {
   Calendar,
   CalendarDays,
   Check,
-  ChevronDown,
-  ChevronRight,
   Copy,
   Download,
   ExternalLink,
@@ -24,15 +22,11 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Smartphone,
-  Terminal,
   Trash2,
   Trophy,
-  Unplug,
   Upload,
   Usb,
   Watch,
-  X,
 } from "lucide-react";
 import changelogRaw from "../CHANGELOG.md?raw";
 import { parseChangelog } from "./utils/changelog";
@@ -41,7 +35,9 @@ import { ActivityCharts } from "./components/ActivityCharts";
 import { AppDashboard } from "./components/AppDashboard";
 import { BlazeAppsView } from "./components/BlazeAppsView";
 import { BlazeLogo } from "./components/BlazeLogo";
+import { CommandPalette, type CommandItem } from "./components/CommandPalette";
 import { DashboardView } from "./components/DashboardView";
+import { WatchDock } from "./components/WatchDock";
 import { EverfitImportModal } from "./components/EverfitImportModal";
 import { GearView } from "./components/GearView";
 import { RouteMap } from "./components/RouteMap";
@@ -177,11 +173,17 @@ function useSystemTheme(): "dark" | "light" {
 export default function App() {
   const systemTheme = useSystemTheme();
   const [view, setView] = useState<View>("dashboard");
+  const [wellnessSubTab, setWellnessSubTab] = useState<"health" | "insights">("health");
   const [planSubTab, setPlanSubTab] = useState<"workouts" | "routes" | "routines" | "weather" | "create">("workouts");
   const [plugins, setPlugins] = useState<PluginState[]>([]);
   const [watchSubTab, setWatchSubTab] = useState<
-    "integrations" | "blaze_run" | "blaze_sundial" | "blaze_apps" | "devtools"
-  >("integrations");
+    "blaze_sundial" | "blaze_run" | "blaze_apps" | "devtools"
+  >("blaze_sundial");
+  const [settingsTab, setSettingsTab] = useState<
+    "general" | "connections" | "athlete" | "features" | "about"
+  >("general");
+  const [openConn, setOpenConn] = useState<"intervals" | "smashrun" | "tao" | null>(null);
+  const [cmdkOpen, setCmdkOpen] = useState(false);
   const [devMode, setDevMode] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("blaze.devMode") === "true";
@@ -192,20 +194,6 @@ export default function App() {
   const [everfitEnabled, setEverfitEnabled] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("blaze.everfitEnabled") !== "false";
-    } catch {
-      return true;
-    }
-  });
-  const [planNavOpen, setPlanNavOpen] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem("blaze.nav.planOpen") !== "false";
-    } catch {
-      return true;
-    }
-  });
-  const [watchNavOpen, setWatchNavOpen] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem("blaze.nav.watchOpen") !== "false";
     } catch {
       return true;
     }
@@ -223,28 +211,6 @@ export default function App() {
       setEverfitOpen(false);
     }
   }, []);
-  const togglePlanNav = useCallback(() => {
-    setPlanNavOpen((cur) => {
-      const next = !cur;
-      try {
-        window.localStorage.setItem("blaze.nav.planOpen", String(next));
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  }, []);
-  const toggleWatchNav = useCallback(() => {
-    setWatchNavOpen((cur) => {
-      const next = !cur;
-      try {
-        window.localStorage.setItem("blaze.nav.watchOpen", String(next));
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  }, []);
   const toggleDevMode = useCallback((next: boolean) => {
     setDevMode(next);
     try {
@@ -253,7 +219,7 @@ export default function App() {
       // ignore storage errors
     }
     if (!next) {
-      setWatchSubTab((cur) => (cur === "devtools" ? "integrations" : cur));
+      setWatchSubTab((cur) => (cur === "devtools" ? "blaze_sundial" : cur));
     }
   }, []);
   const [status, setStatus] = useState<WatchStatus>({
@@ -270,7 +236,6 @@ export default function App() {
     bridge_battery_pct: null,
     bridge_firmware: null,
   });
-  const [bridgePanelOpen, setBridgePanelOpen] = useState(false);
   const [bridgeUrl, setBridgeUrl] = useState("");
   const [bridgeToken, setBridgeToken] = useState("");
   const [bridgeHasSavedToken, setBridgeHasSavedToken] = useState(false);
@@ -297,7 +262,6 @@ export default function App() {
   const syncingRef = useRef(false);
   const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
   const [pendingSync, setPendingSync] = useState<PendingSyncSummary | null>(null);
-  const [pendingOpen, setPendingOpen] = useState(false);
   const [heightUnit, setHeightUnit] = useState<"cm" | "ft">(() => {
     try {
       return window.localStorage.getItem("blaze.heightUnit") === "ft" ? "ft" : "cm";
@@ -357,7 +321,6 @@ export default function App() {
   const [diagnosticsPreview, setDiagnosticsPreview] = useState<string | null>(null);
   const [copiedDiag, setCopiedDiag] = useState(false);
   const [loadingDiag, setLoadingDiag] = useState(false);
-  const [showChangelogModal, setShowChangelogModal] = useState(false);
   const changelogReleases = useMemo(() => parseChangelog(changelogRaw), []);
   const [ejecting, setEjecting] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
@@ -643,7 +606,7 @@ export default function App() {
       await refreshArchive();
       await refreshWatchApps();
       refreshPendingSync();
-      if (view === "watch" && watchSubTab === "integrations" && selectedAppId) {
+      if (view === "wellness" && wellnessSubTab === "insights" && selectedAppId) {
         invoke<AppDashboardData>("get_app_dashboard", {
           appId: selectedAppId,
           daysBack: appDaysBack > 0 ? appDaysBack : null,
@@ -933,7 +896,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (view !== "watch" || watchSubTab !== "integrations" || !selectedAppId) {
+    if (view !== "wellness" || wellnessSubTab !== "insights" || !selectedAppId) {
       return;
     }
     let cancelled = false;
@@ -954,27 +917,24 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [view, selectedAppId, appDaysBack]);
+  }, [view, wellnessSubTab, selectedAppId, appDaysBack]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdkOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (logBoxRef.current) {
       logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
     }
   }, [devLogText]);
-
-  const handleOpenBridgePanel = async () => {
-    const nextOpen = !bridgePanelOpen;
-    setBridgePanelOpen(nextOpen);
-    if (nextOpen) {
-      try {
-        const cfg = await invoke<BridgeSavedConfig>("get_bridge_saved_config");
-        if (cfg.url && !bridgeUrl) setBridgeUrl(cfg.url);
-        setBridgeHasSavedToken(cfg.has_token);
-      } catch {
-        // ignore if config lookup fails
-      }
-    }
-  };
 
   const handleBridgeConnect = async () => {
     setBridgeBusy(true);
@@ -985,7 +945,6 @@ export default function App() {
       });
       setBridgeToken("");
       setBridgeHasSavedToken(true);
-      setBridgePanelOpen(false);
       showToast(
         "ok",
         `Connected via Phone Bridge${
@@ -1415,231 +1374,263 @@ export default function App() {
       .join("\n");
   }, [devLogText, devLogFilter]);
 
+  const commandItems = useMemo<CommandItem[]>(() => {
+    const nav: CommandItem[] = [
+      { id: "nav-dashboard", section: "Navigate", label: "Dashboard", onSelect: () => setView("dashboard") },
+      { id: "nav-activities", section: "Navigate", label: "Activities", onSelect: () => setView("activities") },
+      { id: "nav-calendar", section: "Navigate", label: "Calendar", onSelect: () => setView("calendar") },
+      {
+        id: "nav-wellness",
+        section: "Navigate",
+        label: "Wellness",
+        hint: "Health & Metrics",
+        onSelect: () => {
+          setWellnessSubTab("health");
+          setView("wellness");
+        },
+      },
+      {
+        id: "nav-insights",
+        section: "Navigate",
+        label: "Watch Insights",
+        hint: "Wellness",
+        onSelect: () => {
+          setWellnessSubTab("insights");
+          setView("wellness");
+        },
+      },
+      {
+        id: "nav-plan-workouts",
+        section: "Navigate",
+        label: "Workouts",
+        hint: "Plan",
+        onSelect: () => {
+          setPlanSubTab("workouts");
+          setView("plan");
+        },
+      },
+      {
+        id: "nav-plan-routes",
+        section: "Navigate",
+        label: "Routes",
+        hint: "Plan",
+        onSelect: () => {
+          setPlanSubTab("routes");
+          setView("plan");
+        },
+      },
+      {
+        id: "nav-plan-routines",
+        section: "Navigate",
+        label: "Routines",
+        hint: "Plan",
+        onSelect: () => {
+          setPlanSubTab("routines");
+          setView("plan");
+        },
+      },
+      {
+        id: "nav-weather",
+        section: "Navigate",
+        label: "Run Weather",
+        hint: "Forecast & Outfit",
+        onSelect: () => {
+          setPlanSubTab("weather");
+          setView("plan");
+        },
+      },
+      { id: "nav-gear", section: "Navigate", label: "Gear", onSelect: () => setView("gear") },
+      {
+        id: "nav-watch-face",
+        section: "Navigate",
+        label: "Watch Face",
+        hint: "Blaze Sundial",
+        onSelect: () => {
+          setWatchSubTab("blaze_sundial");
+          setView("watch");
+        },
+      },
+      {
+        id: "nav-watch-run",
+        section: "Navigate",
+        label: "Run Screens",
+        hint: "Blaze Run",
+        onSelect: () => {
+          setWatchSubTab("blaze_run");
+          setView("watch");
+        },
+      },
+      {
+        id: "nav-watch-catalog",
+        section: "Navigate",
+        label: "App Catalog",
+        hint: "Watch",
+        onSelect: () => {
+          setWatchSubTab("blaze_apps");
+          setView("watch");
+        },
+      },
+      {
+        id: "nav-settings-general",
+        section: "Navigate",
+        label: "Settings",
+        hint: "General",
+        onSelect: () => {
+          setSettingsTab("general");
+          setView("settings");
+        },
+      },
+      {
+        id: "nav-settings-conn",
+        section: "Navigate",
+        label: "Connections",
+        hint: "Settings",
+        onSelect: () => {
+          setSettingsTab("connections");
+          setView("settings");
+        },
+      },
+      {
+        id: "nav-settings-athlete",
+        section: "Navigate",
+        label: "Athlete & Zones",
+        hint: "Settings",
+        onSelect: () => {
+          setSettingsTab("athlete");
+          setView("settings");
+        },
+      },
+      {
+        id: "nav-settings-features",
+        section: "Navigate",
+        label: "Features & Dev",
+        hint: "Settings",
+        onSelect: () => {
+          setSettingsTab("features");
+          setView("settings");
+        },
+      },
+      {
+        id: "nav-settings-about",
+        section: "Navigate",
+        label: "About & Updates",
+        hint: "Settings",
+        onSelect: () => {
+          setSettingsTab("about");
+          setView("settings");
+        },
+      },
+    ];
+    if (devMode) {
+      nav.push({
+        id: "nav-watch-dev",
+        section: "Navigate",
+        label: "Dev Tools",
+        hint: "Watch",
+        onSelect: () => {
+          setWatchSubTab("devtools");
+          setView("watch");
+          if (status.usb_serial_available) refreshDevTools();
+        },
+      });
+    }
+
+    const acts: CommandItem[] = [
+      {
+        id: "act-sync",
+        section: "Actions",
+        label: "Sync Watch Now",
+        hint: watchConnected ? "Ready" : "Offline",
+        disabled: !watchConnected || syncing,
+        onSelect: () => void handleSync(),
+      },
+      {
+        id: "act-hc",
+        section: "Actions",
+        label: "Sync Health Connect from Phone",
+        hint: status.bridge_connected ? "Phone Bridge" : "Offline",
+        disabled: !status.bridge_connected,
+        onSelect: async () => {
+          try {
+            const rep = await invoke<WellnessImportReport>("sync_phone_bridge_wellness", {
+              daysBack: 30,
+            });
+            showToast(
+              "ok",
+              `Health Connect: ${rep.days_imported} new, ${rep.days_updated} updated.`
+            );
+            refreshWellnessDays();
+          } catch (e) {
+            showToast("err", String(e));
+          }
+        },
+      },
+      {
+        id: "act-theme",
+        section: "Actions",
+        label: `Switch to ${effectiveTheme === "dark" ? "Light" : "Dark"} Theme`,
+        onSelect: () =>
+          void persistSettings({
+            ...settings,
+            theme_mode: effectiveTheme === "dark" ? "light" : "dark",
+          }),
+      },
+    ];
+
+    const recentActs: CommandItem[] = activities.slice(0, 20).map((a) => ({
+      id: `act-open-${a.id}`,
+      section: "Activities",
+      label: a.name,
+      hint: `${formatDate(a.started_at)} · ${formatDistance(a.distance_m, settings.units)}`,
+      onSelect: () => {
+        setSelectedActivity(a);
+        setView("activities");
+      },
+    }));
+
+    return [...acts, ...nav, ...recentActs];
+  }, [
+    activities,
+    devMode,
+    effectiveTheme,
+    settings.units,
+    status.bridge_connected,
+    status.usb_serial_available,
+    syncing,
+    watchConnected,
+  ]);
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <BlazeLogo size={32} />
+          <BlazeLogo size={28} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <h1>Blaze</h1>
-            <span>UNA Watch Companion</span>
+            <span>Watch Companion</span>
           </div>
-          {availableUpdate && (
+          {availableUpdate ? (
             <button
               type="button"
               className="pill accent"
               style={{ border: "none", cursor: "pointer", flexShrink: 0 }}
               title={`Update to v${availableUpdate.version}`}
-              onClick={() => setView("settings")}
+              onClick={() => {
+                setSettingsTab("about");
+                setView("settings");
+              }}
             >
               v{availableUpdate.version}
             </button>
-          )}
-        </div>
-
-        <div className="watch-card">
-          <div className="status-row">
-            <span className="row">
-              <Usb size={13} /> USB Drive
-            </span>
-            <span className={`pill ${status.usb_drive_mounted ? "ok" : ""}`}>
-              {status.usb_drive_mounted ? "Connected" : "Unplugged"}
-            </span>
-          </div>
-          <div className="status-row">
-            <span className="row">
-              <Terminal size={13} /> Dev Serial
-            </span>
-            <span className={`pill ${status.usb_serial_available ? "accent" : ""}`}>
-              {status.usb_serial_available ? "Detected" : "Offline"}
-            </span>
-          </div>
-          <div className="status-row">
-            <span className="row">
-              <Smartphone size={13} /> Phone
-            </span>
-            <span className={`pill ${status.bridge_connected ? "ok" : ""}`}>
-              {status.bridge_connected
-                ? `v${status.bridge_protocol_version ?? 5}${
-                    status.bridge_battery_pct !== null
-                      ? ` · ${status.bridge_battery_pct}%`
-                      : ""
-                  }`
-                : "Offline"}
-            </span>
-          </div>
-          {status.bridge_connected && status.bridge_firmware && (
-            <div className="muted" style={{ fontSize: 11, textAlign: "right" }}>
-              FW {status.bridge_firmware}
-            </div>
-          )}
-          <div className="watch-action-row">
+          ) : (
             <button
-              className="btn sm"
-              style={{ flex: 1, justifyContent: "center" }}
-              disabled={bridgeBusy}
-              onClick={() =>
-                status.bridge_connected ? handleBridgeDisconnect() : handleOpenBridgePanel()
-              }
+              type="button"
+              className="cmdk-trigger"
+              title="Command palette (Cmd+K)"
+              onClick={() => setCmdkOpen(true)}
             >
-              <Smartphone size={13} />
-              {bridgeBusy
-                ? "..."
-                : status.bridge_connected
-                ? "Unlink"
-                : "Phone"}
+              ⌘K
             </button>
-            <button
-              className="btn sm"
-              style={{ flex: 1, justifyContent: "center" }}
-              disabled={!status.usb_drive_mounted || ejecting}
-              onClick={handleEject}
-            >
-              <Unplug size={13} /> {ejecting ? "Ejecting..." : "Eject"}
-            </button>
-          </div>
-          {bridgePanelOpen && !status.bridge_connected && (
-            <div className="list" style={{ gap: 6, marginTop: 4 }}>
-              <input
-                className="input"
-                type="text"
-                placeholder="http://192.168.1.x:7842"
-                value={bridgeUrl}
-                onChange={(e) => setBridgeUrl(e.target.value)}
-                style={{ fontSize: 12, padding: "5px 8px" }}
-              />
-              <input
-                className="input"
-                type="password"
-                placeholder={
-                  bridgeHasSavedToken
-                    ? "Saved token (leave blank to reuse)"
-                    : "Pairing token"
-                }
-                value={bridgeToken}
-                onChange={(e) => setBridgeToken(e.target.value)}
-                style={{ fontSize: 12, padding: "5px 8px" }}
-              />
-              <button
-                className="btn sm primary"
-                style={{ justifyContent: "center" }}
-                disabled={bridgeBusy || !bridgeUrl.trim()}
-                onClick={handleBridgeConnect}
-              >
-                {bridgeBusy ? "Connecting..." : "Connect Phone Bridge"}
-              </button>
-            </div>
-          )}
-          {pendingSync && pendingSync.total > 0 && (
-            <div className="pending-sync-box">
-              <button
-                type="button"
-                className="pending-sync-toggle"
-                onClick={() => setPendingOpen((v) => !v)}
-              >
-                <span className="row" style={{ gap: 6 }}>
-                  <span className="pending-sync-dot" aria-hidden="true" />
-                  <span>{pendingSync.total} pending sync</span>
-                </span>
-                {pendingOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              </button>
-              {pendingOpen && (
-                <div className="pending-sync-list">
-                  {!watchConnected && (
-                    <div className="pending-sync-hint muted">
-                      Plug in watch or connect Phone Bridge to sync
-                    </div>
-                  )}
-                  {pendingSync.items.map((item) => (
-                    <div key={`${item.kind}:${item.id}`} className="pending-sync-item">
-                      <button
-                        type="button"
-                        className="pending-sync-item-main"
-                        onClick={() => {
-                          if (item.kind === "run_profiles") {
-                            setView("watch");
-                            setWatchSubTab("blaze_run");
-                          } else if (item.kind === "watch_face") {
-                            setView("watch");
-                            setWatchSubTab("blaze_sundial");
-                          } else {
-                            setView("plan");
-                            if (item.kind === "route") {
-                              setPlanSubTab("routes");
-                            } else if (item.kind === "routine") {
-                              if (item.app_id) setSelectedRoutineAppId(item.app_id);
-                              setPlanSubTab("routines");
-                            } else {
-                              setPlanSubTab("workouts");
-                            }
-                          }
-                        }}
-                      >
-                        <span className="pending-sync-item-title">{item.title}</span>
-                        <span className="pending-sync-item-sub muted">{item.subtitle}</span>
-                      </button>
-                      <span
-                        className={`pending-sync-action ${item.action === "remove" ? "remove" : ""}`}
-                      >
-                        {item.action}
-                      </span>
-                      {item.removable && (
-                        <button
-                          type="button"
-                          className="pending-sync-remove"
-                          title="Remove from queue"
-                          aria-label={`Remove ${item.title} from sync queue`}
-                          onClick={async () => {
-                            try {
-                              await invoke("remove_queued_watch_workout", { id: item.id });
-                              refreshPendingSync();
-                            } catch (e) {
-                              showToast("err", String(e));
-                            }
-                          }}
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-          <button
-            className="btn primary"
-            style={{ width: "100%", justifyContent: "center", marginTop: 2 }}
-            disabled={!watchConnected || syncing}
-            onClick={handleSync}
-          >
-            <RefreshCw size={14} className={syncing ? "spin" : ""} />
-            {syncing
-              ? "Syncing..."
-              : pendingSync && pendingSync.total > 0
-              ? `Sync Now (${pendingSync.total})`
-              : "Sync Now"}
-          </button>
-          {syncing && (
-            <div className="sync-progress" role="status" aria-live="polite">
-              <div className="sync-progress-text" title={syncProgress ? `${syncProgress.stage}: ${syncProgress.detail}` : "Starting sync..."}>
-                {syncProgress
-                  ? `${syncProgress.stage}: ${syncProgress.detail}`
-                  : "Starting sync..."}
-              </div>
-              <div className="sync-progress-bar">
-                <div
-                  className="sync-progress-fill"
-                  style={{
-                    width: `${
-                      syncProgress && syncProgress.total_steps > 0
-                        ? Math.max(8, Math.round((syncProgress.step / syncProgress.total_steps) * 100))
-                        : 8
-                    }%`,
-                  }}
-                />
-              </div>
-            </div>
           )}
         </div>
 
@@ -1662,7 +1653,8 @@ export default function App() {
           >
             <Calendar size={16} /> Calendar
           </button>
-          {plugins.some((p) => p.manifest.id === "health-connect" && p.enabled) && (
+          {(plugins.some((p) => p.manifest.id === "health-connect" && p.enabled) ||
+            watchApps.length > 0) && (
             <button
               className={`nav-btn ${view === "wellness" ? "active" : ""}`}
               onClick={() => setView("wellness")}
@@ -1670,186 +1662,82 @@ export default function App() {
               <HeartPulse size={16} /> Wellness
             </button>
           )}
-          <div className="nav-group">
-            <button
-              type="button"
-              className={`nav-group-header ${view === "plan" ? "active" : ""}`}
-              onClick={togglePlanNav}
-            >
-              <span className="row" style={{ gap: 10 }}>
-                <CalendarDays size={16} /> Plan
-              </span>
-              {planNavOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            {planNavOpen && (
-              <div className="nav-group-items">
-                <button
-                  type="button"
-                  className={`nav-btn nav-sub-btn ${
-                    view === "plan" && (planSubTab === "workouts" || planSubTab === "create")
-                      ? "active"
-                      : ""
-                  }`}
-                  onClick={() => {
-                    setView("plan");
-                    setPlanSubTab("workouts");
-                  }}
-                >
-                  Scheduled Workouts
-                </button>
-                <button
-                  type="button"
-                  className={`nav-btn nav-sub-btn ${
-                    view === "plan" && planSubTab === "routes" ? "active" : ""
-                  }`}
-                  onClick={() => {
-                    setView("plan");
-                    setPlanSubTab("routes");
-                  }}
-                >
-                  Routes
-                </button>
-                {plugins.some((p) => p.manifest.id === "weather-wear" && p.enabled) && (
-                  <button
-                    type="button"
-                    className={`nav-btn nav-sub-btn ${
-                      view === "plan" && planSubTab === "weather" ? "active" : ""
-                    }`}
-                    onClick={() => {
-                      setView("plan");
-                      setPlanSubTab("weather");
-                    }}
-                  >
-                    Run Weather
-                  </button>
-                )}
-                {routineApps.length === 0 ? (
-                  <button
-                    type="button"
-                    className={`nav-btn nav-sub-btn ${
-                      view === "plan" && planSubTab === "routines" ? "active" : ""
-                    }`}
-                    onClick={() => {
-                      setView("plan");
-                      setPlanSubTab("routines");
-                    }}
-                  >
-                    App Routines
-                  </button>
-                ) : (
-                  routineApps.map((ra) => (
-                    <button
-                      key={ra.summary.app_id}
-                      type="button"
-                      className={`nav-btn nav-sub-btn ${
-                        view === "plan" &&
-                        planSubTab === "routines" &&
-                        (selectedRoutineAppId ?? routineApps[0]?.summary.app_id) ===
-                          ra.summary.app_id
-                          ? "active"
-                          : ""
-                      }`}
-                      onClick={() => {
-                        setView("plan");
-                        setPlanSubTab("routines");
-                        setSelectedRoutineAppId(ra.summary.app_id);
-                      }}
-                    >
-                      {ra.summary.name}
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
+          <button
+            className={`nav-btn ${view === "plan" ? "active" : ""}`}
+            onClick={() => setView("plan")}
+          >
+            <CalendarDays size={16} /> Plan
+          </button>
           <button
             className={`nav-btn ${view === "gear" ? "active" : ""}`}
             onClick={() => setView("gear")}
           >
             <Footprints size={16} /> Gear
           </button>
-          <div className="nav-group">
-            <button
-              type="button"
-              className={`nav-group-header ${view === "watch" ? "active" : ""}`}
-              onClick={toggleWatchNav}
-            >
-              <span className="row" style={{ gap: 10 }}>
-                <Watch size={16} /> Watch
-              </span>
-              {watchNavOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            {watchNavOpen && (
-              <div className="nav-group-items">
-                <button
-                  type="button"
-                  className={`nav-btn nav-sub-btn ${
-                    view === "watch" && watchSubTab === "integrations" ? "active" : ""
-                  }`}
-                  onClick={() => {
-                    setView("watch");
-                    setWatchSubTab("integrations");
-                  }}
-                >
-                  App Integrations
-                </button>
-                <button
-                  type="button"
-                  className={`nav-btn nav-sub-btn ${
-                    view === "watch" && watchSubTab === "blaze_run" ? "active" : ""
-                  }`}
-                  onClick={() => {
-                    setView("watch");
-                    setWatchSubTab("blaze_run");
-                  }}
-                >
-                  Blaze Run
-                </button>
-                <button
-                  type="button"
-                  className={`nav-btn nav-sub-btn ${
-                    view === "watch" && watchSubTab === "blaze_sundial" ? "active" : ""
-                  }`}
-                  onClick={() => {
-                    setView("watch");
-                    setWatchSubTab("blaze_sundial");
-                  }}
-                >
-                  Blaze Sundial
-                </button>
-                <button
-                  type="button"
-                  className={`nav-btn nav-sub-btn ${
-                    view === "watch" && watchSubTab === "blaze_apps" ? "active" : ""
-                  }`}
-                  onClick={() => {
-                    setView("watch");
-                    setWatchSubTab("blaze_apps");
-                  }}
-                >
-                  Blaze Apps
-                </button>
-                {devMode && (
-                  <button
-                    type="button"
-                    className={`nav-btn nav-sub-btn ${
-                      view === "watch" && watchSubTab === "devtools" ? "active" : ""
-                    }`}
-                    onClick={() => {
-                      setView("watch");
-                      setWatchSubTab("devtools");
-                      if (status.usb_serial_available) refreshDevTools();
-                    }}
-                  >
-                    Dev Tools
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          <button
+            className={`nav-btn ${view === "watch" ? "active" : ""}`}
+            onClick={() => setView("watch")}
+          >
+            <Watch size={16} /> Watch
+          </button>
         </nav>
 
-        <div style={{ marginTop: "auto", paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+        <div
+          style={{
+            marginTop: "auto",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            paddingTop: 10,
+            borderTop: "1px solid var(--border)",
+          }}
+        >
+          <WatchDock
+            status={status}
+            watchConnected={watchConnected}
+            devMode={devMode}
+            syncing={syncing}
+            syncProgress={syncProgress}
+            pendingSync={pendingSync}
+            ejecting={ejecting}
+            bridgeBusy={bridgeBusy}
+            bridgeUrl={bridgeUrl}
+            bridgeToken={bridgeToken}
+            bridgeHasSavedToken={bridgeHasSavedToken}
+            onChangeBridgeUrl={setBridgeUrl}
+            onChangeBridgeToken={setBridgeToken}
+            onBridgeConnect={handleBridgeConnect}
+            onBridgeDisconnect={handleBridgeDisconnect}
+            onEject={handleEject}
+            onSync={handleSync}
+            onNavigatePending={(item) => {
+              if (item.kind === "run_profiles") {
+                setView("watch");
+                setWatchSubTab("blaze_run");
+              } else if (item.kind === "watch_face") {
+                setView("watch");
+                setWatchSubTab("blaze_sundial");
+              } else {
+                setView("plan");
+                if (item.kind === "route") {
+                  setPlanSubTab("routes");
+                } else if (item.kind === "routine") {
+                  if (item.app_id) setSelectedRoutineAppId(item.app_id);
+                  setPlanSubTab("routines");
+                } else {
+                  setPlanSubTab("workouts");
+                }
+              }
+            }}
+            onRemovePending={async (id) => {
+              try {
+                await invoke("remove_queued_watch_workout", { id });
+                refreshPendingSync();
+              } catch (e) {
+                showToast("err", String(e));
+              }
+            }}
+          />
           <button
             className={`nav-btn ${view === "settings" ? "active" : ""}`}
             style={{ width: "100%" }}
@@ -1874,6 +1762,11 @@ export default function App() {
             settings={settings}
             effectiveTheme={effectiveTheme}
             accentHex={accentHex}
+            weatherPlugin={plugins.find((p) => p.manifest.id === "weather-wear") ?? null}
+            onOpenWeather={() => {
+              setPlanSubTab("weather");
+              setView("plan");
+            }}
             onOpenActivity={(act) => {
               setSelectedActivity(act);
               setView("activities");
@@ -1892,8 +1785,8 @@ export default function App() {
             }}
             onOpenWatchApp={(appId) => {
               setSelectedAppId(appId);
-              setWatchSubTab("integrations");
-              setView("watch");
+              setWellnessSubTab("insights");
+              setView("wellness");
             }}
           />
         )}
@@ -1918,21 +1811,103 @@ export default function App() {
 
         {view === "wellness" && (() => {
           const hcPlugin = plugins.find((p) => p.manifest.id === "health-connect");
-          if (!hcPlugin) return null;
+          const showHc = !!hcPlugin?.enabled;
+          const activeSubTab =
+            wellnessSubTab === "health" && !showHc ? "insights" : wellnessSubTab;
           return (
-            <WellnessView
-              units={settings.units}
-              accentHex={accentHex}
-              hasIntervalsKey={hasKey}
-              bridgeConnected={status.bridge_connected}
-              plugin={hcPlugin}
-              onPluginUpdated={() => {
-                invoke<PluginState[]>("list_plugins")
-                  .then(setPlugins)
-                  .catch(() => {});
-              }}
-              onToast={showToast}
-            />
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div className="segmented-tabs" role="tablist" aria-label="Wellness sections">
+                {showHc && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeSubTab === "health"}
+                    className={`segmented-tab ${activeSubTab === "health" ? "active" : ""}`}
+                    onClick={() => setWellnessSubTab("health")}
+                  >
+                    Health &amp; Metrics
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeSubTab === "insights"}
+                  className={`segmented-tab ${activeSubTab === "insights" ? "active" : ""}`}
+                  onClick={() => setWellnessSubTab("insights")}
+                >
+                  Watch Insights
+                </button>
+              </div>
+
+              {activeSubTab === "health" && hcPlugin ? (
+                <WellnessView
+                  units={settings.units}
+                  accentHex={accentHex}
+                  hasIntervalsKey={hasKey}
+                  bridgeConnected={status.bridge_connected}
+                  plugin={hcPlugin}
+                  onPluginUpdated={() => {
+                    invoke<PluginState[]>("list_plugins")
+                      .then(setPlugins)
+                      .catch(() => {});
+                  }}
+                  onToast={showToast}
+                />
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div className="page-header">
+                    <div>
+                      <h2>Watch Insights</h2>
+                      <p>Dashboards synced from companion watch apps like Mend.</p>
+                    </div>
+                  </div>
+                  {watchApps.length > 1 && (
+                    <div className="tabs">
+                      {watchApps.map((app) => (
+                        <button
+                          key={app.app_id}
+                          type="button"
+                          className={`tab ${selectedAppId === app.app_id ? "active" : ""}`}
+                          onClick={() => setSelectedAppId(app.app_id)}
+                        >
+                          {app.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {!selectedAppId || watchApps.length === 0 ? (
+                    <div className="card empty-state" style={{ padding: 36 }}>
+                      <LayoutGrid size={32} className="muted" />
+                      <strong>No watch companion apps synced yet</strong>
+                      <p className="muted" style={{ maxWidth: 460 }}>
+                        Any UNA Watch app that writes a <code>blaze_manifest.json</code> appears here
+                        automatically after you sync.
+                      </p>
+                      <button
+                        className="btn primary"
+                        disabled={!watchConnected || syncing}
+                        onClick={handleSync}
+                      >
+                        <RefreshCw size={14} className={syncing ? "spin" : ""} />
+                        {watchConnected ? "Sync Watch Now" : "Connect Watch to Sync"}
+                      </button>
+                    </div>
+                  ) : loadingAppDashboard || !appDashboard ? (
+                    <div className="card muted">Loading app dashboard...</div>
+                  ) : (
+                    <AppDashboard
+                      data={appDashboard}
+                      daysBack={appDaysBack}
+                      onChangeDaysBack={setAppDaysBack}
+                      theme={effectiveTheme}
+                      accentHex={accentHex}
+                      watchConnected={watchConnected}
+                      onToast={showToast}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
           );
         })()}
 
@@ -1967,7 +1942,69 @@ export default function App() {
                 : "Build timed mobility routines synced to your watch."
               : "Upcoming and completed structured workouts on your watch.";
           return (
-          <>
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div className="row between" style={{ gap: 12, flexWrap: "wrap" }}>
+              <div className="segmented-tabs" role="tablist" aria-label="Plan sections">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={planSubTab === "workouts" || planSubTab === "create"}
+                  className={`segmented-tab ${
+                    planSubTab === "workouts" || planSubTab === "create" ? "active" : ""
+                  }`}
+                  onClick={() => setPlanSubTab("workouts")}
+                >
+                  Workouts
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={planSubTab === "routes"}
+                  className={`segmented-tab ${planSubTab === "routes" ? "active" : ""}`}
+                  onClick={() => setPlanSubTab("routes")}
+                >
+                  Routes
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={planSubTab === "routines"}
+                  className={`segmented-tab ${planSubTab === "routines" ? "active" : ""}`}
+                  onClick={() => setPlanSubTab("routines")}
+                >
+                  Routines
+                </button>
+              </div>
+              {planSubTab === "weather" && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => setPlanSubTab("workouts")}
+                >
+                  Back to Workouts
+                </button>
+              )}
+            </div>
+
+            {planSubTab === "routines" && routineApps.length > 1 && (
+              <div className="tabs">
+                {routineApps.map((ra) => (
+                  <button
+                    key={ra.summary.app_id}
+                    type="button"
+                    className={`tab ${
+                      (selectedRoutineAppId ?? routineApps[0]?.summary.app_id) === ra.summary.app_id
+                        ? "active"
+                        : ""
+                    }`}
+                    onClick={() => setSelectedRoutineAppId(ra.summary.app_id)}
+                  >
+                    {ra.summary.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {planSubTab !== "routes" && planSubTab !== "weather" && (
             <div className="page-header">
               <div>
@@ -1975,11 +2012,6 @@ export default function App() {
                 <p>{planSubtitle}</p>
               </div>
               <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                {showEverfitHere && (
-                  <button className="btn sm" onClick={() => setEverfitOpen(true)}>
-                    <Upload size={13} /> Import Everfit
-                  </button>
-                )}
                 {planSubTab === "workouts" && (
                   <button
                     className="btn sm"
@@ -2039,6 +2071,22 @@ export default function App() {
                             <span>{ra.summary.name} Routine</span>
                           </button>
                         ))}
+                        {showEverfitHere && (
+                          <>
+                            <div className="action-menu-divider" />
+                            <button
+                              type="button"
+                              className="action-menu-item"
+                              onClick={() => {
+                                close();
+                                setEverfitOpen(true);
+                              }}
+                            >
+                              <span className="action-menu-item-main">Import Everfit PDF</span>
+                              <span className="action-menu-sub">.pdf</span>
+                            </button>
+                          </>
+                        )}
                       </>
                     )}
                   </ActionMenu>
@@ -2430,7 +2478,7 @@ export default function App() {
             </div>
             </>
             )}
-          </>
+          </div>
           );
         })()}
 
@@ -3366,20 +3414,20 @@ export default function App() {
                       </div>
                     )}
 
-                    <div className="kpi-grid tabular">
-                      <div className="kpi">
+                    <div className="activity-hero-stats tabular">
+                      <div className="activity-hero-stat">
                         <label>Distance</label>
                         <strong>{formatDistance(activityDetail.distance_m, settings.units)}</strong>
                       </div>
-                      <div className="kpi">
+                      <div className="activity-hero-stat">
                         <label>Duration</label>
                         <strong>{formatDurationMs(activityDetail.duration_ms)}</strong>
                       </div>
-                      <div className="kpi">
+                      <div className="activity-hero-stat">
                         <label>Avg Pace</label>
                         <strong>{formatPace(activityDetail.avg_speed_mps, settings.units)}</strong>
                       </div>
-                      <div className="kpi">
+                      <div className="activity-hero-stat">
                         <label>Avg / Max HR</label>
                         <strong>
                           {activityDetail.avg_hr ?? "--"} / {activityDetail.max_hr ?? "--"}
@@ -3628,30 +3676,70 @@ export default function App() {
         )}
 
         {view === "watch" && (
-          <>
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div className="segmented-tabs" role="tablist" aria-label="Watch sections">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={watchSubTab === "blaze_sundial"}
+                className={`segmented-tab ${watchSubTab === "blaze_sundial" ? "active" : ""}`}
+                onClick={() => setWatchSubTab("blaze_sundial")}
+              >
+                Watch Face
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={watchSubTab === "blaze_run"}
+                className={`segmented-tab ${watchSubTab === "blaze_run" ? "active" : ""}`}
+                onClick={() => setWatchSubTab("blaze_run")}
+              >
+                Run Screens
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={watchSubTab === "blaze_apps"}
+                className={`segmented-tab ${watchSubTab === "blaze_apps" ? "active" : ""}`}
+                onClick={() => setWatchSubTab("blaze_apps")}
+              >
+                App Catalog
+              </button>
+              {devMode && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={watchSubTab === "devtools"}
+                  className={`segmented-tab ${watchSubTab === "devtools" ? "active" : ""}`}
+                  onClick={() => {
+                    setWatchSubTab("devtools");
+                    if (status.usb_serial_available) refreshDevTools();
+                  }}
+                >
+                  Dev Tools
+                </button>
+              )}
+            </div>
+
             <div className="page-header">
               <div>
                 <h2>
                   {watchSubTab === "blaze_apps"
-                    ? "Blaze Apps"
+                    ? "App Catalog"
                     : watchSubTab === "blaze_run"
-                    ? "Blaze Run"
-                    : watchSubTab === "blaze_sundial"
-                    ? "Blaze Sundial"
+                    ? "Run Screens"
                     : watchSubTab === "devtools"
                     ? "Dev Tools"
-                    : "App Integrations"}
+                    : "Watch Face"}
                 </h2>
                 <p>
                   {watchSubTab === "blaze_apps"
                     ? "Install and update Blaze watch apps over USB or Phone Bridge."
                     : watchSubTab === "blaze_run"
-                    ? "Customize 240x240 data screens for Blaze Run (run_profiles.json)."
-                    : watchSubTab === "blaze_sundial"
-                    ? "Customize your Blaze Sundial face (face.json)."
+                    ? "Customize 240x240 data screens for Blaze Run."
                     : watchSubTab === "devtools"
                     ? "Serial console, RAM/stack monitor, and raw .uapp sideloading."
-                    : "Data dashboards synced from your watch apps."}
+                    : "Customize your Blaze Sundial watch face."}
                 </p>
               </div>
             </div>
@@ -3706,57 +3794,6 @@ export default function App() {
                 onSelectApp={setSelectedBlazeAppId}
                 onToast={showToast}
               />
-            )}
-
-            {watchSubTab === "integrations" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                {watchApps.length > 1 && (
-                  <div className="tabs">
-                    {watchApps.map((app) => (
-                      <button
-                        key={app.app_id}
-                        type="button"
-                        className={`tab ${selectedAppId === app.app_id ? "active" : ""}`}
-                        onClick={() => setSelectedAppId(app.app_id)}
-                      >
-                        {app.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {!selectedAppId || watchApps.length === 0 ? (
-                  <div className="card empty-state" style={{ padding: 36 }}>
-                    <LayoutGrid size={32} className="muted" />
-                    <strong>No watch companion apps synced yet</strong>
-                    <p className="muted" style={{ maxWidth: 460 }}>
-                      Any UNA Watch utility or activity app that writes a{" "}
-                      <code>blaze_manifest.json</code> (via <code>una-app-kit</code>&apos;s{" "}
-                      <code>BlazeBridge</code>) automatically appears here with long-term trends,
-                      KPIs, and CSV/JSON exports after you sync.
-                    </p>
-                    <button
-                      className="btn primary"
-                      disabled={!watchConnected || syncing}
-                      onClick={handleSync}
-                    >
-                      <RefreshCw size={14} className={syncing ? "spin" : ""} />
-                      {watchConnected ? "Sync Watch Now" : "Connect Watch to Sync"}
-                    </button>
-                  </div>
-                ) : loadingAppDashboard || !appDashboard ? (
-                  <div className="card muted">Loading app dashboard...</div>
-                ) : (
-                  <AppDashboard
-                    data={appDashboard}
-                    daysBack={appDaysBack}
-                    onChangeDaysBack={setAppDaysBack}
-                    theme={effectiveTheme}
-                    accentHex={accentHex}
-                    watchConnected={watchConnected}
-                    onToast={showToast}
-                  />
-                )}
-              </div>
             )}
 
             {devMode && watchSubTab === "devtools" && (
@@ -3938,48 +3975,108 @@ export default function App() {
             </div>
           </>
         )}
-        </>
+        </div>
         )}
 
         {view === "settings" && (
-          <>
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div className="page-header">
               <div>
                 <h2>Settings</h2>
-                <p>Appearance, automation, training providers, and display preferences.</p>
+                <p>General preferences, connected services, athlete profile, and app info.</p>
               </div>
             </div>
 
-            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
-                <div>
-                  <h3 style={{ margin: 0 }}>Developer Mode</h3>
-                  <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
-                    Show Dev Tools (serial console, RAM/stack monitor, raw .uapp sideloading) under Watch.
-                  </p>
-                </div>
-                <label className="dash-check-label" style={{ fontSize: 13 }}>
-                  <input
-                    type="checkbox"
-                    checked={devMode}
-                    onChange={(e) => toggleDevMode(e.target.checked)}
-                  />
-                  <span>{devMode ? "Enabled" : "Off"}</span>
-                </label>
-              </div>
+            <div className="segmented-tabs" role="tablist" aria-label="Settings sections">
+              {(
+                [
+                  ["general", "General"],
+                  ["connections", "Connections"],
+                  ["athlete", "Athlete"],
+                  ["features", "Features & Dev"],
+                  ["about", "About"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={settingsTab === id}
+                  className={`segmented-tab ${settingsTab === id ? "active" : ""}`}
+                  onClick={() => setSettingsTab(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {settingsTab === "features" && (
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {plugins.map((p) => {
+                const label =
+                  p.manifest.id === "health-connect"
+                    ? "Wellness Hub"
+                    : p.manifest.id === "weather-wear"
+                    ? "Run Weather & Outfit"
+                    : p.manifest.name;
+                const desc =
+                  p.manifest.id === "health-connect"
+                    ? "Show Wellness tab and pull Health Connect data from Blaze Bridge."
+                    : p.manifest.id === "weather-wear"
+                    ? "Show Run Weather card on Dashboard and full hourly outfit forecast."
+                    : p.manifest.description;
+                return (
+                  <div
+                    key={p.manifest.id}
+                    className="row between"
+                    style={{ gap: 8, flexWrap: "wrap", paddingBottom: 10, borderBottom: "1px solid var(--border)" }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <h3 style={{ margin: 0 }}>{label}</h3>
+                      <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                        {desc}
+                      </p>
+                    </div>
+                    <label className="dash-check-label" style={{ fontSize: 13 }}>
+                      <input
+                        type="checkbox"
+                        checked={p.enabled}
+                        onChange={async (e) => {
+                          const next = e.target.checked;
+                          try {
+                            await invoke("save_plugin_config", {
+                              pluginId: p.manifest.id,
+                              enabled: next,
+                              config: p.config,
+                            });
+                            const updated = await invoke<PluginState[]>("list_plugins");
+                            setPlugins(updated);
+                            if (!next && p.manifest.id === "weather-wear" && planSubTab === "weather") {
+                              setPlanSubTab("workouts");
+                            }
+                          } catch (err) {
+                            showToast("err", String(err));
+                          }
+                        }}
+                      />
+                      <span>{p.enabled ? "Enabled" : "Off"}</span>
+                    </label>
+                  </div>
+                );
+              })}
               <div
                 className="row between"
                 style={{
                   flexWrap: "wrap",
                   gap: 8,
-                  paddingTop: 8,
-                  borderTop: "1px solid var(--border)",
+                  paddingBottom: 10,
+                  borderBottom: "1px solid var(--border)",
                 }}
               >
                 <div>
                   <h3 style={{ margin: 0 }}>Everfit PDF Importer</h3>
                   <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
-                    Show the Import Everfit button on Plan to import PDF strength plans and supersets.
+                    Adds Import Everfit PDF to the + New Workout menu under Plan &gt; Routines.
                   </p>
                 </div>
                 <label className="dash-check-label" style={{ fontSize: 13 }}>
@@ -3991,74 +4088,31 @@ export default function App() {
                   <span>{everfitEnabled ? "Enabled" : "Off"}</span>
                 </label>
               </div>
-              {plugins.length > 0 && (
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                    paddingTop: 8,
-                    borderTop: "1px solid var(--border)",
-                  }}
-                >
-                  <h3 style={{ margin: 0 }}>Plugins</h3>
-                  {plugins.map((p) => (
-                    <div key={p.manifest.id} className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 13, fontWeight: 600 }}>
-                          {p.manifest.name}{" "}
-                          <span className="muted" style={{ fontWeight: 400, fontSize: 11 }}>
-                            v{p.manifest.version} · {p.is_builtin ? "Built-in" : p.manifest.runtime}
-                          </span>
-                        </div>
-                        <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
-                          {p.manifest.description}
-                        </p>
-                      </div>
-                      <label className="dash-check-label" style={{ fontSize: 13 }}>
-                        <input
-                          type="checkbox"
-                          checked={p.enabled}
-                          onChange={async (e) => {
-                            const next = e.target.checked;
-                            try {
-                              await invoke("save_plugin_config", {
-                                pluginId: p.manifest.id,
-                                enabled: next,
-                                config: p.config,
-                              });
-                              const updated = await invoke<PluginState[]>("list_plugins");
-                              setPlugins(updated);
-                              if (!next && p.manifest.id === "weather-wear" && planSubTab === "weather") {
-                                setPlanSubTab("workouts");
-                              }
-                            } catch (err) {
-                              showToast("err", String(err));
-                            }
-                          }}
-                        />
-                        <span>{p.enabled ? "Enabled" : "Off"}</span>
-                      </label>
-                    </div>
-                  ))}
+              <div className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <h3 style={{ margin: 0 }}>Developer Mode</h3>
+                  <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                    Show Dev Tools (serial console, memory monitor, raw .uapp sideloading) under Watch.
+                  </p>
                 </div>
-              )}
+                <label className="dash-check-label" style={{ fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    checked={devMode}
+                    onChange={(e) => toggleDevMode(e.target.checked)}
+                  />
+                  <span>{devMode ? "Enabled" : "Off"}</span>
+                </label>
+              </div>
             </div>
+            )}
 
+            {settingsTab === "about" && (
+            <>
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <h3 style={{ margin: 0 }}>App Updates</h3>
-                <div className="row" style={{ gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btn ghost"
-                    style={{ fontSize: 12, padding: "4px 8px" }}
-                    onClick={() => setShowChangelogModal(true)}
-                  >
-                    What&apos;s New
-                  </button>
-                  <span className="pill">{appVersion ? `v${appVersion}` : "Blaze"}</span>
-                </div>
+                <span className="pill">{appVersion ? `v${appVersion}` : "Blaze"}</span>
               </div>
               <div className="field">
                 <label>Update Channel</label>
@@ -4250,7 +4304,11 @@ export default function App() {
                 </pre>
               </details>
             </div>
+            </>
+            )}
 
+            {settingsTab === "general" && (
+            <>
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <h3 style={{ margin: 0 }}>Appearance</h3>
               <div className="field">
@@ -4337,6 +4395,64 @@ export default function App() {
               </label>
             </div>
 
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div className="conn-card-header">
+                <div>
+                  <h3 style={{ margin: 0 }}>Phone Bridge</h3>
+                  <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                    Connect wirelessly to your bonded UNA Watch and Health Connect via Blaze Bridge.
+                  </p>
+                </div>
+                <span className={`pill ${status.bridge_connected ? "ok" : ""}`}>
+                  {status.bridge_connected ? "Connected" : "Offline"}
+                </span>
+              </div>
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 220 }}
+                  type="text"
+                  placeholder="http://192.168.1.x:7842"
+                  value={bridgeUrl}
+                  onChange={(e) => setBridgeUrl(e.target.value)}
+                />
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 200 }}
+                  type="password"
+                  placeholder={
+                    bridgeHasSavedToken
+                      ? "Saved token (leave blank to reuse)"
+                      : "Pairing token"
+                  }
+                  value={bridgeToken}
+                  onChange={(e) => setBridgeToken(e.target.value)}
+                />
+                {status.bridge_connected ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={bridgeBusy}
+                    onClick={() => void handleBridgeDisconnect()}
+                  >
+                    Disconnect
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={bridgeBusy || !bridgeUrl.trim()}
+                    onClick={() => void handleBridgeConnect()}
+                  >
+                    {bridgeBusy ? "Connecting..." : "Connect"}
+                  </button>
+                )}
+              </div>
+            </div>
+            </>
+            )}
+
+            {settingsTab === "athlete" && (
             <TrainingZonesCard
               zones={settings.zones}
               units={settings.units}
@@ -4346,14 +4462,29 @@ export default function App() {
               }}
               onToast={showToast}
             />
+            )}
 
+            {settingsTab === "connections" && (
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div className="row" style={{ justifyContent: "space-between" }}>
-                <h3 style={{ margin: 0 }}>Intervals.icu</h3>
-                <span className={`pill ${hasKey ? "ok" : ""}`}>
-                  {hasKey ? "Configured" : "Not Configured"}
-                </span>
+              <div className="conn-card-header">
+                <div className="row" style={{ gap: 8 }}>
+                  <h3 style={{ margin: 0 }}>Intervals.icu</h3>
+                  <span className={`pill ${hasKey ? "ok" : ""}`}>
+                    {hasKey ? "Configured" : "Not Configured"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() =>
+                    setOpenConn((cur) => (cur === "intervals" ? null : "intervals"))
+                  }
+                >
+                  {openConn === "intervals" ? "Hide" : hasKey ? "Configure" : "Connect"}
+                </button>
               </div>
+              {openConn === "intervals" && (
+              <>
               <div className="field">
                 <label>Athlete ID (use 0 for your own account)</label>
                 <input
@@ -4498,8 +4629,12 @@ export default function App() {
                 )}
                 {savedFeedback && <span className="pill ok">Saved ✓</span>}
               </div>
+              </>
+              )}
             </div>
+            )}
 
+            {settingsTab === "athlete" && (
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <h3 style={{ margin: 0 }}>Athlete Profile</h3>
@@ -4772,14 +4907,34 @@ export default function App() {
                 </button>
               </div>
             </div>
+            )}
 
+            {settingsTab === "connections" && (
+            <>
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div className="row" style={{ justifyContent: "space-between" }}>
-                <h3 style={{ margin: 0 }}>Smashrun</h3>
-                <span className={`pill ${smashrunStatus.connected ? "ok" : ""}`}>
-                  {smashrunStatus.connected ? "Connected" : "Not Connected"}
-                </span>
+              <div className="conn-card-header">
+                <div className="row" style={{ gap: 8 }}>
+                  <h3 style={{ margin: 0 }}>Smashrun</h3>
+                  <span className={`pill ${smashrunStatus.connected ? "ok" : ""}`}>
+                    {smashrunStatus.connected ? "Connected" : "Not Connected"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() =>
+                    setOpenConn((cur) => (cur === "smashrun" ? null : "smashrun"))
+                  }
+                >
+                  {openConn === "smashrun"
+                    ? "Hide"
+                    : smashrunStatus.connected
+                    ? "Configure"
+                    : "Connect"}
+                </button>
               </div>
+              {openConn === "smashrun" && (
+              <>
               <p className="muted" style={{ margin: 0 }}>
                 Pull full historical runs (GPS, HR, elevation, splits) to upgrade Strava-redacted
                 Intervals.icu summaries, and optionally auto-upload new watch runs.
@@ -5040,15 +5195,28 @@ export default function App() {
                   </div>
                 </div>
               </details>
+              </>
+              )}
             </div>
 
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div className="row" style={{ justifyContent: "space-between" }}>
-                <h3 style={{ margin: 0 }}>TrainAsONE</h3>
-                <span className={`pill ${hasTrainAsOne ? "ok" : ""}`}>
-                  {hasTrainAsOne ? "Connected (Calendar Feed)" : "Not configured"}
-                </span>
+              <div className="conn-card-header">
+                <div className="row" style={{ gap: 8 }}>
+                  <h3 style={{ margin: 0 }}>TrainAsONE</h3>
+                  <span className={`pill ${hasTrainAsOne ? "ok" : ""}`}>
+                    {hasTrainAsOne ? "Connected (Calendar Feed)" : "Not configured"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => setOpenConn((cur) => (cur === "tao" ? null : "tao"))}
+                >
+                  {openConn === "tao" ? "Hide" : hasTrainAsOne ? "Configure" : "Connect"}
+                </button>
               </div>
+              {openConn === "tao" && (
+              <>
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>
                 Pull upcoming TrainAsONE workouts into Blaze&apos;s Calendar, Dashboard, and watch using
                 your personal <code>webcal://</code> / <code>.ics</code> calendar feed URL.
@@ -5192,93 +5360,53 @@ export default function App() {
                   {taoConnStatus.text}
                 </span>
               )}
+              </>
+              )}
             </div>
-          </>
-        )}
-      </main>
-      {showChangelogModal && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="What's New in Blaze"
-          onClick={() => setShowChangelogModal(false)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setShowChangelogModal(false);
-          }}
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.55)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 1200,
-            padding: 20,
-          }}
-        >
-          <div
-            className="card"
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: "min(640px, 100%)",
-              maxHeight: "80vh",
-              display: "flex",
-              flexDirection: "column",
-              gap: 12,
-              overflow: "hidden",
-            }}
-          >
-            <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ margin: 0 }}>What&apos;s New in Blaze</h3>
-              <button
-                type="button"
-                className="btn ghost"
-                aria-label="Close release notes"
-                onClick={() => setShowChangelogModal(false)}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div
-              style={{
-                overflowY: "auto",
-                display: "flex",
-                flexDirection: "column",
-                gap: 16,
-                paddingRight: 4,
-              }}
-            >
-              {changelogReleases.map((rel) => (
-                <div key={rel.version} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline" }}>
-                    <strong style={{ fontSize: 14 }}>
-                      {rel.version === "Unreleased" ? "Unreleased (main)" : `v${rel.version}`}
-                    </strong>
-                    {rel.date && (
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        {rel.date}
-                      </span>
-                    )}
-                  </div>
-                  {rel.sections.map((sec) => (
-                    <div key={sec.heading}>
-                      <div className="muted" style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
-                        {sec.heading}
+            </>
+            )}
+
+            {settingsTab === "about" && (
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <h3 style={{ margin: 0 }}>What&apos;s New in Blaze</h3>
+                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                  {changelogReleases.map((rel) => (
+                    <div key={rel.version} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline" }}>
+                        <strong style={{ fontSize: 14 }}>
+                          {rel.version === "Unreleased" ? "Unreleased (main)" : `v${rel.version}`}
+                        </strong>
+                        {rel.date && (
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            {rel.date}
+                          </span>
+                        )}
                       </div>
-                      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.5 }}>
-                        {sec.items.map((item, idx) => (
-                          <li key={idx}>{item}</li>
-                        ))}
-                      </ul>
+                      {rel.sections.map((sec) => (
+                        <div key={sec.heading}>
+                          <div className="muted" style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                            {sec.heading}
+                          </div>
+                          <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.5 }}>
+                            {sec.items.map((item, idx) => (
+                              <li key={idx}>{item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
                     </div>
                   ))}
                 </div>
-              ))}
-            </div>
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        )}
+      </main>
+      <CommandPalette
+        open={cmdkOpen}
+        items={commandItems}
+        onClose={() => setCmdkOpen(false)}
+      />
       {toast && (
         <div className={`banner toast-floating ${toast.kind}`} role="status">
           <span>{toast.text}</span>

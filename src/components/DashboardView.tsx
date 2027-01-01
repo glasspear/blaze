@@ -4,6 +4,7 @@ import {
   Activity,
   ArrowRight,
   Calendar,
+  CloudSun,
   Footprints,
   Navigation,
   RotateCcw,
@@ -19,12 +20,15 @@ import type {
   PersonalRecordEntry,
   PersonalRecordsSummary,
   PlannedWorkout,
+  PluginState,
   ScheduledPlanItem,
   StoredRouteSummary,
   WatchAppSummary,
   WatchWorkoutItem,
+  WeatherForecastPayload,
   WellnessDay,
 } from "../types";
+import { buildRunningOutfit, formatTemp, formatWind } from "../utils/weatherWear";
 import { computeDailyEnergySummary } from "../utils/calories";
 import {
   formatDate,
@@ -63,6 +67,8 @@ interface DashboardViewProps {
   settings: AppSettings;
   effectiveTheme: "dark" | "light";
   accentHex: string;
+  weatherPlugin?: PluginState | null;
+  onOpenWeather?: () => void;
   onOpenActivity: (activity: ActivitySummary) => void;
   onOpenPrRecord: (entry: PersonalRecordEntry) => void;
   onNavigate: (view: "calendar" | "workouts" | "routes" | "activities" | "gear") => void;
@@ -86,6 +92,8 @@ export function DashboardView({
   settings,
   effectiveTheme,
   accentHex,
+  weatherPlugin = null,
+  onOpenWeather,
   onOpenActivity,
   onOpenPrRecord,
   onNavigate,
@@ -98,6 +106,45 @@ export function DashboardView({
   const [appDashboards, setAppDashboards] = useState<Record<string, AppDashboardData>>({});
   const [routes, setRoutes] = useState<StoredRouteSummary[]>([]);
   const [zoneMode, setZoneMode] = useState<"hr" | "pace">("hr");
+  const [weatherForecast, setWeatherForecast] = useState<WeatherForecastPayload | null>(null);
+
+  useEffect(() => {
+    if (!weatherPlugin?.enabled) {
+      setWeatherForecast(null);
+      return;
+    }
+    const cfg = weatherPlugin.config ?? {};
+    const lat = typeof cfg.lat === "number" ? cfg.lat : null;
+    const lon = typeof cfg.lon === "number" ? cfg.lon : null;
+    const stationUrl =
+      typeof cfg.station_url === "string"
+        ? cfg.station_url
+        : typeof cfg.frostline_url === "string"
+        ? cfg.frostline_url
+        : "";
+    if (lat === null && lon === null && !stationUrl.trim()) {
+      return;
+    }
+    let cancelled = false;
+    invoke<WeatherForecastPayload>("fetch_weather_forecast", {
+      source:
+        cfg.source === "local_station" || cfg.source === "frostline"
+          ? "local_station"
+          : cfg.source === "hybrid"
+          ? "hybrid"
+          : "open_meteo",
+      stationUrl: stationUrl.trim() || null,
+      lat,
+      lon,
+    })
+      .then((res) => {
+        if (!cancelled) setWeatherForecast(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [weatherPlugin]);
 
   const updatePrefs = (next: DashboardPrefs) => {
     setPrefs(next);
@@ -318,7 +365,7 @@ export function DashboardView({
           </div>
           <div>
             <div className="muted" style={{ fontSize: 11, fontWeight: 600, marginBottom: 6 }}>
-              APP INTEGRATIONS TILES
+              WATCH INSIGHTS TILES
             </div>
             {watchApps.length === 0 ? (
               <div className="muted" style={{ fontSize: 12 }}>
@@ -356,6 +403,42 @@ export function DashboardView({
         </div>
       ) : (
         <div className="dash-grid">
+          {weatherPlugin?.enabled && weatherForecast && (() => {
+            const cur = weatherForecast.current;
+            const cfg = weatherPlugin.config ?? {};
+            const thermalOffsetC = typeof cfg.thermal_offset_c === "number" ? cfg.thermal_offset_c : 0;
+            const effortOffsetC = typeof cfg.effort_offset_c === "number" ? cfg.effort_offset_c : 0;
+            const outfit = buildRunningOutfit(cur, thermalOffsetC, effortOffsetC);
+            return (
+              <section className="card dash-card">
+                <div className="dash-card-head">
+                  <div className="row" style={{ gap: 8 }}>
+                    <CloudSun size={15} style={{ color: "var(--accent)" }} />
+                    <h3 style={{ margin: 0 }}>Run Weather</h3>
+                  </div>
+                  {onOpenWeather && (
+                    <button type="button" className="dash-section-link" onClick={onOpenWeather}>
+                      Full Forecast <ArrowRight size={12} />
+                    </button>
+                  )}
+                </div>
+                <div className="weather-mini-metrics tabular">
+                  <strong style={{ fontSize: 22 }}>{formatTemp(cur.temp_c, settings.units)}</strong>
+                  <span className="muted" style={{ fontSize: 12.5 }}>
+                    Feels {formatTemp(cur.feels_c, settings.units)} · {formatWind(cur.wind_kmh, settings.units)} · {cur.condition}
+                  </span>
+                </div>
+                <div className="weather-outfit-chips">
+                  {outfit.items.slice(0, 4).map((item) => (
+                    <span key={`${item.kind}-${item.slot}`} className="weather-outfit-chip">
+                      {item.item}
+                    </span>
+                  ))}
+                </div>
+              </section>
+            );
+          })()}
+
           {prefs.showEnergyBalance && energySummary && (
             <section className="card dash-card">
               <div className="dash-card-head">

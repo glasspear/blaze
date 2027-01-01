@@ -4,17 +4,19 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   Activity,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
   FolderOpen,
   HeartPulse,
   Moon,
-  RefreshCw,
   Scale,
   Settings2,
   Smartphone,
   Upload,
   Utensils,
 } from "lucide-react";
+import { ActionMenu } from "./ActionMenu";
 import {
   Bar,
   BarChart,
@@ -103,6 +105,7 @@ export function WellnessView({
   const [days, setDays] = useState<WellnessDay[]>([]);
   const [range, setRange] = useState<RangeKey>("90d");
   const [setupOpen, setSetupOpen] = useState(false);
+  const [legacyOpen, setLegacyOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [lastReport, setLastReport] = useState<WellnessImportReport | null>(null);
 
@@ -369,36 +372,53 @@ export function WellnessView({
               <Smartphone size={13} /> {busy === "scan" ? "Syncing..." : "Sync from Phone"}
             </button>
           )}
-          <button
-            type="button"
-            className="btn sm"
-            disabled={busy !== null}
-            onClick={handleImportFile}
-          >
-            <Upload size={13} /> {busy === "import" ? "Importing..." : "Import File"}
-          </button>
-          <button
-            type="button"
-            className="btn sm"
-            disabled={busy !== null}
-            onClick={handleImportFolder}
-          >
-            <FolderOpen size={13} /> Import Folder
-          </button>
-          {watchedFolder.trim() && (
-            <button
-              type="button"
-              className="btn sm"
-              disabled={busy !== null}
-              onClick={handleScanFolder}
-            >
-              <RefreshCw size={13} /> {busy === "scan" ? "Scanning..." : "Scan Folder"}
-            </button>
-          )}
+          <ActionMenu label="Import" icon={<Upload size={13} />} size="sm" width={210}>
+            {(close) => (
+              <>
+                <button
+                  type="button"
+                  className="action-menu-item"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    close();
+                    void handleImportFile();
+                  }}
+                >
+                  <span className="action-menu-item-main">Import File</span>
+                  <span className="action-menu-sub">ZIP / DB / CSV</span>
+                </button>
+                <button
+                  type="button"
+                  className="action-menu-item"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    close();
+                    void handleImportFolder();
+                  }}
+                >
+                  <span className="action-menu-item-main">Import Folder</span>
+                  <span className="action-menu-sub">Takeout / CSV</span>
+                </button>
+                {watchedFolder.trim() && (
+                  <button
+                    type="button"
+                    className="action-menu-item"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      close();
+                      void handleScanFolder();
+                    }}
+                  >
+                    <span className="action-menu-item-main">Scan Watched Folder</span>
+                  </button>
+                )}
+              </>
+            )}
+          </ActionMenu>
           {pushProvider === "intervals_icu" && (
             <button
               type="button"
-              className="btn primary sm"
+              className="btn sm"
               disabled={busy !== null || !hasIntervalsKey}
               onClick={handlePushIntervals}
             >
@@ -416,141 +436,163 @@ export function WellnessView({
       </div>
 
       {setupOpen && (
-        <div className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <strong style={{ fontSize: 14 }}>Watched Export Folder &amp; Sync</strong>
-              <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-                Point Blaze at the Google Drive / Syncthing / iCloud folder where Android Health
-                Connect saves its scheduled <code>.zip</code> backup.
-              </p>
-              <div className="row" style={{ gap: 8 }}>
-                <input
-                  className="inline-input"
-                  style={{ flex: 1 }}
-                  placeholder="No watched folder selected"
-                  value={watchedFolder}
-                  onChange={(e) => setWatchedFolder(e.target.value)}
-                />
-                <button type="button" className="btn sm" onClick={handlePickWatchedFolder}>
-                  Browse
-                </button>
+        <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
+              <div>
+                <strong style={{ fontSize: 14 }}>Health Connect via Phone Bridge</strong>
+                <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                  {bridgeConnected
+                    ? "Connected. Click Sync from Phone above to pull weight, sleep, resting HR, HRV, steps, and nutrition directly."
+                    : "Connect Blaze Bridge from the Watch dock in the sidebar to pull Health Connect directly over Wi-Fi."}
+                </p>
               </div>
-              <label className="row" style={{ gap: 8, fontSize: 13 }}>
-                <input
-                  type="checkbox"
-                  checked={autoScanOnSync}
-                  onChange={(e) => setAutoScanOnSync(e.target.checked)}
-                />
-                Auto-scan watched folder when syncing
-              </label>
-
-              <strong style={{ fontSize: 14, marginTop: 8 }}>Outbound Push Target</strong>
-              <select
-                className="inline-input"
-                value={pushProvider}
-                onChange={(e) => setPushProvider(e.target.value)}
-              >
-                <option value="none">Local only (do not push externally)</option>
-                <option value="intervals_icu">Intervals.icu</option>
-              </select>
-
-              {pushProvider === "intervals_icu" && (
-                <>
-                  {!hasIntervalsKey && (
-                    <span style={{ fontSize: 12, color: "var(--err-text)" }}>
-                      Add your Intervals.icu API key in Settings first.
-                    </span>
-                  )}
-                  <label className="row" style={{ gap: 8, fontSize: 13 }}>
-                    <input
-                      type="checkbox"
-                      checked={autoPushOnImport}
-                      onChange={(e) => setAutoPushOnImport(e.target.checked)}
-                    />
-                    Auto-push new/updated days after import
-                  </label>
-                  <div className="row" style={{ gap: 12, flexWrap: "wrap", fontSize: 12 }}>
-                    <label className="row" style={{ gap: 4 }}>
-                      <input
-                        type="checkbox"
-                        checked={pushWeight}
-                        onChange={(e) => setPushWeight(e.target.checked)}
-                      />
-                      Weight / Body Fat
-                    </label>
-                    <label className="row" style={{ gap: 4 }}>
-                      <input
-                        type="checkbox"
-                        checked={pushSleep}
-                        onChange={(e) => setPushSleep(e.target.checked)}
-                      />
-                      Sleep
-                    </label>
-                    <label className="row" style={{ gap: 4 }}>
-                      <input
-                        type="checkbox"
-                        checked={pushHrHrv}
-                        onChange={(e) => setPushHrHrv(e.target.checked)}
-                      />
-                      RHR / HRV / SpO2
-                    </label>
-                    <label className="row" style={{ gap: 4 }}>
-                      <input
-                        type="checkbox"
-                        checked={pushSteps}
-                        onChange={(e) => setPushSteps(e.target.checked)}
-                      />
-                      Steps
-                    </label>
-                    <label className="row" style={{ gap: 4 }}>
-                      <input
-                        type="checkbox"
-                        checked={pushNutrition}
-                        onChange={(e) => setPushNutrition(e.target.checked)}
-                      />
-                      Nutrition
-                    </label>
-                  </div>
-                </>
-              )}
-
-              <div className="row" style={{ gap: 8, marginTop: 4 }}>
-                <button type="button" className="btn primary sm" onClick={() => saveConfig()}>
-                  Save Settings
-                </button>
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={busy !== null || !hasIntervalsKey}
-                  onClick={handlePullIntervals}
-                >
-                  <Download size={13} /> {busy === "pull" ? "Pulling..." : "Pull 90d from Intervals.icu"}
-                </button>
-              </div>
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <strong style={{ fontSize: 14 }}>4-Step Android Automation Guide (Android 14+)</strong>
-              <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.6 }} className="muted">
-                <li>
-                  Search <strong>Health Connect</strong> in Settings (Pixel: <em>Security &amp; privacy → Privacy controls → Health Connect</em>; Samsung: <em>Google services → All services → Health Connect</em>), then tap <strong>Manage data → Backup and restore → Scheduled export</strong>.
-                </li>
-                <li>
-                  Turn it on, choose <strong>Daily</strong> (Weekly/Monthly), tap <strong>Next</strong>, pick a compatible cloud storage app (such as <strong>Google Drive</strong>), select a folder (default <code>Health Connect.zip</code>), and tap <strong>Save</strong>.
-                </li>
-                <li>
-                  Mirror that cloud folder locally on your Mac/PC (e.g. Google Drive for Desktop) and select it under <strong>Watched Export Folder</strong> on the left.
-                </li>
-                <li>
-                  For history or nutrition, use <strong>Import Folder</strong> (Google Takeout <strong>Google Health</strong> (also include <strong>Fit</strong> for older history; download within ~7 days) or <strong>Import File</strong> (Cronometer <strong>website</strong> → <em>Account settings → Export Data</em> → <code>dailysummary.csv</code> / <code>biometrics.csv</code>).
-                </li>
-              </ol>
-              <span className="muted" style={{ fontSize: 11, lineHeight: 1.45 }}>
-                Note: Scheduled export has no manual export button, runs on Android's own schedule, and saves an unencrypted <code>.zip</code>. Full guide and Syncthing/local-only options are in <code>docs/HEALTH_CONNECT_SETUP.md</code>.
+              <span className={`pill ${bridgeConnected ? "ok" : ""}`}>
+                {bridgeConnected ? "Connected" : "Offline"}
               </span>
             </div>
+
+            <strong style={{ fontSize: 14, marginTop: 4 }}>Outbound Push Target</strong>
+            <select
+              className="inline-input"
+              style={{ maxWidth: 320 }}
+              value={pushProvider}
+              onChange={(e) => setPushProvider(e.target.value)}
+            >
+              <option value="none">Local only (do not push externally)</option>
+              <option value="intervals_icu">Intervals.icu</option>
+            </select>
+
+            {pushProvider === "intervals_icu" && (
+              <>
+                {!hasIntervalsKey && (
+                  <span style={{ fontSize: 12, color: "var(--err-text)" }}>
+                    Add your Intervals.icu API key in Settings first.
+                  </span>
+                )}
+                <label className="row" style={{ gap: 8, fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    checked={autoPushOnImport}
+                    onChange={(e) => setAutoPushOnImport(e.target.checked)}
+                  />
+                  Auto-push new/updated days after import
+                </label>
+                <div className="row" style={{ gap: 12, flexWrap: "wrap", fontSize: 12 }}>
+                  <label className="row" style={{ gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={pushWeight}
+                      onChange={(e) => setPushWeight(e.target.checked)}
+                    />
+                    Weight / Body Fat
+                  </label>
+                  <label className="row" style={{ gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={pushSleep}
+                      onChange={(e) => setPushSleep(e.target.checked)}
+                    />
+                    Sleep
+                  </label>
+                  <label className="row" style={{ gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={pushHrHrv}
+                      onChange={(e) => setPushHrHrv(e.target.checked)}
+                    />
+                    RHR / HRV / SpO2
+                  </label>
+                  <label className="row" style={{ gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={pushSteps}
+                      onChange={(e) => setPushSteps(e.target.checked)}
+                    />
+                    Steps
+                  </label>
+                  <label className="row" style={{ gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={pushNutrition}
+                      onChange={(e) => setPushNutrition(e.target.checked)}
+                    />
+                    Nutrition
+                  </label>
+                </div>
+              </>
+            )}
+
+            <div className="row" style={{ gap: 8, marginTop: 4 }}>
+              <button type="button" className="btn primary sm" onClick={() => saveConfig()}>
+                Save Settings
+              </button>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={busy !== null || !hasIntervalsKey}
+                onClick={handlePullIntervals}
+              >
+                <Download size={13} /> {busy === "pull" ? "Pulling..." : "Pull 90d from Intervals.icu"}
+              </button>
+            </div>
           </div>
+
+          <button
+            type="button"
+            className="disclosure-btn"
+            onClick={() => setLegacyOpen((v) => !v)}
+          >
+            <span className="row" style={{ gap: 6 }}>
+              <FolderOpen size={13} /> Manual / Legacy Import (ZIP / Drive / CSV)
+            </span>
+            {legacyOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>
+
+          {legacyOpen && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <strong style={{ fontSize: 13 }}>Watched Export Folder</strong>
+                <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                  Optional fallback folder for scheduled Android Health Connect <code>.zip</code> exports.
+                </p>
+                <div className="row" style={{ gap: 8 }}>
+                  <input
+                    className="inline-input"
+                    style={{ flex: 1 }}
+                    placeholder="No watched folder selected"
+                    value={watchedFolder}
+                    onChange={(e) => setWatchedFolder(e.target.value)}
+                  />
+                  <button type="button" className="btn sm" onClick={handlePickWatchedFolder}>
+                    Browse
+                  </button>
+                </div>
+                <label className="row" style={{ gap: 8, fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    checked={autoScanOnSync}
+                    onChange={(e) => setAutoScanOnSync(e.target.checked)}
+                  />
+                  Auto-scan watched folder when syncing
+                </label>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <strong style={{ fontSize: 13 }}>Manual Export Notes</strong>
+                <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.55 }} className="muted">
+                  <li>
+                    <strong>Health Connect ZIP:</strong> Settings &gt; Health Connect &gt; Manage data &gt; Backup and restore &gt; Scheduled export.
+                  </li>
+                  <li>
+                    <strong>Google Takeout:</strong> Select Google Health (and Fit for older history); download within 7 days.
+                  </li>
+                  <li>
+                    <strong>Cronometer:</strong> Export <code>dailysummary.csv</code> / <code>biometrics.csv</code> from Account settings on the website.
+                  </li>
+                </ol>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
