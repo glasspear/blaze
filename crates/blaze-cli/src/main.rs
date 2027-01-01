@@ -11,7 +11,7 @@ use blaze_core::providers::{
 use blaze_core::sync_engine::{list_watch_workouts, sync_all};
 use blaze_core::transport::usb_serial::{install_uapp_to_drive, WatchSerial};
 use blaze_core::transport::{
-    detect_watch_volume, scan_ble_watches, BleFtsTransport, UsbMassStorageTransport, WatchTransport,
+    detect_watch_volume, LanBridgeTransport, UsbMassStorageTransport, WatchTransport,
 };
 use chrono::Local;
 use clap::{Parser, Subcommand};
@@ -32,28 +32,23 @@ enum Commands {
         /// Optional path to watch mount point
         #[arg(long)]
         drive: Option<PathBuf>,
-        /// Sync wirelessly over BLE FTS (0xFEBB)
+        /// Sync wirelessly via Blaze Bridge phone URL (e.g. http://192.168.1.10:7842)
         #[arg(long)]
-        ble: bool,
-        /// Optional BLE device ID
+        bridge_url: Option<String>,
+        /// Optional Blaze Bridge pairing token (defaults to saved secret)
         #[arg(long)]
-        device: Option<String>,
+        bridge_token: Option<String>,
     },
     /// List workouts currently on the watch
     Workouts {
         #[arg(long)]
         drive: Option<PathBuf>,
-        /// List wirelessly over BLE FTS (0xFEBB)
+        /// List wirelessly via Blaze Bridge phone URL (e.g. http://192.168.1.10:7842)
         #[arg(long)]
-        ble: bool,
-        /// Optional BLE device ID
+        bridge_url: Option<String>,
+        /// Optional Blaze Bridge pairing token (defaults to saved secret)
         #[arg(long)]
-        device: Option<String>,
-    },
-    /// Wireless Bluetooth LE commands (FTS 0xFEBB)
-    Ble {
-        #[command(subcommand)]
-        sub: BleCmd,
+        bridge_token: Option<String>,
     },
     /// Archive operations
     Archive {
@@ -79,20 +74,6 @@ enum Commands {
     Dev {
         #[command(subcommand)]
         sub: DevCmd,
-    },
-}
-
-#[derive(Subcommand)]
-enum BleCmd {
-    /// Scan for nearby UNA Watches advertising BLE FTS (0xFEBB)
-    Scan {
-        #[arg(long, default_value_t = 5)]
-        seconds: u64,
-    },
-    /// Connect over BLE and show FTS version, battery, and firmware
-    Info {
-        #[arg(long)]
-        device: Option<String>,
     },
 }
 
@@ -235,17 +216,30 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 }
             }
         }
-        Commands::Sync { drive, ble, device } => {
+        Commands::Sync {
+            drive,
+            bridge_url,
+            bridge_token,
+        } => {
             let store = ArchiveStore::open_default()?;
             let settings = store.get_settings()?;
             let provider = load_intervals_key()
                 .map(|key| IntervalsProvider::new(settings.intervals_athlete_id.clone(), key));
             let today = Local::now().date_naive();
 
-            let report = if ble {
-                let transport =
-                    BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
-                let rep = sync_all(
+            let report = if let Some(url) = bridge_url {
+                let token = match bridge_token {
+                    Some(t) => t,
+                    None => SecretStore::open_default()?
+                        .get_phone_bridge_token()
+                        .ok_or_else(|| {
+                            blaze_core::BlazeError::Command(
+                                "No saved Phone Bridge token found. Pass --bridge-token.".into(),
+                            )
+                        })?,
+                };
+                let transport = LanBridgeTransport::connect(&url, &token)?;
+                sync_all(
                     &transport,
                     &store,
                     provider
@@ -253,13 +247,12 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                         .map(|p| p as &dyn blaze_core::providers::TrainingProvider),
                     today,
                 )
-                .await?;
-                transport.disconnect();
-                rep
+                .await?
             } else {
                 let root = drive.or_else(detect_watch_volume).ok_or_else(|| {
                     blaze_core::BlazeError::WatchNotConnected(
-                        "UNA Watch USB drive not mounted (try --ble for wireless sync)".into(),
+                        "UNA Watch USB drive not mounted (try --bridge-url for wireless sync)"
+                            .into(),
                     )
                 })?;
                 let transport = UsbMassStorageTransport::new(root);
@@ -275,17 +268,29 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
             };
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        Commands::Workouts { drive, ble, device } => {
-            let items = if ble {
-                let transport =
-                    BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
-                let res = list_watch_workouts(&transport as &dyn WatchTransport)?;
-                transport.disconnect();
-                res
+        Commands::Workouts {
+            drive,
+            bridge_url,
+            bridge_token,
+        } => {
+            let items = if let Some(url) = bridge_url {
+                let token = match bridge_token {
+                    Some(t) => t,
+                    None => SecretStore::open_default()?
+                        .get_phone_bridge_token()
+                        .ok_or_else(|| {
+                            blaze_core::BlazeError::Command(
+                                "No saved Phone Bridge token found. Pass --bridge-token.".into(),
+                            )
+                        })?,
+                };
+                let transport = LanBridgeTransport::connect(&url, &token)?;
+                list_watch_workouts(&transport as &dyn WatchTransport)?
             } else {
                 let root = drive.or_else(detect_watch_volume).ok_or_else(|| {
                     blaze_core::BlazeError::WatchNotConnected(
-                        "UNA Watch USB drive not mounted (try --ble for wireless sync)".into(),
+                        "UNA Watch USB drive not mounted (try --bridge-url for wireless sync)"
+                            .into(),
                     )
                 })?;
                 let transport = UsbMassStorageTransport::new(root);
@@ -305,29 +310,6 @@ async fn run(cli: Cli) -> blaze_core::Result<()> {
                 }
             }
         }
-        Commands::Ble { sub } => match sub {
-            BleCmd::Scan { seconds } => {
-                let devs = scan_ble_watches(Duration::from_secs(seconds))?;
-                if devs.is_empty() {
-                    println!("No UNA Watches found over BLE.");
-                } else {
-                    for d in devs {
-                        println!(
-                            "{:<28} rssi={:<5} id={}",
-                            d.name,
-                            d.rssi.map(|r| r.to_string()).unwrap_or_else(|| "?".into()),
-                            d.id
-                        );
-                    }
-                }
-            }
-            BleCmd::Info { device } => {
-                let transport =
-                    BleFtsTransport::connect(device.as_deref(), Duration::from_secs(6))?;
-                println!("{}", serde_json::to_string_pretty(transport.info())?);
-                transport.disconnect();
-            }
-        },
         Commands::Archive { sub } => {
             let store = ArchiveStore::open_default()?;
             match sub {

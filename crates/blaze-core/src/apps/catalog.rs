@@ -570,9 +570,6 @@ pub fn write_uapp_to_transport(
         TransportKind::UsbMassStorage => {
             format!("Installed {file_name} (CRC OK). Eject and power-cycle the watch to load.")
         }
-        TransportKind::BleFts => {
-            format!("Installed {file_name} over Bluetooth (CRC OK). Power-cycle watch to load.")
-        }
         TransportKind::LanBridge => {
             format!("Installed {file_name} over phone bridge (CRC OK). Power-cycle watch to load.")
         }

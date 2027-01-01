@@ -1,17 +1,3 @@
-export interface BleWatchDevice {
-  id: string;
-  name: string;
-  rssi: number | null;
-}
-
-export interface BleWatchInfo {
-  id: string;
-  name: string;
-  protocol_version: number;
-  battery_pct: number | null;
-  firmware: string | null;
-}
-
 export interface BridgeWatchInfo {
   connected: boolean;
   watch_name: string | null;
@@ -35,11 +21,6 @@ export interface WatchStatus {
   serial_port: string | null;
   firmware_version: string | null;
   developer_mode: boolean | null;
-  ble_connected: boolean;
-  ble_name: string | null;
-  ble_protocol_version: number | null;
-  ble_battery_pct: number | null;
-  ble_firmware: string | null;
   bridge_connected: boolean;
   bridge_url: string | null;
   bridge_name: string | null;

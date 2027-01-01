@@ -8,7 +8,7 @@ use reqwest::{Client, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{BlazeError, Result};
-use crate::transport::ble_protocol::normalize_watch_path;
+use crate::transport::normalize_watch_path;
 use crate::transport::{TransportKind, WatchEntry, WatchTransport};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

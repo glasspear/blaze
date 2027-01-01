@@ -18,7 +18,7 @@ pub struct DiagnosticsSnapshot {
     pub transport_mode: String,
     pub usb_serial_detected: bool,
     pub watch_firmware: Option<String>,
-    pub ble_protocol_version: Option<u32>,
+    pub bridge_protocol_version: Option<u32>,
     pub connected_providers: Vec<String>,
     pub enabled_plugins: Vec<String>,
     pub units: String,
@@ -33,8 +33,8 @@ pub struct DiagnosticsSnapshot {
 impl DiagnosticsSnapshot {
     pub fn to_markdown(&self) -> String {
         let fw = self.watch_firmware.as_deref().unwrap_or("unknown");
-        let ble_proto = self
-            .ble_protocol_version
+        let bridge_proto = self
+            .bridge_protocol_version
             .map(|v| format!("v{v}"))
             .unwrap_or_else(|| "n/a".into());
         let providers = if self.connected_providers.is_empty() {
@@ -60,7 +60,7 @@ impl DiagnosticsSnapshot {
              - Watch transport: {}\n\
              - USB serial detected: {}\n\
              - Watch firmware: {}\n\
-             - BLE protocol: {}\n\
+             - Phone Bridge protocol: {}\n\
              - Connected providers: {}\n\
              - Enabled plugins: {}\n\
              - Units: {}\n\
@@ -72,7 +72,7 @@ impl DiagnosticsSnapshot {
             self.transport_mode,
             serial,
             fw,
-            ble_proto,
+            bridge_proto,
             providers,
             plugins,
             self.units,
@@ -145,7 +145,7 @@ mod tests {
             transport_mode: "USB Mass Storage".into(),
             usb_serial_detected: true,
             watch_firmware: Some("1.9.0".into()),
-            ble_protocol_version: Some(1),
+            bridge_protocol_version: Some(5),
             connected_providers: vec!["Intervals.icu".into(), "Smashrun".into()],
             enabled_plugins: vec!["weather-wear".into()],
             units: "km".into(),

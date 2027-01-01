@@ -46,9 +46,8 @@ use blaze_core::transport::usb_serial::{
     WatchMemoryReport, WatchSerial,
 };
 use blaze_core::transport::{
-    detect_watch_volume, eject_volume, scan_ble_watches, validate_bridge_url, BleFtsTransport,
-    BleWatchDevice, BleWatchInfo, BridgeWatchInfo, LanBridgeTransport, UsbMassStorageTransport,
-    WatchTransport,
+    detect_watch_volume, eject_volume, validate_bridge_url, BridgeWatchInfo, LanBridgeTransport,
+    UsbMassStorageTransport, WatchTransport,
 };
 use chrono::{Datelike, Local, NaiveDate};
 use serde::Serialize;
@@ -93,11 +92,6 @@ pub struct WatchStatus {
     pub serial_port: Option<String>,
     pub firmware_version: Option<String>,
     pub developer_mode: Option<bool>,
-    pub ble_connected: bool,
-    pub ble_name: Option<String>,
-    pub ble_protocol_version: Option<u32>,
-    pub ble_battery_pct: Option<u8>,
-    pub ble_firmware: Option<String>,
     pub bridge_connected: bool,
     pub bridge_url: Option<String>,
     pub bridge_name: Option<String>,
@@ -108,7 +102,6 @@ pub struct WatchStatus {
 
 struct AppState {
     store: Mutex<ArchiveStore>,
-    ble: Arc<Mutex<Option<Arc<BleFtsTransport>>>>,
     bridge: Arc<Mutex<Option<Arc<LanBridgeTransport>>>>,
     log_running: Arc<AtomicBool>,
     ejecting: Arc<AtomicBool>,
@@ -174,17 +167,10 @@ async fn resolve_smashrun_provider(client_id: &str) -> Result<SmashrunProvider, 
     Ok(SmashrunProvider::new(tokens.access_token))
 }
 
-fn build_watch_status(
-    ble_slot: &Arc<Mutex<Option<Arc<BleFtsTransport>>>>,
-    bridge_slot: &Arc<Mutex<Option<Arc<LanBridgeTransport>>>>,
-) -> WatchStatus {
+fn build_watch_status(bridge_slot: &Arc<Mutex<Option<Arc<LanBridgeTransport>>>>) -> WatchStatus {
     let vol = detect_watch_volume();
     let ports = find_watch_serial_ports();
     let serial_port = ports.first().cloned();
-    let ble_info = ble_slot
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|b| b.info().clone()));
     let bridge_snapshot = bridge_slot.lock().ok().and_then(|g| {
         g.as_ref()
             .map(|b| (b.base_url().to_string(), b.info().clone()))
@@ -194,20 +180,10 @@ fn build_watch_status(
         usb_drive_path: vol.map(|p| p.display().to_string()),
         usb_serial_available: serial_port.is_some(),
         serial_port,
-        firmware_version: ble_info
+        firmware_version: bridge_snapshot
             .as_ref()
-            .and_then(|i| i.firmware.clone())
-            .or_else(|| {
-                bridge_snapshot
-                    .as_ref()
-                    .and_then(|(_, i)| i.firmware.clone())
-            }),
+            .and_then(|(_, i)| i.firmware.clone()),
         developer_mode: None,
-        ble_connected: ble_info.is_some(),
-        ble_name: ble_info.as_ref().map(|i| i.name.clone()),
-        ble_protocol_version: ble_info.as_ref().map(|i| i.protocol_version),
-        ble_battery_pct: ble_info.as_ref().and_then(|i| i.battery_pct),
-        ble_firmware: ble_info.as_ref().and_then(|i| i.firmware.clone()),
         bridge_connected: bridge_snapshot.is_some(),
         bridge_url: bridge_snapshot.as_ref().map(|(u, _)| u.clone()),
         bridge_name: bridge_snapshot
@@ -231,75 +207,17 @@ fn active_transport(state: &State<'_, AppState>) -> Result<Arc<dyn WatchTranspor
     if let Some(root) = detect_watch_volume() {
         return Ok(Arc::new(UsbMassStorageTransport::new(root)));
     }
-    if let Ok(guard) = state.ble.lock() {
-        if let Some(ref ble) = *guard {
-            return Ok(ble.clone());
-        }
-    }
     if let Ok(guard) = state.bridge.lock() {
         if let Some(ref bridge) = *guard {
             return Ok(bridge.clone());
         }
     }
-    Err(
-        "No UNA Watch connected. Plug in via USB, connect over BLE, or connect via Phone Bridge."
-            .into(),
-    )
+    Err("No UNA Watch connected. Plug in via USB or connect via Phone Bridge.".into())
 }
 
 #[tauri::command]
 fn get_watch_status(state: State<'_, AppState>) -> WatchStatus {
-    build_watch_status(&state.ble, &state.bridge)
-}
-
-#[tauri::command]
-async fn ble_scan() -> Result<Vec<BleWatchDevice>, String> {
-    tauri::async_runtime::spawn_blocking(|| scan_ble_watches(Duration::from_secs(5)))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn ble_connect(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    device_id: Option<String>,
-) -> Result<BleWatchInfo, String> {
-    let ble = tauri::async_runtime::spawn_blocking(move || {
-        BleFtsTransport::connect(device_id.as_deref(), Duration::from_secs(6))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
-
-    let info = ble.info().clone();
-    let arc = Arc::new(ble);
-    if let Ok(mut guard) = state.ble.lock() {
-        if let Some(old) = guard.replace(arc) {
-            old.disconnect();
-        }
-    }
-    let _ = app.emit(
-        "watch-status",
-        build_watch_status(&state.ble, &state.bridge),
-    );
-    Ok(info)
-}
-
-#[tauri::command]
-async fn ble_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let old = state.ble.lock().ok().and_then(|mut g| g.take());
-    if let Some(ble) = old {
-        tauri::async_runtime::spawn_blocking(move || ble.disconnect())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    let _ = app.emit(
-        "watch-status",
-        build_watch_status(&state.ble, &state.bridge),
-    );
-    Ok(())
+    build_watch_status(&state.bridge)
 }
 
 #[tauri::command]
@@ -351,10 +269,7 @@ async fn bridge_connect(
     if let Ok(mut guard) = state.bridge.lock() {
         *guard = Some(Arc::new(bridge));
     }
-    let _ = app.emit(
-        "watch-status",
-        build_watch_status(&state.ble, &state.bridge),
-    );
+    let _ = app.emit("watch-status", build_watch_status(&state.bridge));
     Ok(info)
 }
 
@@ -363,10 +278,7 @@ async fn bridge_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result
     if let Ok(mut guard) = state.bridge.lock() {
         guard.take();
     }
-    let _ = app.emit(
-        "watch-status",
-        build_watch_status(&state.ble, &state.bridge),
-    );
+    let _ = app.emit("watch-status", build_watch_status(&state.bridge));
     Ok(())
 }
 
@@ -381,10 +293,7 @@ async fn eject_watch(app: AppHandle, state: State<'_, AppState>) -> Result<Strin
         .map_err(|e| e.to_string())?;
     res.map_err(|e| e.to_string())?;
 
-    let _ = app.emit(
-        "watch-status",
-        build_watch_status(&state.ble, &state.bridge),
-    );
+    let _ = app.emit("watch-status", build_watch_status(&state.bridge));
     Ok("Watch ejected safely. You can unplug USB now.".into())
 }
 
@@ -1867,16 +1776,11 @@ fn collect_diagnostics_snapshot(
     app: &AppHandle,
     state: &State<'_, AppState>,
 ) -> Result<DiagnosticsSnapshot, String> {
-    let status = build_watch_status(&state.ble, &state.bridge);
-    let transport_mode = match (
-        status.usb_drive_mounted,
-        status.ble_connected,
-        status.bridge_connected,
-    ) {
-        (true, _, _) => "USB Mass Storage",
-        (false, true, _) => "BLE FTS",
-        (false, false, true) => "Phone Bridge",
-        (false, false, false) => "Disconnected",
+    let status = build_watch_status(&state.bridge);
+    let transport_mode = match (status.usb_drive_mounted, status.bridge_connected) {
+        (true, _) => "USB Mass Storage",
+        (false, true) => "Phone Bridge",
+        (false, false) => "Disconnected",
     }
     .to_string();
 
@@ -1931,8 +1835,8 @@ fn collect_diagnostics_snapshot(
         update_channel: settings.update_channel,
         transport_mode,
         usb_serial_detected: status.usb_serial_available,
-        watch_firmware: status.firmware_version.or(status.ble_firmware),
-        ble_protocol_version: status.ble_protocol_version,
+        watch_firmware: status.firmware_version.or(status.bridge_firmware),
+        bridge_protocol_version: status.bridge_protocol_version,
         connected_providers,
         enabled_plugins,
         units: settings.units,
@@ -2439,12 +2343,10 @@ async fn pull_intervals_wellness(
 
 pub fn run() {
     let store = ArchiveStore::open_default().expect("failed to initialize Blaze database");
-    let ble_slot: Arc<Mutex<Option<Arc<BleFtsTransport>>>> = Arc::new(Mutex::new(None));
     let bridge_slot: Arc<Mutex<Option<Arc<LanBridgeTransport>>>> = Arc::new(Mutex::new(None));
     let ejecting = Arc::new(AtomicBool::new(false));
     let state = AppState {
         store: Mutex::new(store),
-        ble: ble_slot.clone(),
         bridge: bridge_slot.clone(),
         log_running: Arc::new(AtomicBool::new(false)),
         ejecting: ejecting.clone(),
@@ -2466,7 +2368,7 @@ pub fn run() {
                 let mut prev_mounted = false;
                 loop {
                     if !ejecting.load(Ordering::SeqCst) {
-                        let status = build_watch_status(&ble_slot, &bridge_slot);
+                        let status = build_watch_status(&bridge_slot);
                         if status.usb_drive_mounted && !prev_mounted {
                             let _ = handle.emit("watch-connected", status.clone());
                         }
@@ -2480,9 +2382,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_watch_status,
-            ble_scan,
-            ble_connect,
-            ble_disconnect,
             get_bridge_saved_config,
             bridge_connect,
             bridge_disconnect,

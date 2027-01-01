@@ -5,7 +5,6 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   Activity,
   Award,
-  Bluetooth,
   Bug,
   Calendar,
   CalendarDays,
@@ -75,8 +74,6 @@ import type {
   AppSettings,
   AppUpdateInfo,
   AppUpdateProgress,
-  BleWatchDevice,
-  BleWatchInfo,
   BridgeSavedConfig,
   BridgeWatchInfo,
   BulkImportProgress,
@@ -266,11 +263,6 @@ export default function App() {
     serial_port: null,
     firmware_version: null,
     developer_mode: null,
-    ble_connected: false,
-    ble_name: null,
-    ble_protocol_version: null,
-    ble_battery_pct: null,
-    ble_firmware: null,
     bridge_connected: false,
     bridge_url: null,
     bridge_name: null,
@@ -278,8 +270,6 @@ export default function App() {
     bridge_battery_pct: null,
     bridge_firmware: null,
   });
-  const [bleBusy, setBleBusy] = useState(false);
-  const [bleChoices, setBleChoices] = useState<BleWatchDevice[] | null>(null);
   const [bridgePanelOpen, setBridgePanelOpen] = useState(false);
   const [bridgeUrl, setBridgeUrl] = useState("");
   const [bridgeToken, setBridgeToken] = useState("");
@@ -760,11 +750,6 @@ export default function App() {
         prev.serial_port === next.serial_port &&
         prev.firmware_version === next.firmware_version &&
         prev.developer_mode === next.developer_mode &&
-        prev.ble_connected === next.ble_connected &&
-        prev.ble_name === next.ble_name &&
-        prev.ble_protocol_version === next.ble_protocol_version &&
-        prev.ble_battery_pct === next.ble_battery_pct &&
-        prev.ble_firmware === next.ble_firmware &&
         prev.bridge_connected === next.bridge_connected &&
         prev.bridge_url === next.bridge_url &&
         prev.bridge_name === next.bridge_name &&
@@ -831,8 +816,7 @@ export default function App() {
     };
   }, [watchApps]);
 
-  const watchConnected =
-    status.usb_drive_mounted || status.ble_connected || status.bridge_connected;
+  const watchConnected = status.usb_drive_mounted || status.bridge_connected;
 
   useEffect(() => {
     if (view === "watch" && watchSubTab === "blaze_apps") {
@@ -943,49 +927,6 @@ export default function App() {
       logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
     }
   }, [devLogText]);
-
-  const handleBleConnect = async (deviceId?: string) => {
-    setBleBusy(true);
-    setBleChoices(null);
-    try {
-      if (!deviceId) {
-        const devices = await invoke<BleWatchDevice[]>("ble_scan");
-        if (devices.length === 0) {
-          showToast("err", "No UNA Watch found over Bluetooth. Ensure it is awake and paired.");
-          return;
-        }
-        if (devices.length > 1) {
-          setBleChoices(devices);
-          return;
-        }
-        deviceId = devices[0].id;
-      }
-      const info = await invoke<BleWatchInfo>("ble_connect", { deviceId });
-      showToast(
-        "ok",
-        `Connected via BLE to ${info.name} (FTS v${info.protocol_version}${
-          info.battery_pct !== null ? ` · ${info.battery_pct}%` : ""
-        })`
-      );
-      await refreshWorkouts();
-    } catch (e) {
-      showToast("err", String(e));
-    } finally {
-      setBleBusy(false);
-    }
-  };
-
-  const handleBleDisconnect = async () => {
-    setBleBusy(true);
-    try {
-      await invoke("ble_disconnect");
-      showToast("ok", "Disconnected BLE.");
-    } catch (e) {
-      showToast("err", String(e));
-    } finally {
-      setBleBusy(false);
-    }
-  };
 
   const handleOpenBridgePanel = async () => {
     const nextOpen = !bridgePanelOpen;
@@ -1481,23 +1422,6 @@ export default function App() {
           </div>
           <div className="status-row">
             <span className="row">
-              <Bluetooth size={13} /> BLE FTS
-            </span>
-            <span className={`pill ${status.ble_connected ? "ok" : ""}`}>
-              {status.ble_connected
-                ? `v${status.ble_protocol_version ?? 4}${
-                    status.ble_battery_pct !== null ? ` · ${status.ble_battery_pct}%` : ""
-                  }`
-                : "Offline"}
-            </span>
-          </div>
-          {status.ble_connected && status.ble_firmware && (
-            <div className="muted" style={{ fontSize: 11, textAlign: "right" }}>
-              FW {status.ble_firmware}
-            </div>
-          )}
-          <div className="status-row">
-            <span className="row">
               <Smartphone size={13} /> Phone
             </span>
             <span className={`pill ${status.bridge_connected ? "ok" : ""}`}>
@@ -1510,22 +1434,12 @@ export default function App() {
                 : "Offline"}
             </span>
           </div>
+          {status.bridge_connected && status.bridge_firmware && (
+            <div className="muted" style={{ fontSize: 11, textAlign: "right" }}>
+              FW {status.bridge_firmware}
+            </div>
+          )}
           <div className="watch-action-row">
-            <button
-              className="btn sm"
-              style={{ flex: 1, justifyContent: "center" }}
-              disabled={bleBusy}
-              onClick={() => (status.ble_connected ? handleBleDisconnect() : handleBleConnect())}
-            >
-              <Bluetooth size={13} />
-              {bleBusy
-                ? status.ble_connected
-                  ? "Disconnecting..."
-                  : "Scanning..."
-                : status.ble_connected
-                ? "Disconnect"
-                : "BLE"}
-            </button>
             <button
               className="btn sm"
               style={{ flex: 1, justifyContent: "center" }}
@@ -1582,21 +1496,6 @@ export default function App() {
               </button>
             </div>
           )}
-          {bleChoices && (
-            <div className="list" style={{ gap: 4 }}>
-              {bleChoices.map((d) => (
-                <button
-                  key={d.id}
-                  className="btn sm"
-                  style={{ justifyContent: "space-between" }}
-                  onClick={() => handleBleConnect(d.id)}
-                >
-                  <span>{d.name}</span>
-                  <span className="muted">{d.rssi !== null ? `${d.rssi} dBm` : ""}</span>
-                </button>
-              ))}
-            </div>
-          )}
           {pendingSync && pendingSync.total > 0 && (
             <div className="pending-sync-box">
               <button
@@ -1614,7 +1513,7 @@ export default function App() {
                 <div className="pending-sync-list">
                   {!watchConnected && (
                     <div className="pending-sync-hint muted">
-                      Plug in watch or connect BLE to sync
+                      Plug in watch or connect Phone Bridge to sync
                     </div>
                   )}
                   {pendingSync.items.map((item) => (
@@ -2417,7 +2316,7 @@ export default function App() {
                     <Usb size={24} className="muted" />
                     <strong>Watch not connected</strong>
                     <p className="muted">
-                      Plug in over USB or connect via BLE in the sidebar to inspect and edit workouts.
+                      Plug in over USB or connect via Phone Bridge in the sidebar to inspect and edit workouts.
                     </p>
                   </div>
                 )}
@@ -3710,7 +3609,7 @@ export default function App() {
                 </h2>
                 <p>
                   {watchSubTab === "blaze_apps"
-                    ? "Install and update Blaze watch apps over USB or BLE."
+                    ? "Install and update Blaze watch apps over USB or Phone Bridge."
                     : watchSubTab === "blaze_run"
                     ? "Customize 240x240 data screens for Blaze Run (run_profiles.json)."
                     : watchSubTab === "blaze_sundial"
