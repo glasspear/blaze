@@ -41,6 +41,8 @@ pub struct AppSettings {
     pub zones: crate::archive::zones::TrainingZones,
     #[serde(default)]
     pub athlete: AthleteProfile,
+    #[serde(default)]
+    pub bridge_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +129,7 @@ impl Default for AppSettings {
             sync_trainasone_workouts: default_sync_trainasone(),
             zones: crate::archive::zones::TrainingZones::default(),
             athlete: AthleteProfile::default(),
+            bridge_url: None,
         }
     }
 }

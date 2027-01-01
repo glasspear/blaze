@@ -12,6 +12,22 @@ export interface BleWatchInfo {
   firmware: string | null;
 }
 
+export interface BridgeWatchInfo {
+  connected: boolean;
+  watch_name: string | null;
+  watch_address: string | null;
+  protocol_version: number | null;
+  battery_pct: number | null;
+  firmware: string | null;
+  bridge_version: string | null;
+  error?: string | null;
+}
+
+export interface BridgeSavedConfig {
+  url: string | null;
+  has_token: boolean;
+}
+
 export interface WatchStatus {
   usb_drive_mounted: boolean;
   usb_drive_path: string | null;
@@ -24,6 +40,12 @@ export interface WatchStatus {
   ble_protocol_version: number | null;
   ble_battery_pct: number | null;
   ble_firmware: string | null;
+  bridge_connected: boolean;
+  bridge_url: string | null;
+  bridge_name: string | null;
+  bridge_protocol_version: number | null;
+  bridge_battery_pct: number | null;
+  bridge_firmware: string | null;
 }
 
 export type ThemeMode = "system" | "dark" | "light";
@@ -71,6 +93,7 @@ export interface AppSettings {
   sync_trainasone_workouts?: boolean;
   zones: TrainingZones;
   athlete?: AthleteProfile;
+  bridge_url?: string | null;
 }
 
 export interface SyncProgress {

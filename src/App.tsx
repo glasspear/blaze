@@ -25,6 +25,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Smartphone,
   Terminal,
   Trash2,
   Trophy,
@@ -76,6 +77,8 @@ import type {
   AppUpdateProgress,
   BleWatchDevice,
   BleWatchInfo,
+  BridgeSavedConfig,
+  BridgeWatchInfo,
   BulkImportProgress,
   BulkImportReport,
   CatalogAppView,
@@ -268,9 +271,20 @@ export default function App() {
     ble_protocol_version: null,
     ble_battery_pct: null,
     ble_firmware: null,
+    bridge_connected: false,
+    bridge_url: null,
+    bridge_name: null,
+    bridge_protocol_version: null,
+    bridge_battery_pct: null,
+    bridge_firmware: null,
   });
   const [bleBusy, setBleBusy] = useState(false);
   const [bleChoices, setBleChoices] = useState<BleWatchDevice[] | null>(null);
+  const [bridgePanelOpen, setBridgePanelOpen] = useState(false);
+  const [bridgeUrl, setBridgeUrl] = useState("");
+  const [bridgeToken, setBridgeToken] = useState("");
+  const [bridgeHasSavedToken, setBridgeHasSavedToken] = useState(false);
+  const [bridgeBusy, setBridgeBusy] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [savedSettingsSnapshot, setSavedSettingsSnapshot] = useState<string>(
     JSON.stringify(DEFAULT_SETTINGS)
@@ -750,7 +764,13 @@ export default function App() {
         prev.ble_name === next.ble_name &&
         prev.ble_protocol_version === next.ble_protocol_version &&
         prev.ble_battery_pct === next.ble_battery_pct &&
-        prev.ble_firmware === next.ble_firmware
+        prev.ble_firmware === next.ble_firmware &&
+        prev.bridge_connected === next.bridge_connected &&
+        prev.bridge_url === next.bridge_url &&
+        prev.bridge_name === next.bridge_name &&
+        prev.bridge_protocol_version === next.bridge_protocol_version &&
+        prev.bridge_battery_pct === next.bridge_battery_pct &&
+        prev.bridge_firmware === next.bridge_firmware
           ? prev
           : next
       );
@@ -811,7 +831,8 @@ export default function App() {
     };
   }, [watchApps]);
 
-  const watchConnected = status.usb_drive_mounted || status.ble_connected;
+  const watchConnected =
+    status.usb_drive_mounted || status.ble_connected || status.bridge_connected;
 
   useEffect(() => {
     if (view === "watch" && watchSubTab === "blaze_apps") {
@@ -963,6 +984,58 @@ export default function App() {
       showToast("err", String(e));
     } finally {
       setBleBusy(false);
+    }
+  };
+
+  const handleOpenBridgePanel = async () => {
+    const nextOpen = !bridgePanelOpen;
+    setBridgePanelOpen(nextOpen);
+    if (nextOpen) {
+      try {
+        const cfg = await invoke<BridgeSavedConfig>("get_bridge_saved_config");
+        if (cfg.url && !bridgeUrl) setBridgeUrl(cfg.url);
+        setBridgeHasSavedToken(cfg.has_token);
+      } catch {
+        // ignore if config lookup fails
+      }
+    }
+  };
+
+  const handleBridgeConnect = async () => {
+    setBridgeBusy(true);
+    try {
+      const info = await invoke<BridgeWatchInfo>("bridge_connect", {
+        url: bridgeUrl,
+        token: bridgeToken.trim() ? bridgeToken.trim() : null,
+      });
+      setBridgeToken("");
+      setBridgeHasSavedToken(true);
+      setBridgePanelOpen(false);
+      showToast(
+        "ok",
+        `Connected via Phone Bridge${
+          info.watch_name ? ` to ${info.watch_name}` : ""
+        }${
+          info.protocol_version !== null ? ` (FTS v${info.protocol_version})` : ""
+        }`
+      );
+      await refreshWorkouts();
+    } catch (e) {
+      showToast("err", String(e));
+    } finally {
+      setBridgeBusy(false);
+    }
+  };
+
+  const handleBridgeDisconnect = async () => {
+    setBridgeBusy(true);
+    try {
+      await invoke("bridge_disconnect");
+      showToast("ok", "Disconnected Phone Bridge.");
+    } catch (e) {
+      showToast("err", String(e));
+    } finally {
+      setBridgeBusy(false);
     }
   };
 
@@ -1423,6 +1496,20 @@ export default function App() {
               FW {status.ble_firmware}
             </div>
           )}
+          <div className="status-row">
+            <span className="row">
+              <Smartphone size={13} /> Phone
+            </span>
+            <span className={`pill ${status.bridge_connected ? "ok" : ""}`}>
+              {status.bridge_connected
+                ? `v${status.bridge_protocol_version ?? 5}${
+                    status.bridge_battery_pct !== null
+                      ? ` · ${status.bridge_battery_pct}%`
+                      : ""
+                  }`
+                : "Offline"}
+            </span>
+          </div>
           <div className="watch-action-row">
             <button
               className="btn sm"
@@ -1442,12 +1529,59 @@ export default function App() {
             <button
               className="btn sm"
               style={{ flex: 1, justifyContent: "center" }}
+              disabled={bridgeBusy}
+              onClick={() =>
+                status.bridge_connected ? handleBridgeDisconnect() : handleOpenBridgePanel()
+              }
+            >
+              <Smartphone size={13} />
+              {bridgeBusy
+                ? "..."
+                : status.bridge_connected
+                ? "Unlink"
+                : "Phone"}
+            </button>
+            <button
+              className="btn sm"
+              style={{ flex: 1, justifyContent: "center" }}
               disabled={!status.usb_drive_mounted || ejecting}
               onClick={handleEject}
             >
               <Unplug size={13} /> {ejecting ? "Ejecting..." : "Eject"}
             </button>
           </div>
+          {bridgePanelOpen && !status.bridge_connected && (
+            <div className="list" style={{ gap: 6, marginTop: 4 }}>
+              <input
+                className="input"
+                type="text"
+                placeholder="http://192.168.1.x:7842"
+                value={bridgeUrl}
+                onChange={(e) => setBridgeUrl(e.target.value)}
+                style={{ fontSize: 12, padding: "5px 8px" }}
+              />
+              <input
+                className="input"
+                type="password"
+                placeholder={
+                  bridgeHasSavedToken
+                    ? "Saved token (leave blank to reuse)"
+                    : "Pairing token"
+                }
+                value={bridgeToken}
+                onChange={(e) => setBridgeToken(e.target.value)}
+                style={{ fontSize: 12, padding: "5px 8px" }}
+              />
+              <button
+                className="btn sm primary"
+                style={{ justifyContent: "center" }}
+                disabled={bridgeBusy || !bridgeUrl.trim()}
+                onClick={handleBridgeConnect}
+              >
+                {bridgeBusy ? "Connecting..." : "Connect Phone Bridge"}
+              </button>
+            </div>
+          )}
           {bleChoices && (
             <div className="list" style={{ gap: 4 }}>
               {bleChoices.map((d) => (

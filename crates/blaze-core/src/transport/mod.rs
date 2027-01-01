@@ -1,5 +1,6 @@
 pub mod ble_fts;
 pub mod ble_protocol;
+pub mod lan_bridge;
 pub mod usb_mass;
 pub mod usb_serial;
 
@@ -12,6 +13,7 @@ use crate::error::Result;
 pub enum TransportKind {
     UsbMassStorage,
     BleFts,
+    LanBridge,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +38,7 @@ pub trait WatchTransport: Send + Sync {
 }
 
 pub use ble_fts::{scan_ble_watches, BleFtsTransport, BleWatchDevice, BleWatchInfo};
+pub use lan_bridge::{validate_bridge_url, BridgeWatchInfo, LanBridgeTransport};
 pub use usb_mass::{detect_watch_volume, eject_volume, UsbMassStorageTransport};
 pub use usb_serial::{
     InstalledApp, MemorySegment, TaskStackInfo, WatchDevInfo, WatchMemoryReport, WatchSerial,

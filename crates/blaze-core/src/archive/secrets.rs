@@ -21,6 +21,8 @@ struct SecretsPayload {
     smashrun_tokens: Option<SmashrunTokens>,
     #[serde(default)]
     trainasone_ics_url: Option<String>,
+    #[serde(default)]
+    phone_bridge_token: Option<String>,
 }
 
 pub struct SecretStore {
@@ -160,6 +162,29 @@ impl SecretStore {
     pub fn clear_trainasone_ics_url(&self) -> Result<()> {
         let mut data = self.load();
         data.trainasone_ics_url = None;
+        self.save(&data)
+    }
+
+    pub fn get_phone_bridge_token(&self) -> Option<String> {
+        self.load()
+            .phone_bridge_token
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn set_phone_bridge_token(&self, token: &str) -> Result<()> {
+        let mut data = self.load();
+        let trimmed = token.trim();
+        data.phone_bridge_token = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self.save(&data)
+    }
+
+    pub fn clear_phone_bridge_token(&self) -> Result<()> {
+        let mut data = self.load();
+        data.phone_bridge_token = None;
         self.save(&data)
     }
 }

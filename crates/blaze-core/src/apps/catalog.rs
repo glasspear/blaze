@@ -573,6 +573,9 @@ pub fn write_uapp_to_transport(
         TransportKind::BleFts => {
             format!("Installed {file_name} over Bluetooth (CRC OK). Power-cycle watch to load.")
         }
+        TransportKind::LanBridge => {
+            format!("Installed {file_name} over phone bridge (CRC OK). Power-cycle watch to load.")
+        }
     };
 
     Ok(InstallResult {
