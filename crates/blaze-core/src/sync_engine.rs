@@ -138,8 +138,16 @@ pub fn pull_activities(
                 report.already_archived += 1;
                 continue;
             }
-            if store.get_watch_file_digest(&path).ok().flatten() == Some((remote_size, 0)) {
-                continue;
+            if let Some((cached_size, cached_crc)) =
+                store.get_watch_file_digest(&path).ok().flatten()
+            {
+                if cached_size == remote_size {
+                    if cached_crc != 0 {
+                        report.found += 1;
+                        report.already_archived += 1;
+                    }
+                    continue;
+                }
             }
         }
         let bytes = match transport.read_file(&path) {
@@ -163,8 +171,16 @@ pub fn pull_activities(
             .trim_end_matches(".FIT")
             .to_string();
         match store.ingest_fit_bytes(&bytes, &path, &fallback) {
-            Ok(Some(_)) => report.pulled += 1,
-            Ok(None) => report.already_archived += 1,
+            Ok(Some(_)) => {
+                let _ =
+                    store.set_watch_file_digest(&path, bytes.len() as u64, crc32fast::hash(&bytes));
+                report.pulled += 1;
+            }
+            Ok(None) => {
+                let _ =
+                    store.set_watch_file_digest(&path, bytes.len() as u64, crc32fast::hash(&bytes));
+                report.already_archived += 1;
+            }
             Err(e) => report.warnings.push(format!("Parse '{path}': {e}")),
         }
     }

@@ -1488,3 +1488,87 @@ async fn sync_prunes_uncompleted_yesterday_workout_and_past_plan_items() {
     assert_eq!(plan_items.len(), 1);
     assert_eq!(plan_items[0].title, "Today Route");
 }
+
+#[test]
+fn settings_round_trips_bridge_url() {
+    let data_dir = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+    let mut s = store.get_settings().unwrap();
+    assert_eq!(s.bridge_url, None);
+    s.bridge_url = Some("http://10.10.2.214:7842".into());
+    store.save_settings(&s).unwrap();
+    let loaded = store.get_settings().unwrap();
+    assert_eq!(
+        loaded.bridge_url.as_deref(),
+        Some("http://10.10.2.214:7842")
+    );
+}
+
+#[test]
+fn pull_activities_skips_already_archived_fit_without_reading() {
+    use blaze_core::sync_engine::pull_activities;
+    use blaze_core::transport::{TransportKind, WatchEntry, WatchTransport};
+    use std::sync::{Arc, Mutex};
+
+    struct CountingTransport {
+        inner: UsbMassStorageTransport,
+        reads: Arc<Mutex<usize>>,
+    }
+
+    impl WatchTransport for CountingTransport {
+        fn kind(&self) -> TransportKind {
+            TransportKind::LanBridge
+        }
+        fn list_dir(&self, abs_path: &str) -> blaze_core::Result<Vec<WatchEntry>> {
+            self.inner.list_dir(abs_path)
+        }
+        fn read_file(&self, abs_path: &str) -> blaze_core::Result<Vec<u8>> {
+            *self.reads.lock().unwrap() += 1;
+            self.inner.read_file(abs_path)
+        }
+        fn write_file(&self, abs_path: &str, data: &[u8]) -> blaze_core::Result<()> {
+            self.inner.write_file(abs_path, data)
+        }
+        fn delete_file(&self, abs_path: &str) -> blaze_core::Result<()> {
+            self.inner.delete_file(abs_path)
+        }
+        fn mkdir_all(&self, abs_path: &str) -> blaze_core::Result<()> {
+            self.inner.mkdir_all(abs_path)
+        }
+        fn digest_crc32(&self, abs_path: &str) -> blaze_core::Result<(u64, u32)> {
+            self.inner.digest_crc32(abs_path)
+        }
+    }
+
+    let watch_dir = TempDir::new().unwrap();
+    let data_dir = TempDir::new().unwrap();
+    let store = ArchiveStore::open_at(data_dir.path().to_path_buf()).unwrap();
+    let inner = UsbMassStorageTransport::new(watch_dir.path().to_path_buf());
+    let fit_bytes = build_sample_activity_fit();
+    inner
+        .write_file("/Apps/Running/Activity/202612/run1.fit", &fit_bytes)
+        .unwrap();
+
+    let reads = Arc::new(Mutex::new(0usize));
+    let transport = CountingTransport {
+        inner,
+        reads: reads.clone(),
+    };
+
+    let rep1 = pull_activities(&transport, &store).unwrap();
+    assert_eq!(rep1.pulled, 1);
+    assert_eq!(*reads.lock().unwrap(), 1);
+
+    // Verify vault file size lookup works (no missing raw_fit column error).
+    let sizes = store.list_archived_watch_file_sizes().unwrap();
+    assert_eq!(
+        sizes.get("/Apps/Running/Activity/202612/run1.fit").copied(),
+        Some(fit_bytes.len() as u64)
+    );
+
+    *reads.lock().unwrap() = 0;
+    let rep2 = pull_activities(&transport, &store).unwrap();
+    assert_eq!(rep2.pulled, 0);
+    assert_eq!(rep2.already_archived, 1);
+    assert_eq!(*reads.lock().unwrap(), 0);
+}

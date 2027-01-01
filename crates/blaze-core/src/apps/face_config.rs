@@ -179,12 +179,20 @@ pub fn sync_watch_face_to_watch(
     };
     let json = serialize_face_json(&cfg)?;
     let hash = watch_face_config_hash(&cfg);
-    transport.write_file(WATCH_FACE_WATCH_PATH, json.as_bytes())?;
+    let face_bytes = json.as_bytes();
+    let face_len = face_bytes.len() as u64;
+    let face_crc = crc32fast::hash(face_bytes);
+    if transport.digest_crc32(WATCH_FACE_WATCH_PATH).ok() != Some((face_len, face_crc)) {
+        transport.write_file(WATCH_FACE_WATCH_PATH, face_bytes)?;
+    }
 
     // Mirror shared keys into app_config.json inside Sundial's sandbox folder so
     // phone preferences and desktop syncs stay in sync without timestamp guessing.
     if let Ok(entries) = transport.list_dir("/Apps") {
         let app_cfg_json = serialize_app_config_json(&cfg)?;
+        let app_cfg_bytes = app_cfg_json.as_bytes();
+        let app_cfg_len = app_cfg_bytes.len() as u64;
+        let app_cfg_crc = crc32fast::hash(app_cfg_bytes);
         for entry in entries {
             if !entry.is_dir {
                 continue;
@@ -193,7 +201,9 @@ pub fn sync_watch_face_to_watch(
                 || entry.name.eq_ignore_ascii_case("BlazeSundial")
             {
                 let target = format!("/Apps/{}/app_config.json", entry.name);
-                let _ = transport.write_file(&target, app_cfg_json.as_bytes());
+                if transport.digest_crc32(&target).ok() != Some((app_cfg_len, app_cfg_crc)) {
+                    let _ = transport.write_file(&target, app_cfg_bytes);
+                }
             }
         }
     }

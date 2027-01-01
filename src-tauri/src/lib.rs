@@ -1077,8 +1077,13 @@ fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), String> {
+fn save_settings(state: State<'_, AppState>, mut settings: AppSettings) -> Result<(), String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
+    if settings.bridge_url.is_none() {
+        if let Ok(existing) = store.get_settings() {
+            settings.bridge_url = existing.bridge_url;
+        }
+    }
     store.save_settings(&settings).map_err(|e| e.to_string())
 }
 

@@ -225,7 +225,9 @@ pub fn sync_app_routines_to_watch(
         .collect();
 
     if active.is_empty() && spec.output_format == "flat_items_id_sec" {
-        let _ = transport.delete_file(&abs_path);
+        if transport.digest_crc32(&abs_path).is_ok() {
+            let _ = transport.delete_file(&abs_path);
+        }
         let _ = store.set_watch_sync_checkpoint(
             "routine_app",
             &manifest.app_id,
@@ -242,7 +244,11 @@ pub fn sync_app_routines_to_watch(
     }
 
     let bytes = serialize_routines_for_watch(&spec, &active)?;
-    transport.write_file(&abs_path, &bytes)?;
+    let local_len = bytes.len() as u64;
+    let local_crc = crc32fast::hash(&bytes);
+    if transport.digest_crc32(&abs_path).ok() != Some((local_len, local_crc)) {
+        transport.write_file(&abs_path, &bytes)?;
+    }
     {
         use sha2::{Digest, Sha256};
         let hash = if active.is_empty() {

@@ -356,8 +356,12 @@ pub fn sync_run_profiles_to_watch(
     }
     let bytes = serialize_profiles_json(&cfg)?;
     let hash = format!("{:x}", Sha256::digest(&bytes));
-    transport.mkdir_all("/Apps/SharedData")?;
-    transport.write_file(RUN_PROFILES_WATCH_PATH, &bytes)?;
+    let local_len = bytes.len() as u64;
+    let local_crc = crc32fast::hash(&bytes);
+    if transport.digest_crc32(RUN_PROFILES_WATCH_PATH).ok() != Some((local_len, local_crc)) {
+        transport.mkdir_all("/Apps/SharedData")?;
+        transport.write_file(RUN_PROFILES_WATCH_PATH, &bytes)?;
+    }
     store.set_watch_sync_checkpoint(
         "run_profiles",
         "blaze-run",

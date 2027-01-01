@@ -1675,6 +1675,9 @@ impl ArchiveStore {
                         s.athlete = a;
                     }
                 }
+                "bridge_url" if !v.trim().is_empty() => {
+                    s.bridge_url = Some(v);
+                }
                 _ => {}
             }
         }
@@ -1743,6 +1746,7 @@ impl ArchiveStore {
                 "athlete_profile_json",
                 serde_json::to_string(&s.athlete).unwrap_or_else(|_| "{}".into()),
             ),
+            ("bridge_url", s.bridge_url.clone().unwrap_or_default()),
         ];
         for (k, v) in pairs {
             self.conn.execute(
@@ -3923,17 +3927,19 @@ impl ArchiveStore {
 
     pub fn list_archived_watch_file_sizes(&self) -> Result<std::collections::HashMap<String, u64>> {
         let mut stmt = self.conn.prepare(
-            "SELECT source_path, LENGTH(raw_fit) FROM activities
-             WHERE source_path IS NOT NULL AND raw_fit IS NOT NULL",
+            "SELECT source_path, sha256 FROM activities
+             WHERE source_path LIKE '/%' AND raw_format = 'fit'",
         )?;
         let rows = stmt.query_map([], |r| {
             let path: String = r.get(0)?;
-            let len: i64 = r.get(1)?;
-            Ok((path, len.max(0) as u64))
+            let sha256: String = r.get(1)?;
+            Ok((path, sha256))
         })?;
         let mut out = std::collections::HashMap::new();
         for row in rows.flatten() {
-            out.insert(row.0, row.1);
+            if let Ok(meta) = fs::metadata(self.vault_path(&row.1, "fit")) {
+                out.insert(row.0, meta.len());
+            }
         }
         Ok(out)
     }

@@ -747,6 +747,18 @@ export default function App() {
     invoke<boolean>("has_trainasone_url").then(setHasTrainAsOne).catch(() => {});
     invoke<boolean>("get_autostart_enabled").then(setAutostartEnabled).catch(() => {});
     invoke<string>("get_app_version").then(setAppVersion).catch(() => {});
+    invoke<BridgeSavedConfig>("get_bridge_saved_config")
+      .then((cfg) => {
+        if (cfg.url) setBridgeUrl(cfg.url);
+        setBridgeHasSavedToken(cfg.has_token);
+        if (cfg.url && cfg.has_token) {
+          void invoke<BridgeWatchInfo>("bridge_connect", {
+            url: cfg.url,
+            token: null,
+          }).catch(() => {});
+        }
+      })
+      .catch(() => {});
     refreshSmashrunStatus();
     refreshArchive();
     refreshWatchApps();
