@@ -84,13 +84,17 @@ fn parse_schedule_date_from_filename(name: &str) -> Option<NaiveDate> {
 fn collect_fit_files_recursive(
     transport: &dyn WatchTransport,
     dir: &str,
-    out: &mut Vec<String>,
+    out: &mut Vec<(String, u64)>,
 ) -> Result<()> {
     for entry in transport.list_dir(dir)? {
         if entry.is_dir {
+            let lower = entry.name.to_lowercase();
+            if lower == "workouts" || lower == "routes" || lower == "shareddata" {
+                continue;
+            }
             collect_fit_files_recursive(transport, &entry.path, out)?;
         } else if entry.name.to_lowercase().ends_with(".fit") {
-            out.push(entry.path);
+            out.push((entry.path, entry.size));
         }
     }
     Ok(())
@@ -105,20 +109,21 @@ pub struct PullWatchReport {
 }
 
 /// Recursively pull completed `.fit` activities from `/Apps`, `/Activity`, and `/Activities`,
-/// skipping workout files (`file_id.type == 5`).
+/// skipping workout files (`file_id.type == 5`) and already-archived files by size.
 pub fn pull_activities(
     transport: &dyn WatchTransport,
     store: &ArchiveStore,
 ) -> Result<PullWatchReport> {
     let mut report = PullWatchReport::default();
     let mut seen_paths: HashSet<String> = HashSet::new();
-    let mut files: Vec<String> = Vec::new();
+    let mut files: Vec<(String, u64)> = Vec::new();
+    let archived_sizes = store.list_archived_watch_file_sizes().unwrap_or_default();
 
     for root_dir in ["/Apps", "/Activity", "/Activities"] {
         let _ = collect_fit_files_recursive(transport, root_dir, &mut files);
     }
 
-    for path in files {
+    for (path, remote_size) in files {
         let lower = path.to_lowercase();
         // Skip workout folders or duplicate paths
         if lower.contains("/workouts/")
@@ -126,6 +131,16 @@ pub fn pull_activities(
             || !seen_paths.insert(path.clone())
         {
             continue;
+        }
+        if remote_size > 0 {
+            if archived_sizes.get(&path) == Some(&remote_size) {
+                report.found += 1;
+                report.already_archived += 1;
+                continue;
+            }
+            if store.get_watch_file_digest(&path).ok().flatten() == Some((remote_size, 0)) {
+                continue;
+            }
         }
         let bytes = match transport.read_file(&path) {
             Ok(b) => b,
@@ -136,6 +151,7 @@ pub fn pull_activities(
         };
         // Skip FIT workout files (file_id.type == 5)
         if decode_workout(&bytes).is_ok() {
+            let _ = store.set_watch_file_digest(&path, bytes.len() as u64, 0);
             continue;
         }
         report.found += 1;
@@ -956,10 +972,12 @@ pub fn sync_routes(
         }
     }
 
-    let mut manifest_list: Vec<String> = active_files.into_iter().collect();
-    manifest_list.sort();
-    let manifest_bytes = serde_json::to_vec(&manifest_list)?;
-    transport.write_file(MANAGED_ROUTES_MANIFEST, &manifest_bytes)?;
+    if report.pushed > 0 || report.removed > 0 || prev_managed.len() != active_files.len() {
+        let mut manifest_list: Vec<String> = active_files.into_iter().collect();
+        manifest_list.sort();
+        let manifest_bytes = serde_json::to_vec(&manifest_list)?;
+        transport.write_file(MANAGED_ROUTES_MANIFEST, &manifest_bytes)?;
+    }
 
     let synced_ids: Vec<String> = synced.iter().map(|r| r.summary.id.clone()).collect();
     store.record_synced_routes_checkpoints(&synced_ids)?;

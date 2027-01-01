@@ -206,6 +206,14 @@ pub fn sync_watch_apps(
 
             match stream.kind {
                 StreamKind::Snapshot => {
+                    if let Ok((len, crc)) = transport.digest_crc32(&abs_path) {
+                        if len > 0
+                            && store.get_watch_file_digest(&abs_path).ok().flatten()
+                                == Some((len, crc))
+                        {
+                            continue;
+                        }
+                    }
                     let Ok(bytes) = transport.read_file(&abs_path) else {
                         continue;
                     };
@@ -241,6 +249,11 @@ pub fn sync_watch_apps(
                             .is_ok()
                         {
                             report.snapshots_updated += 1;
+                            let _ = store.set_watch_file_digest(
+                                &abs_path,
+                                bytes.len() as u64,
+                                crc32fast::hash(&bytes),
+                            );
                         }
                     }
                 }
@@ -250,9 +263,18 @@ pub fn sync_watch_apps(
                     };
                     let prev_path = rotated_prev_path(&abs_path);
                     let mut batch = Vec::new();
+                    let mut ingested_digests = Vec::new();
 
                     // Ingest rotated `.prev.jsonl` first so active file overwrites duplicates.
                     for path in [&prev_path, &abs_path] {
+                        if let Ok((len, crc)) = transport.digest_crc32(path) {
+                            if len > 0
+                                && store.get_watch_file_digest(path).ok().flatten()
+                                    == Some((len, crc))
+                            {
+                                continue;
+                            }
+                        }
                         let Ok(bytes) = transport.read_file(path) else {
                             continue;
                         };
@@ -271,12 +293,22 @@ pub fn sync_watch_apps(
                             path,
                             &mut report.warnings,
                         );
+                        ingested_digests.push((
+                            path.as_str(),
+                            bytes.len() as u64,
+                            crc32fast::hash(&bytes),
+                        ));
                         batch.append(&mut parsed);
                     }
 
                     if !batch.is_empty() {
                         match store.upsert_app_records_batch(&manifest.app_id, &stream.id, &batch) {
-                            Ok(n) => report.records_ingested += n,
+                            Ok(n) => {
+                                report.records_ingested += n;
+                                for (path, len, crc) in ingested_digests {
+                                    let _ = store.set_watch_file_digest(path, len, crc);
+                                }
+                            }
                             Err(e) => report.warnings.push(format!(
                                 "{} stream '{}': database write failed ({e})",
                                 manifest.name, stream.id

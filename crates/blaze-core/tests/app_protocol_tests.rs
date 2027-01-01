@@ -783,3 +783,78 @@ fn syncing_empty_routines_v1_sets_empty_checkpoint_and_clears_pending() {
     let pending = store.compute_pending_watch_sync(today).unwrap();
     assert_eq!(pending.routines, 0);
 }
+
+#[test]
+fn sync_watch_apps_skips_unchanged_streams_via_digest_cache() {
+    use blaze_core::transport::{TransportKind, WatchEntry, WatchTransport};
+    use std::sync::{Arc, Mutex};
+
+    struct CountingTransport {
+        inner: UsbMassStorageTransport,
+        read_paths: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl WatchTransport for CountingTransport {
+        fn kind(&self) -> TransportKind {
+            TransportKind::LanBridge
+        }
+        fn list_dir(&self, abs_path: &str) -> blaze_core::Result<Vec<WatchEntry>> {
+            self.inner.list_dir(abs_path)
+        }
+        fn read_file(&self, abs_path: &str) -> blaze_core::Result<Vec<u8>> {
+            self.read_paths.lock().unwrap().push(abs_path.to_string());
+            self.inner.read_file(abs_path)
+        }
+        fn write_file(&self, abs_path: &str, data: &[u8]) -> blaze_core::Result<()> {
+            self.inner.write_file(abs_path, data)
+        }
+        fn delete_file(&self, abs_path: &str) -> blaze_core::Result<()> {
+            self.inner.delete_file(abs_path)
+        }
+        fn mkdir_all(&self, abs_path: &str) -> blaze_core::Result<()> {
+            self.inner.mkdir_all(abs_path)
+        }
+        fn digest_crc32(&self, abs_path: &str) -> blaze_core::Result<(u64, u32)> {
+            self.inner.digest_crc32(abs_path)
+        }
+    }
+
+    let watch = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let app_dir = watch.path().join("Apps/Mend");
+    let shared_dir = watch.path().join("Apps/SharedData");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&shared_dir).unwrap();
+    fs::write(app_dir.join("blaze_manifest.json"), sample_mend_manifest()).unwrap();
+    fs::write(
+        shared_dir.join("mend_state.json"),
+        r#"{"freshness":80,"mendScore":76}"#,
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("blaze_daily.jsonl"),
+        "{\"day\":\"2027-01-01\",\"t\":1798761600,\"mend\":80}\n",
+    )
+    .unwrap();
+
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let transport = CountingTransport {
+        inner: UsbMassStorageTransport::new(watch.path().to_path_buf()),
+        read_paths: reads.clone(),
+    };
+    let store = ArchiveStore::open_at(data.path().to_path_buf()).unwrap();
+
+    // First sync reads both snapshot and daily JSONL.
+    let rep1 = sync_watch_apps(&transport, &store).unwrap();
+    assert_eq!(rep1.snapshots_updated, 1, "warnings: {:?}", rep1.warnings);
+    assert_eq!(rep1.records_ingested, 1, "warnings: {:?}", rep1.warnings);
+
+    // Second sync with unchanged files skips reading both streams.
+    reads.lock().unwrap().clear();
+    let rep2 = sync_watch_apps(&transport, &store).unwrap();
+    assert_eq!(rep2.snapshots_updated, 0);
+    assert_eq!(rep2.records_ingested, 0);
+    let read_after = reads.lock().unwrap().clone();
+    assert!(!read_after.iter().any(|p| p.ends_with("mend_state.json")));
+    assert!(!read_after.iter().any(|p| p.ends_with("blaze_daily.jsonl")));
+}

@@ -419,6 +419,12 @@ impl ArchiveStore {
                 end_tp_idx INTEGER NOT NULL,
                 PRIMARY KEY (activity_id, kind)
             );
+            CREATE TABLE IF NOT EXISTS watch_file_digests (
+                watch_path TEXT PRIMARY KEY,
+                file_size INTEGER NOT NULL,
+                crc32 INTEGER NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS app_routines (
                 id TEXT PRIMARY KEY,
                 app_id TEXT NOT NULL,
@@ -3911,6 +3917,53 @@ impl ArchiveStore {
         self.conn.execute(
             "UPDATE wellness_daily SET pushed_intervals_at = ?2 WHERE day_iso = ?1",
             params![day_iso, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_archived_watch_file_sizes(&self) -> Result<std::collections::HashMap<String, u64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT source_path, LENGTH(raw_fit) FROM activities
+             WHERE source_path IS NOT NULL AND raw_fit IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let path: String = r.get(0)?;
+            let len: i64 = r.get(1)?;
+            Ok((path, len.max(0) as u64))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows.flatten() {
+            out.insert(row.0, row.1);
+        }
+        Ok(out)
+    }
+
+    pub fn get_watch_file_digest(&self, watch_path: &str) -> Result<Option<(u64, u32)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT file_size, crc32 FROM watch_file_digests WHERE watch_path = ?1",
+                params![watch_path],
+                |r| {
+                    let size: i64 = r.get(0)?;
+                    let crc: i64 = r.get(1)?;
+                    Ok((size.max(0) as u64, crc as u32))
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn set_watch_file_digest(&self, watch_path: &str, size: u64, crc32: u32) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO watch_file_digests (watch_path, file_size, crc32, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(watch_path) DO UPDATE SET
+                file_size = excluded.file_size,
+                crc32 = excluded.crc32,
+                updated_at = excluded.updated_at",
+            params![watch_path, size as i64, crc32 as i64, now],
         )?;
         Ok(())
     }
