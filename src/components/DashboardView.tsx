@@ -107,40 +107,33 @@ export function DashboardView({
   const [routes, setRoutes] = useState<StoredRouteSummary[]>([]);
   const [zoneMode, setZoneMode] = useState<"hr" | "pace">("hr");
   const [weatherForecast, setWeatherForecast] = useState<WeatherForecastPayload | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!weatherPlugin?.enabled) {
       setWeatherForecast(null);
-      return;
-    }
-    const cfg = weatherPlugin.config ?? {};
-    const lat = typeof cfg.lat === "number" ? cfg.lat : null;
-    const lon = typeof cfg.lon === "number" ? cfg.lon : null;
-    const stationUrl =
-      typeof cfg.station_url === "string"
-        ? cfg.station_url
-        : typeof cfg.frostline_url === "string"
-        ? cfg.frostline_url
-        : "";
-    if (lat === null && lon === null && !stationUrl.trim()) {
+      setWeatherError(null);
+      setWeatherLoading(false);
       return;
     }
     let cancelled = false;
-    invoke<WeatherForecastPayload>("fetch_weather_forecast", {
-      source:
-        cfg.source === "local_station" || cfg.source === "frostline"
-          ? "local_station"
-          : cfg.source === "hybrid"
-          ? "hybrid"
-          : "open_meteo",
-      stationUrl: stationUrl.trim() || null,
-      lat,
-      lon,
-    })
+    setWeatherLoading(true);
+    setWeatherError(null);
+    invoke<WeatherForecastPayload>("fetch_weather_forecast")
       .then((res) => {
-        if (!cancelled) setWeatherForecast(res);
+        if (!cancelled) {
+          setWeatherForecast(res);
+          setWeatherLoading(false);
+        }
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (!cancelled) {
+          setWeatherForecast(null);
+          setWeatherError(String(e));
+          setWeatherLoading(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -289,6 +282,7 @@ export function DashboardView({
   };
 
   const anyCardVisible =
+    Boolean(weatherPlugin?.enabled) ||
     prefs.showThisWeek ||
     prefs.showUpcomingWorkout ||
     prefs.showRecentActivities ||
@@ -403,12 +397,12 @@ export function DashboardView({
         </div>
       ) : (
         <div className="dash-grid">
-          {weatherPlugin?.enabled && weatherForecast && (() => {
-            const cur = weatherForecast.current;
+          {weatherPlugin?.enabled && (() => {
             const cfg = weatherPlugin.config ?? {};
             const thermalOffsetC = typeof cfg.thermal_offset_c === "number" ? cfg.thermal_offset_c : 0;
             const effortOffsetC = typeof cfg.effort_offset_c === "number" ? cfg.effort_offset_c : 0;
-            const outfit = buildRunningOutfit(cur, thermalOffsetC, effortOffsetC);
+            const cur = weatherForecast?.current ?? null;
+            const outfit = cur ? buildRunningOutfit(cur, thermalOffsetC, effortOffsetC) : null;
             return (
               <section className="card dash-card">
                 <div className="dash-card-head">
@@ -422,19 +416,33 @@ export function DashboardView({
                     </button>
                   )}
                 </div>
-                <div className="weather-mini-metrics tabular">
-                  <strong style={{ fontSize: 22 }}>{formatTemp(cur.temp_c, settings.units)}</strong>
-                  <span className="muted" style={{ fontSize: 12.5 }}>
-                    Feels {formatTemp(cur.feels_c, settings.units)} · {formatWind(cur.wind_kmh, settings.units)} · {cur.condition}
-                  </span>
-                </div>
-                <div className="weather-outfit-chips">
-                  {outfit.items.slice(0, 4).map((item) => (
-                    <span key={`${item.kind}-${item.slot}`} className="weather-outfit-chip">
-                      {item.item}
-                    </span>
-                  ))}
-                </div>
+                {cur && outfit ? (
+                  <>
+                    <div className="weather-mini-metrics tabular">
+                      <strong style={{ fontSize: 22 }}>{formatTemp(cur.temp_c, settings.units)}</strong>
+                      <span className="muted" style={{ fontSize: 12.5 }}>
+                        Feels {formatTemp(cur.feels_c, settings.units)} · {formatWind(cur.wind_kmh, settings.units)} · {cur.condition}
+                      </span>
+                    </div>
+                    <div className="weather-outfit-chips">
+                      {outfit.items.slice(0, 4).map((item) => (
+                        <span key={`${item.kind}-${item.slot}`} className="weather-outfit-chip">
+                          {item.item}
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                ) : weatherLoading ? (
+                  <div className="muted" style={{ fontSize: 12.5 }}>
+                    Loading forecast...
+                  </div>
+                ) : (
+                  <div className="muted" style={{ fontSize: 12.5 }}>
+                    {weatherError
+                      ? "Could not load forecast right now. Open Weather to check your source."
+                      : "Open Weather to finish setup."}
+                  </div>
+                )}
               </section>
             );
           })()}
@@ -827,6 +835,68 @@ export function DashboardView({
             </section>
           )}
 
+          {prefs.showGear && (
+            <section className="card dash-card">
+              <div className="dash-card-head">
+                <div className="row" style={{ gap: 8 }}>
+                  <Footprints size={15} className="muted" />
+                  <h3 style={{ margin: 0 }}>Active Gear</h3>
+                </div>
+                <button
+                  type="button"
+                  className="dash-section-link"
+                  onClick={() => onNavigate("gear")}
+                >
+                  Gear <ArrowRight size={13} />
+                </button>
+              </div>
+              {activeGear.length === 0 ? (
+                <div className="muted" style={{ fontSize: 13 }}>
+                  No active gear yet. Add your running shoes or bike to track wear.
+                </div>
+              ) : (
+                <div className="dash-mini-list">
+                  {activeGear.map((g) => {
+                    const rawPct = gearWearPercent(g.total_distance_m, g.max_distance_m);
+                    const wearStatus = gearWearStatus(g.total_distance_m, g.max_distance_m);
+                    const pct = rawPct !== null ? Math.min(100, Math.round(rawPct)) : null;
+                    return (
+                      <div key={g.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <div className="row" style={{ justifyContent: "space-between", fontSize: 13 }}>
+                          <span className="dash-truncate" style={{ fontWeight: 600 }}>
+                            {gearDisplayName(g)}
+                          </span>
+                          <span className="muted tabular" style={{ fontSize: 12, flexShrink: 0 }}>
+                            {formatDistance(g.total_distance_m, settings.units)}
+                            {g.max_distance_m
+                              ? ` / ${formatDistance(g.max_distance_m, settings.units)}`
+                              : ""}
+                          </span>
+                        </div>
+                        {pct !== null && (
+                          <div className="sync-progress-bar">
+                            <div
+                              className="sync-progress-fill"
+                              style={{
+                                width: `${pct}%`,
+                                background:
+                                  wearStatus === "due"
+                                    ? "#ef4444"
+                                    : wearStatus === "warn"
+                                    ? "#f59e0b"
+                                    : accentHex,
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
           {enabledApps.map((app) => {
             const Icon = resolveAppIcon(app.icon);
             const appAccent = resolveWidgetColor(app.accent, effectiveTheme, accentHex, 0);
@@ -920,68 +990,6 @@ export function DashboardView({
               >
                 Explore Activities <ArrowRight size={13} />
               </button>
-            </section>
-          )}
-
-          {prefs.showGear && (
-            <section className="card dash-card">
-              <div className="dash-card-head">
-                <div className="row" style={{ gap: 8 }}>
-                  <Footprints size={15} className="muted" />
-                  <h3 style={{ margin: 0 }}>Active Gear</h3>
-                </div>
-                <button
-                  type="button"
-                  className="dash-section-link"
-                  onClick={() => onNavigate("gear")}
-                >
-                  Gear <ArrowRight size={13} />
-                </button>
-              </div>
-              {activeGear.length === 0 ? (
-                <div className="muted" style={{ fontSize: 13 }}>
-                  No active gear yet. Add your running shoes or bike to track wear.
-                </div>
-              ) : (
-                <div className="dash-mini-list">
-                  {activeGear.map((g) => {
-                    const rawPct = gearWearPercent(g.total_distance_m, g.max_distance_m);
-                    const wearStatus = gearWearStatus(g.total_distance_m, g.max_distance_m);
-                    const pct = rawPct !== null ? Math.min(100, Math.round(rawPct)) : null;
-                    return (
-                      <div key={g.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                        <div className="row" style={{ justifyContent: "space-between", fontSize: 13 }}>
-                          <span className="dash-truncate" style={{ fontWeight: 600 }}>
-                            {gearDisplayName(g)}
-                          </span>
-                          <span className="muted tabular" style={{ fontSize: 12, flexShrink: 0 }}>
-                            {formatDistance(g.total_distance_m, settings.units)}
-                            {g.max_distance_m
-                              ? ` / ${formatDistance(g.max_distance_m, settings.units)}`
-                              : ""}
-                          </span>
-                        </div>
-                        {pct !== null && (
-                          <div className="sync-progress-bar">
-                            <div
-                              className="sync-progress-fill"
-                              style={{
-                                width: `${pct}%`,
-                                background:
-                                  wearStatus === "due"
-                                    ? "#ef4444"
-                                    : wearStatus === "warn"
-                                    ? "#f59e0b"
-                                    : accentHex,
-                              }}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
             </section>
           )}
 

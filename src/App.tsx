@@ -1974,16 +1974,18 @@ export default function App() {
                 >
                   Routines
                 </button>
+                {plugins.some((p) => p.manifest.id === "weather-wear" && p.enabled) && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={planSubTab === "weather"}
+                    className={`segmented-tab ${planSubTab === "weather" ? "active" : ""}`}
+                    onClick={() => setPlanSubTab("weather")}
+                  >
+                    Weather
+                  </button>
+                )}
               </div>
-              {planSubTab === "weather" && (
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => setPlanSubTab("workouts")}
-                >
-                  Back to Workouts
-                </button>
-              )}
             </div>
 
             {planSubTab === "routines" && routineApps.length > 1 && (
