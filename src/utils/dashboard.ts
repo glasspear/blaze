@@ -183,6 +183,81 @@ export function moveCardId(
   return next;
 }
 
+export interface CardRect {
+  id: string;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export function findGridDropTarget(params: {
+  order: readonly string[];
+  dragId: string;
+  rects: readonly CardRect[];
+  pointerX: number;
+  pointerY: number;
+  dx: number;
+  dy: number;
+  gapPadding?: number;
+}): string | null {
+  const { order, dragId, rects, pointerX, pointerY, dx, dy, gapPadding = 10 } = params;
+  const dragIdx = order.indexOf(dragId);
+  const dragRect = rects.find((r) => r.id === dragId);
+  if (dragIdx < 0 || !dragRect) return null;
+
+  const candidates = rects.filter((r) => r.id !== dragId && order.indexOf(r.id) >= 0);
+  let target: CardRect | null = null;
+
+  for (const r of candidates) {
+    if (pointerX >= r.left && pointerX <= r.right && pointerY >= r.top && pointerY <= r.bottom) {
+      target = r;
+      break;
+    }
+  }
+
+  if (!target) {
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const r of candidates) {
+      if (
+        pointerX >= r.left - gapPadding &&
+        pointerX <= r.right + gapPadding &&
+        pointerY >= r.top - gapPadding &&
+        pointerY <= r.bottom + gapPadding
+      ) {
+        const cx = (r.left + r.right) / 2;
+        const cy = (r.top + r.bottom) / 2;
+        const dist = Math.hypot(pointerX - cx, pointerY - cy);
+        if (dist < bestDist) {
+          bestDist = dist;
+          target = r;
+        }
+      }
+    }
+  }
+
+  if (!target) return null;
+  const targetIdx = order.indexOf(target.id);
+  const overlapY = Math.min(dragRect.bottom, target.bottom) - Math.max(dragRect.top, target.top);
+  const sameRow = overlapY > 20;
+
+  if (sameRow) {
+    const thresholdX = Math.min(40, target.width * 0.2);
+    if (targetIdx > dragIdx) {
+      return pointerX >= target.left + thresholdX && dx >= -2 ? target.id : null;
+    }
+    return pointerX <= target.right - thresholdX && dx <= 2 ? target.id : null;
+  }
+
+  const thresholdY = Math.min(48, target.height * 0.25);
+  if (targetIdx > dragIdx) {
+    return dy > 0 && pointerY >= target.top + thresholdY ? target.id : null;
+  }
+  return dy < 0 && pointerY <= target.bottom - thresholdY ? target.id : null;
+}
+
 export interface WeekDayBucket {
   dayIso: string;
   shortLabel: string;

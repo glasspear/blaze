@@ -48,12 +48,14 @@ import {
   DEFAULT_DASHBOARD_CARD_ORDER,
   DEFAULT_DASHBOARD_PREFS,
   extractWatchAppGlanceMetrics,
+  findGridDropTarget,
   loadDashboardPrefs,
   moveCardId,
   reorderCardIds,
   resolveDashboardCardOrder,
   saveDashboardPrefs,
   selectUpcomingWorkouts,
+  type CardRect,
   type DashboardPrefs,
 } from "../utils/dashboard";
 import { formatElevationShort } from "../utils/activityStats";
@@ -116,9 +118,17 @@ export function DashboardView({
   const [weatherForecast, setWeatherForecast] = useState<WeatherForecastPayload | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherError, setWeatherError] = useState<string | null>(null);
-  const [dragCardId, setDragCardId] = useState<string | null>(null);
-  const [dragOverCardId, setDragOverCardId] = useState<string | null>(null);
-  const dragOverRef = useRef<string | null>(null);
+  const [dragState, setDragState] = useState<{
+    id: string;
+    label: string;
+    x: number;
+    y: number;
+    placeholderHeight: number;
+  } | null>(null);
+  const [previewOrder, setPreviewOrder] = useState<string[] | null>(null);
+  const previewOrderRef = useRef<string[] | null>(null);
+  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+  const lastSwapRef = useRef<{ targetId: string; time: number } | null>(null);
 
   useEffect(() => {
     if (!weatherPlugin?.enabled || !prefs.showWeather) {
@@ -331,35 +341,105 @@ export function DashboardView({
     [prefs, updatePrefs]
   );
 
+  const activeDragId = dragState?.id ?? null;
+
   useEffect(() => {
-    if (!dragCardId) return;
+    if (!activeDragId) return;
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "grabbing";
+
+    const clearDrag = () => {
+      previewOrderRef.current = null;
+      lastPointRef.current = null;
+      lastSwapRef.current = null;
+      setPreviewOrder(null);
+      setDragState(null);
+    };
+
     const onMove = (e: PointerEvent) => {
-      const els = document.elementsFromPoint(e.clientX, e.clientY);
-      const hit = els.find((el) => el instanceof HTMLElement && el.dataset.dashCardId) as
-        | HTMLElement
-        | undefined;
-      const targetId = hit?.dataset.dashCardId ?? null;
-      dragOverRef.current = targetId;
-      setDragOverCardId(targetId);
-    };
-    const onEnd = () => {
-      const targetId = dragOverRef.current;
-      if (targetId && targetId !== dragCardId) {
-        commitVisibleOrder(reorderCardIds(orderedIds, dragCardId, targetId));
+      setDragState((cur) => (cur ? { ...cur, x: e.clientX, y: e.clientY } : null));
+      const last = lastPointRef.current;
+      if (!last) {
+        lastPointRef.current = { x: e.clientX, y: e.clientY };
+        return;
       }
-      dragOverRef.current = null;
-      setDragCardId(null);
-      setDragOverCardId(null);
+      const dx = e.clientX - last.x;
+      const dy = e.clientY - last.y;
+      if (Math.hypot(dx, dy) < 4) return;
+      lastPointRef.current = { x: e.clientX, y: e.clientY };
+
+      const curOrder = previewOrderRef.current ?? orderedIds;
+      const nodes = document.querySelectorAll<HTMLElement>("[data-dash-card-id]");
+      const rects: CardRect[] = [];
+      nodes.forEach((node) => {
+        const id = node.dataset.dashCardId;
+        if (!id) return;
+        const r = node.getBoundingClientRect();
+        rects.push({
+          id,
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        });
+      });
+
+      const targetId = findGridDropTarget({
+        order: curOrder,
+        dragId: activeDragId,
+        rects,
+        pointerX: e.clientX,
+        pointerY: e.clientY,
+        dx,
+        dy,
+      });
+      if (!targetId) return;
+
+      const now = Date.now();
+      const lastSwap = lastSwapRef.current;
+      if (lastSwap && lastSwap.targetId === targetId && now - lastSwap.time < 150) {
+        return;
+      }
+      const nextOrder = reorderCardIds(curOrder, activeDragId, targetId);
+      if (nextOrder.join(",") === curOrder.join(",")) return;
+      lastSwapRef.current = { targetId, time: now };
+      previewOrderRef.current = nextOrder;
+      setPreviewOrder(nextOrder);
     };
+
+    const onUp = () => {
+      const finalOrder = previewOrderRef.current;
+      if (finalOrder && finalOrder.join(",") !== orderedIds.join(",")) {
+        commitVisibleOrder(finalOrder);
+      }
+      clearDrag();
+    };
+
+    const onCancel = () => {
+      clearDrag();
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") clearDrag();
+    };
+
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onEnd);
-    window.addEventListener("pointercancel", onEnd);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onEnd);
-      window.removeEventListener("pointercancel", onEnd);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [dragCardId, orderedIds, commitVisibleOrder]);
+  }, [activeDragId, orderedIds, commitVisibleOrder]);
 
   const featuredWorkout = upcomingData.today[0] ?? upcomingData.upcoming[0] ?? null;
   const moreUpcoming = upcomingData.today[0]
@@ -368,10 +448,11 @@ export function DashboardView({
 
   const maxDayDist = Math.max(1, ...weekStats.days.map((d) => d.distanceM));
 
-  const cardMap: Record<string, { wide?: boolean; render: () => ReactNode }> = {};
+  const cardMap: Record<string, { label: string; wide?: boolean; render: () => ReactNode }> = {};
 
   if (showWeatherCard) {
     cardMap.weather = {
+      label: "Run Weather",
       render: () => {
         const cfg = weatherPlugin?.config ?? {};
         const thermalOffsetC = typeof cfg.thermal_offset_c === "number" ? cfg.thermal_offset_c : 0;
@@ -533,6 +614,7 @@ export function DashboardView({
           {(() => {
             if (prefs.showEnergyBalance && energySummary) {
               cardMap.energy = {
+                label: "Daily Energy & TDEE",
                 render: () => (
                   <>
               <div className="dash-card-head">
@@ -591,6 +673,7 @@ export function DashboardView({
 
             if (prefs.showThisWeek) {
               cardMap.thisWeek = {
+                label: "This Week",
                 wide: true,
                 render: () => (
                   <>
@@ -750,6 +833,7 @@ export function DashboardView({
 
             if (prefs.showUpcomingWorkout) {
               cardMap.upcoming = {
+                label: "Today & Upcoming",
                 render: () => (
                   <>
               <div className="dash-card-head">
@@ -861,6 +945,7 @@ export function DashboardView({
 
             if (prefs.showRecentActivities) {
               cardMap.recent = {
+                label: "Recent Activities",
                 render: () => (
                   <>
               <div className="dash-card-head">
@@ -917,6 +1002,7 @@ export function DashboardView({
 
             if (prefs.showPersonalRecords) {
               cardMap.prs = {
+                label: "Personal Records",
                 wide: true,
                 render: () => (
                   <>
@@ -943,6 +1029,7 @@ export function DashboardView({
 
             if (prefs.showGear) {
               cardMap.gear = {
+                label: "Active Gear",
                 render: () => (
                   <>
               <div className="dash-card-head">
@@ -1009,6 +1096,7 @@ export function DashboardView({
 
             for (const app of enabledApps) {
               cardMap[`app:${app.app_id}`] = {
+                label: app.name,
                 render: () => {
                   const Icon = resolveAppIcon(app.icon);
                   const appAccent = resolveWidgetColor(app.accent, effectiveTheme, accentHex, 0);
@@ -1060,6 +1148,7 @@ export function DashboardView({
 
             if (prefs.showZones) {
               cardMap.zones = {
+                label: "Training Zones (30d)",
                 render: () => (
                   <>
               <div className="dash-card-head">
@@ -1113,6 +1202,7 @@ export function DashboardView({
 
             if (prefs.showRoutes) {
               cardMap.routes = {
+                label: "Synced Routes",
                 render: () => (
                   <>
               <div className="dash-card-head">
@@ -1152,11 +1242,36 @@ export function DashboardView({
               };
             }
 
-            return orderedIds.map((id, idx) => {
+            const displayOrder = previewOrder ?? orderedIds;
+
+            return displayOrder.map((id, idx) => {
               const entry = cardMap[id];
               if (!entry) return null;
-              const isDragging = dragCardId === id;
-              const isDropTarget = dragCardId !== null && dragOverCardId === id && dragCardId !== id;
+              const isDragging = dragState?.id === id;
+
+              if (isDragging) {
+                return (
+                  <section
+                    key={id}
+                    data-dash-card-id={id}
+                    className={[
+                      "card",
+                      "dash-card",
+                      "dash-drop-zone",
+                      entry.wide ? "dash-card-wide" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    style={{ minHeight: dragState.placeholderHeight }}
+                    aria-label={`Drop zone for ${entry.label}`}
+                  >
+                    <span className="dash-drop-zone-label">
+                      <GripVertical size={13} /> Drop &ldquo;{entry.label}&rdquo; here
+                    </span>
+                  </section>
+                );
+              }
+
               return (
                 <section
                   key={id}
@@ -1166,27 +1281,38 @@ export function DashboardView({
                     "dash-card",
                     entry.wide ? "dash-card-wide" : "",
                     customizeOpen ? "dash-card-customizing" : "",
-                    isDragging ? "dash-card-dragging" : "",
-                    isDropTarget ? "dash-card-drop-target" : "",
                   ]
                     .filter(Boolean)
                     .join(" ")}
                 >
                   {customizeOpen && (
-                    <div className="dash-reorder-bar">
-                      <button
-                        type="button"
-                        className="dash-drag-handle"
-                        aria-label="Drag to reorder"
-                        onPointerDown={(e) => {
-                          e.preventDefault();
-                          dragOverRef.current = id;
-                          setDragCardId(id);
-                          setDragOverCardId(id);
-                        }}
-                      >
+                    <div
+                      className="dash-reorder-bar"
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.preventDefault();
+                        const cardEl = e.currentTarget.closest<HTMLElement>("[data-dash-card-id]");
+                        const rect = cardEl?.getBoundingClientRect();
+                        const placeholderHeight = rect
+                          ? Math.max(110, Math.min(240, Math.round(rect.height)))
+                          : 140;
+                        const initialOrder = [...orderedIds];
+                        previewOrderRef.current = initialOrder;
+                        lastPointRef.current = { x: e.clientX, y: e.clientY };
+                        lastSwapRef.current = null;
+                        setPreviewOrder(initialOrder);
+                        setDragState({
+                          id,
+                          label: entry.label,
+                          x: e.clientX,
+                          y: e.clientY,
+                          placeholderHeight,
+                        });
+                      }}
+                    >
+                      <span className="dash-drag-handle" aria-label="Drag to reorder">
                         <GripVertical size={14} /> Drag
-                      </button>
+                      </span>
                       <div className="row" style={{ gap: 4 }}>
                         <button
                           type="button"
@@ -1194,6 +1320,7 @@ export function DashboardView({
                           style={{ padding: "3px 6px" }}
                           aria-label="Move earlier"
                           disabled={idx === 0}
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={() => commitVisibleOrder(moveCardId(orderedIds, id, -1))}
                         >
                           <ArrowUp size={12} />
@@ -1203,7 +1330,8 @@ export function DashboardView({
                           className="btn sm"
                           style={{ padding: "3px 6px" }}
                           aria-label="Move later"
-                          disabled={idx === orderedIds.length - 1}
+                          disabled={idx === displayOrder.length - 1}
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={() => commitVisibleOrder(moveCardId(orderedIds, id, 1))}
                         >
                           <ArrowDown size={12} />
@@ -1216,6 +1344,16 @@ export function DashboardView({
               );
             });
           })()}
+        </div>
+      )}
+      {dragState && (
+        <div
+          className="dash-drag-ghost"
+          style={{ left: dragState.x, top: dragState.y }}
+          aria-hidden="true"
+        >
+          <GripVertical size={14} />
+          <span>{dragState.label}</span>
         </div>
       )}
     </div>

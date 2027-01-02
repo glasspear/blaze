@@ -10,6 +10,7 @@ import {
   computeTrainingLoadRamp,
   computeWeekComparison,
   extractWatchAppGlanceMetrics,
+  findGridDropTarget,
   moveCardId,
   reorderCardIds,
   resolveDashboardCardOrder,
@@ -264,5 +265,109 @@ describe("dashboard card ordering", () => {
     expect(moveCardId(base, "c", -1)).toEqual(["a", "c", "b"]);
     expect(moveCardId(base, "c", 1)).toEqual(["a", "b", "c"]);
     expect(moveCardId(base, "missing", 1)).toEqual(base);
+  });
+
+  it("swaps short card down over tall card without oscillating back", () => {
+    const beforeRects = [
+      { id: "short", left: 0, top: 0, right: 400, bottom: 120, width: 400, height: 120 },
+      { id: "tall", left: 0, top: 136, right: 400, bottom: 536, width: 400, height: 400 },
+    ];
+    expect(
+      findGridDropTarget({
+        order: ["short", "tall"],
+        dragId: "short",
+        rects: beforeRects,
+        pointerX: 200,
+        pointerY: 200,
+        dx: 0,
+        dy: 12,
+      })
+    ).toBe("tall");
+
+    // After swapping, moving further downward inside the tall card must not swap back.
+    const afterRects = [
+      { id: "tall", left: 0, top: 0, right: 400, bottom: 400, width: 400, height: 400 },
+      { id: "short", left: 0, top: 416, right: 400, bottom: 536, width: 400, height: 120 },
+    ];
+    expect(
+      findGridDropTarget({
+        order: ["tall", "short"],
+        dragId: "short",
+        rects: afterRects,
+        pointerX: 200,
+        pointerY: 240,
+        dx: 0,
+        dy: 12,
+      })
+    ).toBeNull();
+  });
+
+  it("swaps horizontally across same-row 2-column cards", () => {
+    const rects = [
+      { id: "left", left: 0, top: 0, right: 300, bottom: 180, width: 300, height: 180 },
+      { id: "right", left: 316, top: 0, right: 616, bottom: 180, width: 300, height: 180 },
+    ];
+    expect(
+      findGridDropTarget({
+        order: ["left", "right"],
+        dragId: "left",
+        rects,
+        pointerX: 380,
+        pointerY: 40,
+        dx: 10,
+        dy: 0,
+      })
+    ).toBe("right");
+    expect(
+      findGridDropTarget({
+        order: ["left", "right"],
+        dragId: "right",
+        rects,
+        pointerX: 240,
+        pointerY: 40,
+        dx: -10,
+        dy: 0,
+      })
+    ).toBe("left");
+  });
+
+  it("stays stable in the 16px grid gap and swaps once past threshold", () => {
+    const rects = [
+      { id: "top", left: 0, top: 0, right: 300, bottom: 180, width: 300, height: 180 },
+      { id: "right", left: 316, top: 0, right: 616, bottom: 180, width: 300, height: 180 },
+    ];
+    expect(
+      findGridDropTarget({
+        order: ["top", "right"],
+        dragId: "top",
+        rects,
+        pointerX: 308,
+        pointerY: 90,
+        dx: 8,
+        dy: 0,
+      })
+    ).toBeNull();
+    expect(
+      findGridDropTarget({
+        order: ["top", "right"],
+        dragId: "top",
+        rects,
+        pointerX: 360,
+        pointerY: 90,
+        dx: 10,
+        dy: 0,
+      })
+    ).toBe("right");
+    expect(
+      findGridDropTarget({
+        order: ["top", "right"],
+        dragId: "top",
+        rects,
+        pointerX: 360,
+        pointerY: 90,
+        dx: -8,
+        dy: 0,
+      })
+    ).toBeNull();
   });
 });
