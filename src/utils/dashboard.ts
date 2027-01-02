@@ -9,7 +9,20 @@ import { formatMetricValue } from "./format";
 import { addDays, buildSingleWeek, getActivityLocalDay, parseIsoDate } from "./calendar";
 import { resolveWidgetColor } from "../components/widgets/widgetPalette";
 
+export const DEFAULT_DASHBOARD_CARD_ORDER: readonly string[] = [
+  "weather",
+  "energy",
+  "thisWeek",
+  "upcoming",
+  "recent",
+  "prs",
+  "gear",
+  "zones",
+  "routes",
+];
+
 export interface DashboardPrefs {
+  showWeather: boolean;
   showThisWeek: boolean;
   showUpcomingWorkout: boolean;
   showRecentActivities: boolean;
@@ -19,11 +32,13 @@ export interface DashboardPrefs {
   showRoutes: boolean;
   showEnergyBalance: boolean;
   enabledWatchAppIds: string[];
+  cardOrder: string[];
 }
 
 export const DASHBOARD_PREFS_KEY = "blaze.dashboard.prefs.v1";
 
 export const DEFAULT_DASHBOARD_PREFS: DashboardPrefs = {
+  showWeather: true,
   showThisWeek: true,
   showUpcomingWorkout: true,
   showRecentActivities: true,
@@ -33,14 +48,22 @@ export const DEFAULT_DASHBOARD_PREFS: DashboardPrefs = {
   showRoutes: false,
   showEnergyBalance: true,
   enabledWatchAppIds: [],
+  cardOrder: [...DEFAULT_DASHBOARD_CARD_ORDER],
 };
 
 export function loadDashboardPrefs(): DashboardPrefs {
   try {
     const raw = window.localStorage.getItem(DASHBOARD_PREFS_KEY);
-    if (!raw) return { ...DEFAULT_DASHBOARD_PREFS, enabledWatchAppIds: [] };
+    if (!raw) {
+      return {
+        ...DEFAULT_DASHBOARD_PREFS,
+        enabledWatchAppIds: [],
+        cardOrder: [...DEFAULT_DASHBOARD_CARD_ORDER],
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<DashboardPrefs>;
     return {
+      showWeather: parsed.showWeather ?? DEFAULT_DASHBOARD_PREFS.showWeather,
       showThisWeek: parsed.showThisWeek ?? DEFAULT_DASHBOARD_PREFS.showThisWeek,
       showUpcomingWorkout:
         parsed.showUpcomingWorkout ?? DEFAULT_DASHBOARD_PREFS.showUpcomingWorkout,
@@ -56,9 +79,16 @@ export function loadDashboardPrefs(): DashboardPrefs {
       enabledWatchAppIds: Array.isArray(parsed.enabledWatchAppIds)
         ? parsed.enabledWatchAppIds.filter((id): id is string => typeof id === "string")
         : [],
+      cardOrder: Array.isArray(parsed.cardOrder)
+        ? parsed.cardOrder.filter((id): id is string => typeof id === "string")
+        : [...DEFAULT_DASHBOARD_CARD_ORDER],
     };
   } catch {
-    return { ...DEFAULT_DASHBOARD_PREFS, enabledWatchAppIds: [] };
+    return {
+      ...DEFAULT_DASHBOARD_PREFS,
+      enabledWatchAppIds: [],
+      cardOrder: [...DEFAULT_DASHBOARD_CARD_ORDER],
+    };
   }
 }
 
@@ -68,6 +98,89 @@ export function saveDashboardPrefs(prefs: DashboardPrefs): void {
   } catch {
     // ignore storage errors
   }
+}
+
+export function resolveDashboardCardOrder(
+  savedOrder: readonly string[],
+  visibleIds: readonly string[]
+): string[] {
+  const visibleSet = new Set(visibleIds);
+  const result: string[] = [];
+  const placed = new Set<string>();
+
+  for (const id of savedOrder) {
+    if (visibleSet.has(id) && !placed.has(id)) {
+      result.push(id);
+      placed.add(id);
+    }
+  }
+
+  for (const id of visibleIds) {
+    if (placed.has(id)) continue;
+    if (id.startsWith("app:")) {
+      const gearIdx = result.indexOf("gear");
+      if (gearIdx >= 0) {
+        result.splice(gearIdx + 1, 0, id);
+      } else {
+        const zonesIdx = result.indexOf("zones");
+        if (zonesIdx >= 0) {
+          result.splice(zonesIdx, 0, id);
+        } else {
+          result.push(id);
+        }
+      }
+      placed.add(id);
+      continue;
+    }
+
+    const defaultIdx = DEFAULT_DASHBOARD_CARD_ORDER.indexOf(id);
+    if (defaultIdx >= 0) {
+      let insertAt = result.length;
+      for (let i = 0; i < result.length; i++) {
+        const curDefaultIdx = DEFAULT_DASHBOARD_CARD_ORDER.indexOf(result[i]);
+        if (curDefaultIdx > defaultIdx) {
+          insertAt = i;
+          break;
+        }
+      }
+      result.splice(insertAt, 0, id);
+    } else {
+      result.push(id);
+    }
+    placed.add(id);
+  }
+
+  return result;
+}
+
+export function reorderCardIds(
+  order: readonly string[],
+  fromId: string,
+  toId: string
+): string[] {
+  if (fromId === toId) return [...order];
+  const fromIdx = order.indexOf(fromId);
+  const toIdx = order.indexOf(toId);
+  if (fromIdx < 0 || toIdx < 0) return [...order];
+  const next = [...order];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, moved);
+  return next;
+}
+
+export function moveCardId(
+  order: readonly string[],
+  id: string,
+  delta: -1 | 1
+): string[] {
+  const idx = order.indexOf(id);
+  if (idx < 0) return [...order];
+  const nextIdx = Math.max(0, Math.min(order.length - 1, idx + delta));
+  if (nextIdx === idx) return [...order];
+  const next = [...order];
+  const [moved] = next.splice(idx, 1);
+  next.splice(nextIdx, 0, moved);
+  return next;
 }
 
 export interface WeekDayBucket {

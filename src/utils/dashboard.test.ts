@@ -10,6 +10,9 @@ import {
   computeTrainingLoadRamp,
   computeWeekComparison,
   extractWatchAppGlanceMetrics,
+  moveCardId,
+  reorderCardIds,
+  resolveDashboardCardOrder,
   selectUpcomingWorkouts,
 } from "./dashboard";
 
@@ -227,5 +230,39 @@ describe("extractWatchAppGlanceMetrics", () => {
     expect(metrics[0].value).toContain("78");
     expect(metrics[1].label).toBe("Stress");
     expect(metrics[1].value).toContain("34");
+  });
+});
+
+describe("dashboard card ordering", () => {
+  it("resolves saved order, filters hidden cards, and places new app cards after gear", () => {
+    const saved = ["recent", "thisWeek", "hiddenCard", "gear", "zones", "recent"];
+    const visible = ["weather", "thisWeek", "recent", "gear", "app:mend", "zones"];
+    const result = resolveDashboardCardOrder(saved, visible);
+    expect(result).toEqual(["weather", "recent", "thisWeek", "gear", "app:mend", "zones"]);
+  });
+
+  it("places new app card before zones when gear is hidden", () => {
+    const result = resolveDashboardCardOrder(
+      ["thisWeek", "zones"],
+      ["thisWeek", "zones", "app:mend"]
+    );
+    expect(result).toEqual(["thisWeek", "app:mend", "zones"]);
+  });
+
+  it("reorders cards forward and backward and ignores missing or identical ids", () => {
+    const base = ["a", "b", "c", "d"];
+    expect(reorderCardIds(base, "a", "c")).toEqual(["b", "c", "a", "d"]);
+    expect(reorderCardIds(base, "d", "b")).toEqual(["a", "d", "b", "c"]);
+    expect(reorderCardIds(base, "b", "b")).toEqual(base);
+    expect(reorderCardIds(base, "missing", "b")).toEqual(base);
+  });
+
+  it("moves cards up and down with edge clamping", () => {
+    const base = ["a", "b", "c"];
+    expect(moveCardId(base, "a", -1)).toEqual(["a", "b", "c"]);
+    expect(moveCardId(base, "a", 1)).toEqual(["b", "a", "c"]);
+    expect(moveCardId(base, "c", -1)).toEqual(["a", "c", "b"]);
+    expect(moveCardId(base, "c", 1)).toEqual(["a", "b", "c"]);
+    expect(moveCardId(base, "missing", 1)).toEqual(base);
   });
 });

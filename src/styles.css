@@ -260,6 +260,58 @@ html, body, #root {
   grid-column: 1 / -1;
 }
 
+.dash-card-customizing {
+  border-style: dashed;
+  border-color: var(--accent-border);
+}
+
+.dash-card-dragging {
+  opacity: 0.55;
+}
+
+.dash-card-drop-target {
+  border-style: solid;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-border);
+}
+
+.dash-reorder-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 6px 5px 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  margin-bottom: -2px;
+}
+
+.dash-drag-handle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.dash-drag-handle:hover {
+  color: var(--text);
+}
+
+.dash-drag-handle:active {
+  cursor: grabbing;
+}
+
 .dash-card-head {
   display: flex;
   align-items: center;

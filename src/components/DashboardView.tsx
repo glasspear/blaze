@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Activity,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   Calendar,
   CloudSun,
   Footprints,
+  GripVertical,
   Navigation,
   RotateCcw,
   SlidersHorizontal,
@@ -42,9 +45,13 @@ import { addDays, computeProgramTotals, formatLongDayHeading } from "../utils/ca
 import {
   computeTrainingLoadRamp,
   computeWeekComparison,
+  DEFAULT_DASHBOARD_CARD_ORDER,
   DEFAULT_DASHBOARD_PREFS,
   extractWatchAppGlanceMetrics,
   loadDashboardPrefs,
+  moveCardId,
+  reorderCardIds,
+  resolveDashboardCardOrder,
   saveDashboardPrefs,
   selectUpcomingWorkouts,
   type DashboardPrefs,
@@ -109,9 +116,12 @@ export function DashboardView({
   const [weatherForecast, setWeatherForecast] = useState<WeatherForecastPayload | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherError, setWeatherError] = useState<string | null>(null);
+  const [dragCardId, setDragCardId] = useState<string | null>(null);
+  const [dragOverCardId, setDragOverCardId] = useState<string | null>(null);
+  const dragOverRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!weatherPlugin?.enabled) {
+    if (!weatherPlugin?.enabled || !prefs.showWeather) {
       setWeatherForecast(null);
       setWeatherError(null);
       setWeatherLoading(false);
@@ -137,12 +147,12 @@ export function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [weatherPlugin]);
+  }, [weatherPlugin, prefs.showWeather]);
 
-  const updatePrefs = (next: DashboardPrefs) => {
+  const updatePrefs = useCallback((next: DashboardPrefs) => {
     setPrefs(next);
     saveDashboardPrefs(next);
-  };
+  }, []);
 
   const weekStats = useMemo(
     () =>
@@ -281,16 +291,75 @@ export function DashboardView({
     updatePrefs({ ...prefs, enabledWatchAppIds: nextIds });
   };
 
-  const anyCardVisible =
-    Boolean(weatherPlugin?.enabled) ||
-    prefs.showThisWeek ||
-    prefs.showUpcomingWorkout ||
-    prefs.showRecentActivities ||
-    prefs.showPersonalRecords ||
-    prefs.showZones ||
-    prefs.showGear ||
-    prefs.showRoutes ||
-    enabledApps.length > 0;
+  const showWeatherCard = Boolean(weatherPlugin?.enabled && prefs.showWeather);
+
+  const visibleIds: string[] = [];
+  if (showWeatherCard) visibleIds.push("weather");
+  if (prefs.showEnergyBalance && energySummary) visibleIds.push("energy");
+  if (prefs.showThisWeek) visibleIds.push("thisWeek");
+  if (prefs.showUpcomingWorkout) visibleIds.push("upcoming");
+  if (prefs.showRecentActivities) visibleIds.push("recent");
+  if (prefs.showPersonalRecords) visibleIds.push("prs");
+  if (prefs.showGear) visibleIds.push("gear");
+  for (const app of enabledApps) visibleIds.push(`app:${app.app_id}`);
+  if (prefs.showZones) visibleIds.push("zones");
+  if (prefs.showRoutes) visibleIds.push("routes");
+
+  const orderedIds = resolveDashboardCardOrder(prefs.cardOrder, visibleIds);
+  const anyCardVisible = orderedIds.length > 0;
+
+  const commitVisibleOrder = useCallback(
+    (nextVisibleOrder: string[]) => {
+      const visibleSet = new Set(nextVisibleOrder);
+      const nextFull: string[] = [];
+      let cursor = 0;
+      for (const id of prefs.cardOrder) {
+        if (visibleSet.has(id)) {
+          if (cursor < nextVisibleOrder.length) {
+            nextFull.push(nextVisibleOrder[cursor++]);
+          }
+        } else if (!nextFull.includes(id)) {
+          nextFull.push(id);
+        }
+      }
+      while (cursor < nextVisibleOrder.length) {
+        const id = nextVisibleOrder[cursor++];
+        if (!nextFull.includes(id)) nextFull.push(id);
+      }
+      updatePrefs({ ...prefs, cardOrder: nextFull });
+    },
+    [prefs, updatePrefs]
+  );
+
+  useEffect(() => {
+    if (!dragCardId) return;
+    const onMove = (e: PointerEvent) => {
+      const els = document.elementsFromPoint(e.clientX, e.clientY);
+      const hit = els.find((el) => el instanceof HTMLElement && el.dataset.dashCardId) as
+        | HTMLElement
+        | undefined;
+      const targetId = hit?.dataset.dashCardId ?? null;
+      dragOverRef.current = targetId;
+      setDragOverCardId(targetId);
+    };
+    const onEnd = () => {
+      const targetId = dragOverRef.current;
+      if (targetId && targetId !== dragCardId) {
+        commitVisibleOrder(reorderCardIds(orderedIds, dragCardId, targetId));
+      }
+      dragOverRef.current = null;
+      setDragCardId(null);
+      setDragOverCardId(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+  }, [dragCardId, orderedIds, commitVisibleOrder]);
 
   const featuredWorkout = upcomingData.today[0] ?? upcomingData.upcoming[0] ?? null;
   const moreUpcoming = upcomingData.today[0]
@@ -298,6 +367,62 @@ export function DashboardView({
     : upcomingData.upcoming.slice(1, 3);
 
   const maxDayDist = Math.max(1, ...weekStats.days.map((d) => d.distanceM));
+
+  const cardMap: Record<string, { wide?: boolean; render: () => ReactNode }> = {};
+
+  if (showWeatherCard) {
+    cardMap.weather = {
+      render: () => {
+        const cfg = weatherPlugin?.config ?? {};
+        const thermalOffsetC = typeof cfg.thermal_offset_c === "number" ? cfg.thermal_offset_c : 0;
+        const effortOffsetC = typeof cfg.effort_offset_c === "number" ? cfg.effort_offset_c : 0;
+        const cur = weatherForecast?.current ?? null;
+        const outfit = cur ? buildRunningOutfit(cur, thermalOffsetC, effortOffsetC) : null;
+        return (
+          <>
+            <div className="dash-card-head">
+              <div className="row" style={{ gap: 8 }}>
+                <CloudSun size={15} style={{ color: "var(--accent)" }} />
+                <h3 style={{ margin: 0 }}>Run Weather</h3>
+              </div>
+              {onOpenWeather && (
+                <button type="button" className="dash-section-link" onClick={onOpenWeather}>
+                  Full Forecast <ArrowRight size={12} />
+                </button>
+              )}
+            </div>
+            {cur && outfit ? (
+              <>
+                <div className="weather-mini-metrics tabular">
+                  <strong style={{ fontSize: 22 }}>{formatTemp(cur.temp_c, settings.units)}</strong>
+                  <span className="muted" style={{ fontSize: 12.5 }}>
+                    Feels {formatTemp(cur.feels_c, settings.units)} · {formatWind(cur.wind_kmh, settings.units)} · {cur.condition}
+                  </span>
+                </div>
+                <div className="weather-outfit-chips">
+                  {outfit.items.slice(0, 4).map((item) => (
+                    <span key={`${item.kind}-${item.slot}`} className="weather-outfit-chip">
+                      {item.item}
+                    </span>
+                  ))}
+                </div>
+              </>
+            ) : weatherLoading ? (
+              <div className="muted" style={{ fontSize: 12.5 }}>
+                Loading forecast...
+              </div>
+            ) : (
+              <div className="muted" style={{ fontSize: 12.5 }}>
+                {weatherError
+                  ? "Could not load forecast right now. Open Weather to check your source."
+                  : "Open Weather to finish setup."}
+              </div>
+            )}
+          </>
+        );
+      },
+    };
+  }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -323,11 +448,18 @@ export function DashboardView({
               type="button"
               className="btn sm"
               onClick={() =>
-                updatePrefs({ ...DEFAULT_DASHBOARD_PREFS, enabledWatchAppIds: [] })
+                updatePrefs({
+                  ...DEFAULT_DASHBOARD_PREFS,
+                  enabledWatchAppIds: [],
+                  cardOrder: [...DEFAULT_DASHBOARD_CARD_ORDER],
+                })
               }
             >
               <RotateCcw size={12} /> Reset defaults
             </button>
+          </div>
+          <div className="muted" style={{ fontSize: 12 }}>
+            Drag cards using the grip handle or click the arrows to change their order.
           </div>
           <div>
             <div className="muted" style={{ fontSize: 11, fontWeight: 600, marginBottom: 6 }}>
@@ -336,6 +468,7 @@ export function DashboardView({
             <div className="dash-customize-grid">
               {(
                 [
+                  ...(weatherPlugin?.enabled ? ([["showWeather", "Run Weather"]] as const) : []),
                   ["showThisWeek", "This Week Snapshot"],
                   ["showUpcomingWorkout", "Today & Upcoming Workouts"],
                   ["showRecentActivities", "Recent Activities"],
@@ -397,58 +530,11 @@ export function DashboardView({
         </div>
       ) : (
         <div className="dash-grid">
-          {weatherPlugin?.enabled && (() => {
-            const cfg = weatherPlugin.config ?? {};
-            const thermalOffsetC = typeof cfg.thermal_offset_c === "number" ? cfg.thermal_offset_c : 0;
-            const effortOffsetC = typeof cfg.effort_offset_c === "number" ? cfg.effort_offset_c : 0;
-            const cur = weatherForecast?.current ?? null;
-            const outfit = cur ? buildRunningOutfit(cur, thermalOffsetC, effortOffsetC) : null;
-            return (
-              <section className="card dash-card">
-                <div className="dash-card-head">
-                  <div className="row" style={{ gap: 8 }}>
-                    <CloudSun size={15} style={{ color: "var(--accent)" }} />
-                    <h3 style={{ margin: 0 }}>Run Weather</h3>
-                  </div>
-                  {onOpenWeather && (
-                    <button type="button" className="dash-section-link" onClick={onOpenWeather}>
-                      Full Forecast <ArrowRight size={12} />
-                    </button>
-                  )}
-                </div>
-                {cur && outfit ? (
+          {(() => {
+            if (prefs.showEnergyBalance && energySummary) {
+              cardMap.energy = {
+                render: () => (
                   <>
-                    <div className="weather-mini-metrics tabular">
-                      <strong style={{ fontSize: 22 }}>{formatTemp(cur.temp_c, settings.units)}</strong>
-                      <span className="muted" style={{ fontSize: 12.5 }}>
-                        Feels {formatTemp(cur.feels_c, settings.units)} · {formatWind(cur.wind_kmh, settings.units)} · {cur.condition}
-                      </span>
-                    </div>
-                    <div className="weather-outfit-chips">
-                      {outfit.items.slice(0, 4).map((item) => (
-                        <span key={`${item.kind}-${item.slot}`} className="weather-outfit-chip">
-                          {item.item}
-                        </span>
-                      ))}
-                    </div>
-                  </>
-                ) : weatherLoading ? (
-                  <div className="muted" style={{ fontSize: 12.5 }}>
-                    Loading forecast...
-                  </div>
-                ) : (
-                  <div className="muted" style={{ fontSize: 12.5 }}>
-                    {weatherError
-                      ? "Could not load forecast right now. Open Weather to check your source."
-                      : "Open Weather to finish setup."}
-                  </div>
-                )}
-              </section>
-            );
-          })()}
-
-          {prefs.showEnergyBalance && energySummary && (
-            <section className="card dash-card">
               <div className="dash-card-head">
                 <div className="row" style={{ gap: 8 }}>
                   <h3 style={{ margin: 0 }}>Daily Energy &amp; TDEE</h3>
@@ -498,11 +584,16 @@ export function DashboardView({
                   </span>
                 )}
               </div>
-            </section>
-          )}
+                  </>
+                ),
+              };
+            }
 
-          {prefs.showThisWeek && (
-            <section className="card dash-card dash-card-wide">
+            if (prefs.showThisWeek) {
+              cardMap.thisWeek = {
+                wide: true,
+                render: () => (
+                  <>
               <div className="dash-card-head">
                 <div className="row" style={{ gap: 8 }}>
                   <h3 style={{ margin: 0 }}>This Week</h3>
@@ -652,11 +743,15 @@ export function DashboardView({
                   );
                 })}
               </div>
-            </section>
-          )}
+                  </>
+                ),
+              };
+            }
 
-          {prefs.showUpcomingWorkout && (
-            <section className="card dash-card">
+            if (prefs.showUpcomingWorkout) {
+              cardMap.upcoming = {
+                render: () => (
+                  <>
               <div className="dash-card-head">
                 <h3 style={{ margin: 0 }}>Today &amp; Upcoming</h3>
                 <div className="row" style={{ gap: 10 }}>
@@ -759,11 +854,15 @@ export function DashboardView({
                   )}
                 </>
               )}
-            </section>
-          )}
+                  </>
+                ),
+              };
+            }
 
-          {prefs.showRecentActivities && (
-            <section className="card dash-card">
+            if (prefs.showRecentActivities) {
+              cardMap.recent = {
+                render: () => (
+                  <>
               <div className="dash-card-head">
                 <h3 style={{ margin: 0 }}>Recent Activities</h3>
                 <button
@@ -811,11 +910,16 @@ export function DashboardView({
                   ))}
                 </div>
               )}
-            </section>
-          )}
+                  </>
+                ),
+              };
+            }
 
-          {prefs.showPersonalRecords && (
-            <section className="card dash-card" style={{ gridColumn: "1 / -1" }}>
+            if (prefs.showPersonalRecords) {
+              cardMap.prs = {
+                wide: true,
+                render: () => (
+                  <>
               <div className="dash-card-head">
                 <h3 style={{ margin: 0 }}>Personal Records</h3>
                 <button
@@ -832,11 +936,15 @@ export function DashboardView({
                 compact
                 onOpenRecord={onOpenPrRecord}
               />
-            </section>
-          )}
+                  </>
+                ),
+              };
+            }
 
-          {prefs.showGear && (
-            <section className="card dash-card">
+            if (prefs.showGear) {
+              cardMap.gear = {
+                render: () => (
+                  <>
               <div className="dash-card-head">
                 <div className="row" style={{ gap: 8 }}>
                   <Footprints size={15} className="muted" />
@@ -894,18 +1002,22 @@ export function DashboardView({
                   })}
                 </div>
               )}
-            </section>
-          )}
+                  </>
+                ),
+              };
+            }
 
-          {enabledApps.map((app) => {
-            const Icon = resolveAppIcon(app.icon);
-            const appAccent = resolveWidgetColor(app.accent, effectiveTheme, accentHex, 0);
-            const dash = appDashboards[app.app_id];
-            const metrics = dash
-              ? extractWatchAppGlanceMetrics(dash, effectiveTheme, accentHex, 4)
-              : [];
-            return (
-              <section key={app.app_id} className="card dash-card">
+            for (const app of enabledApps) {
+              cardMap[`app:${app.app_id}`] = {
+                render: () => {
+                  const Icon = resolveAppIcon(app.icon);
+                  const appAccent = resolveWidgetColor(app.accent, effectiveTheme, accentHex, 0);
+                  const dash = appDashboards[app.app_id];
+                  const metrics = dash
+                    ? extractWatchAppGlanceMetrics(dash, effectiveTheme, accentHex, 4)
+                    : [];
+                  return (
+                    <>
                 <div className="dash-card-head">
                   <div className="row" style={{ gap: 8, minWidth: 0 }}>
                     <Icon size={16} style={{ color: appAccent, flexShrink: 0 }} />
@@ -940,12 +1052,16 @@ export function DashboardView({
                     ))}
                   </div>
                 )}
-              </section>
-            );
-          })}
+                    </>
+                  );
+                },
+              };
+            }
 
-          {prefs.showZones && (
-            <section className="card dash-card">
+            if (prefs.showZones) {
+              cardMap.zones = {
+                render: () => (
+                  <>
               <div className="dash-card-head">
                 <div className="row" style={{ gap: 8 }}>
                   <Activity size={15} className="muted" />
@@ -990,11 +1106,15 @@ export function DashboardView({
               >
                 Explore Activities <ArrowRight size={13} />
               </button>
-            </section>
-          )}
+                  </>
+                ),
+              };
+            }
 
-          {prefs.showRoutes && (
-            <section className="card dash-card">
+            if (prefs.showRoutes) {
+              cardMap.routes = {
+                render: () => (
+                  <>
               <div className="dash-card-head">
                 <div className="row" style={{ gap: 8 }}>
                   <Navigation size={15} className="muted" />
@@ -1027,8 +1147,75 @@ export function DashboardView({
                   ))}
                 </div>
               )}
-            </section>
-          )}
+                  </>
+                ),
+              };
+            }
+
+            return orderedIds.map((id, idx) => {
+              const entry = cardMap[id];
+              if (!entry) return null;
+              const isDragging = dragCardId === id;
+              const isDropTarget = dragCardId !== null && dragOverCardId === id && dragCardId !== id;
+              return (
+                <section
+                  key={id}
+                  data-dash-card-id={id}
+                  className={[
+                    "card",
+                    "dash-card",
+                    entry.wide ? "dash-card-wide" : "",
+                    customizeOpen ? "dash-card-customizing" : "",
+                    isDragging ? "dash-card-dragging" : "",
+                    isDropTarget ? "dash-card-drop-target" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                >
+                  {customizeOpen && (
+                    <div className="dash-reorder-bar">
+                      <button
+                        type="button"
+                        className="dash-drag-handle"
+                        aria-label="Drag to reorder"
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          dragOverRef.current = id;
+                          setDragCardId(id);
+                          setDragOverCardId(id);
+                        }}
+                      >
+                        <GripVertical size={14} /> Drag
+                      </button>
+                      <div className="row" style={{ gap: 4 }}>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          style={{ padding: "3px 6px" }}
+                          aria-label="Move earlier"
+                          disabled={idx === 0}
+                          onClick={() => commitVisibleOrder(moveCardId(orderedIds, id, -1))}
+                        >
+                          <ArrowUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          style={{ padding: "3px 6px" }}
+                          aria-label="Move later"
+                          disabled={idx === orderedIds.length - 1}
+                          onClick={() => commitVisibleOrder(moveCardId(orderedIds, id, 1))}
+                        >
+                          <ArrowDown size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {entry.render()}
+                </section>
+              );
+            });
+          })()}
         </div>
       )}
     </div>
