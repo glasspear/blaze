@@ -240,6 +240,7 @@ export default function App() {
   const [bridgeToken, setBridgeToken] = useState("");
   const [bridgeHasSavedToken, setBridgeHasSavedToken] = useState(false);
   const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [bridgeGuideOpen, setBridgeGuideOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [savedSettingsSnapshot, setSavedSettingsSnapshot] = useState<string>(
     JSON.stringify(DEFAULT_SETTINGS)
@@ -4450,6 +4451,46 @@ export default function App() {
                   </button>
                 )}
               </div>
+              <button
+                type="button"
+                className="disclosure-btn"
+                aria-expanded={bridgeGuideOpen}
+                onClick={() => setBridgeGuideOpen((o) => !o)}
+              >
+                <span>How to install Blaze Bridge on Android (APK sideload)</span>
+                <span className="muted" style={{ fontSize: 11.5 }}>
+                  {bridgeGuideOpen ? "Hide" : "Show"}
+                </span>
+              </button>
+              {bridgeGuideOpen && (
+                <div
+                  className="muted"
+                  style={{
+                    fontSize: 12,
+                    lineHeight: 1.55,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    padding: "10px 12px",
+                    borderRadius: 9,
+                    background: "var(--surface-2)",
+                    border: "1px solid var(--border)",
+                  }}
+                >
+                  <div>
+                    <strong>Direct on phone:</strong> Copy <code>BlazeBridge-0.2.0-debug.apk</code> to your phone, open it in Files or Drive, turn on <strong>Allow from this source</strong>, and tap Install or Update. Then open Blaze Bridge and grant Bluetooth, Notifications, and Health Connect access.
+                  </div>
+                  <div>
+                    <strong>Android 13+ tip:</strong> If Android blocks a permission with &ldquo;Restricted setting&rdquo;, open <strong>Settings -&gt; Apps -&gt; Blaze Bridge</strong>, tap the three-dot menu, and pick <strong>Allow restricted settings</strong>.
+                  </div>
+                  <div>
+                    <strong>Via USB (adb):</strong> Enable USB debugging on your phone and run <code>adb install -r BlazeBridge-0.2.0-debug.apk</code> (updates in place and keeps your saved token).
+                  </div>
+                  <div>
+                    <strong>Connect:</strong> On the same Wi-Fi network, tap <strong>Start Bridge</strong> on your phone and paste the Server URL and Pairing Token above. Blaze saves both after the first connect.
+                  </div>
+                </div>
+              )}
             </div>
             </>
             )}
